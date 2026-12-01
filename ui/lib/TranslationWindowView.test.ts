@@ -112,7 +112,8 @@ describe('translation window empty entry', () => {
     expect(textarea).toHaveValue('');
   });
 
-  it('keeps the empty entry point after a failed translation', async () => {    render(TranslationWindowView);
+  it('focuses the empty editor and keeps it open after a failed translation', async () => {
+    render(TranslationWindowView);
     await screen.findByTestId('popup-status-bar');
     await vi.waitFor(() => {
       expect(registered.some((entry) => entry.event === 'show-empty-translation')).toBe(true);
@@ -121,6 +122,7 @@ describe('translation window empty entry', () => {
     emit('show-empty-translation');
 
     const textarea = await screen.findByPlaceholderText('在这里输入或修改原文');
+    await vi.waitFor(() => expect(textarea).toHaveFocus());
     await fireEvent.input(textarea, { target: { value: 'Hello world' } });
 
     // No api key in this fixture, so the request fails before it is dispatched.
@@ -129,12 +131,40 @@ describe('translation window empty entry', () => {
       return Promise.resolve(undefined);
     });
 
-    const retranslate = screen.getByRole('button', { name: /重新翻译全文/ });
-    await fireEvent.click(retranslate);
+    await fireEvent.click(screen.getByRole('button', { name: '翻译全文' }));
 
     // The composer must survive, otherwise the user has no way to correct the input.
     expect(await screen.findByPlaceholderText('在这里输入或修改原文')).toBeInTheDocument();
   });
+  it('pastes from the focused desktop clipboard on Wayland', async () => {
+    invokeMock.mockImplementation((command: string) => {
+      if (command === 'get_config') return Promise.resolve(baseConfig);
+      if (command === 'get_system_capabilities') {
+        return Promise.resolve({
+          aura_mode: 'unsupported',
+          global_shortcut: 'unsupported',
+          manual_translation_in_settings: true,
+        });
+      }
+      if (command === 'read_translation_clipboard') return Promise.resolve('Hello');
+      return Promise.resolve(undefined);
+    });
+
+    render(TranslationWindowView);
+    await vi.waitFor(() => {
+      expect(registered.some((entry) => entry.event === 'show-empty-translation')).toBe(true);
+    });
+    emit('show-empty-translation');
+
+    const editor = await screen.findByPlaceholderText<HTMLTextAreaElement>('在这里输入或修改原文');
+    await fireEvent.input(editor, { target: { value: 'Old world' } });
+    editor.setSelectionRange(0, 3);
+    await fireEvent.click(await screen.findByRole('button', { name: '粘贴原文' }));
+
+    await vi.waitFor(() => expect(editor).toHaveValue('Hello world'));
+    expect(invokeMock).toHaveBeenCalledWith('read_translation_clipboard');
+  });
+
   it('releases the backend reservation when it abandons a trigger', async () => {
     // A successful emit only proves the event reached the webview. If this window cannot load a
     // configuration it never calls translate_text, so the reservation the backend took before

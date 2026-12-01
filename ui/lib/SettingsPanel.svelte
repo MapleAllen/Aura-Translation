@@ -27,8 +27,6 @@
     models: string[];
   };
 
-  type DesktopPlatform = 'windows' | 'macos' | 'linux' | 'unknown';
-
   type SettingsSection = 'general' | 'provider' | 'profiles' | 'history';
 
   const SETTINGS_SECTIONS: Array<{ id: SettingsSection; label: string; hint: string }> = [
@@ -72,6 +70,8 @@
   let profileDraftName = $state('');
   let capabilities = $state<SystemCapabilities>({
     aura_mode: 'unsupported',
+    global_shortcut: 'unsupported',
+    manual_translation_in_settings: false,
   });
   let runtimeStatus = $state<RuntimeStatus | null>(null);
   let probeResult = $state<ProviderProbeResult | null>(null);
@@ -101,6 +101,7 @@
   );
 
   const showsOnboarding = $derived(!config.setup_completed || showOnboardingPanel);
+  const globalShortcutReady = $derived(capabilities.global_shortcut === 'ready');
 
   const activeProfileName = $derived(getActiveProfileName(profileStore) || 'Default');
 
@@ -230,30 +231,52 @@
 
   async function handleProviderChange(newProvider: Provider) {
     config.provider = newProvider;
+    config.api_key = '';
     panelErrorMessage = '';
     saveErrorMessage = '';
     probeResult = null;
     try {
-      const [defaults, storedApiKey] = await Promise.all([
-        invoke<ProviderDefaults>('get_provider_defaults', {
-          provider: newProvider,
-        }),
-        newProvider === 'ollama'
-          ? Promise.resolve('')
-          : invoke<string>('load_provider_api_key', {
-              provider: newProvider,
-              profileId: config.active_profile_id,
-            }),
-      ]);
+      const defaults = await invoke<ProviderDefaults>('get_provider_defaults', { provider: newProvider });
+      if (config.provider !== newProvider) return;
       config.api_base_url = defaults.base_url;
       config.available_models = defaults.models;
-      config.api_key = storedApiKey;
       if (!defaults.models.includes(config.model)) {
         config.model = defaults.models[0];
       }
     } catch (e) {
+      if (config.provider !== newProvider) return;
       panelErrorMessage = '无法从桌面后端加载该服务商的默认配置。';
       console.error('Failed to fetch provider defaults:', e);
+      return;
+    }
+
+    if (newProvider === 'ollama' || config.api_key_storage !== 'system') return;
+    const profileId = config.active_profile_id;
+    try {
+      const storedApiKey = await invoke<string>('load_provider_api_key', { provider: newProvider, profileId });
+      if (
+        config.provider === newProvider && config.active_profile_id === profileId &&
+        config.api_key_storage === 'system' && !config.api_key
+      ) {
+        config.api_key = storedApiKey;
+      }
+    } catch (e) {
+      if (config.provider === newProvider && config.active_profile_id === profileId) {
+        panelErrorMessage = credentialError(e) ?? '无法读取该服务商的系统凭据。';
+      }
+    }
+  }
+
+  function credentialError(error: unknown): string | undefined {
+    return typeof error === 'string' && error.startsWith('系统凭据库') ? error : undefined;
+  }
+
+  async function openTranslationEditor() {
+    try {
+      await invoke('open_translation_editor');
+    } catch (e) {
+      panelErrorMessage = '无法打开翻译窗口。';
+      console.error('Failed to open translation editor:', e);
     }
   }
 
@@ -409,7 +432,7 @@
     } catch (e) {
       probeResult = {
         ok: false,
-        message: '无法从桌面后端运行服务商测试。',
+        message: credentialError(e) ?? '无法从桌面后端运行服务商测试。',
       };
       console.error('Failed to probe provider:', { error: e });
     }
@@ -466,7 +489,7 @@
       }
     } catch (e) {
       onboardingTrialDone = false;
-      onboardingTrialMessage = '试译失败，请检查服务地址、模型和凭据后重试。';
+      onboardingTrialMessage = credentialError(e) ?? '试译失败，请检查服务地址、模型和凭据后重试。';
       console.error('Failed to run the trial translation:', { error: e });
     }
 
@@ -499,7 +522,7 @@
       const message = String(e ?? '');
       saveErrorMessage = message.startsWith('Hotkey save rejected:')
         ? '无法保存设置，请修正快捷键后重试。'
-        : '无法保存到本地 Aura 配置。';
+        : credentialError(e) ?? '无法保存到本地 Aura 配置。';
       saveScale.target = 1;
       console.error('Failed to save config:', { error: e });
     }
@@ -522,6 +545,16 @@
           查看 Aura 是否可用，并快速进入常用配置。
         </p>
       </div>
+      {#if capabilities.manual_translation_in_settings}
+        <button
+          class="aura-console-button ml-auto shrink-0 rounded-md"
+          type="button"
+          disabled={!runtimeStatus?.can_translate_now}
+          onclick={openTranslationEditor}
+        >
+          打开翻译
+        </button>
+      {/if}
       <button
         class="aura-console-icon-button"
         onclick={onclose}
@@ -621,7 +654,7 @@
                   trialDone={onboardingTrialDone}
                   trialRunning={onboardingTrialRunning}
                   trialMessage={onboardingTrialMessage}
-                  hotkeyLabel={config.hotkey}
+                  hotkeyLabel={globalShortcutReady ? config.hotkey : null}
                   ontrial={handleTrialTranslation}
                   ongoadvanced={() => (activeSection = 'provider')}
                 />
@@ -651,7 +684,11 @@
                     <div>
                       <label class="aura-section-title" for="hotkey-capture">快捷键</label>
                       <p class="mt-1 text-xs leading-relaxed text-aura-text-dim">
-                        使用快捷键手动翻译；同一段文本再按一次会收起或召回，不会重复请求。
+                        {#if globalShortcutReady}
+                          使用快捷键翻译剪贴板文字。再按一次可收起或召回同一段译文。
+                        {:else}
+                          当前桌面会话未启用全局快捷键。通过「打开翻译」粘贴或输入原文。
+                        {/if}
                       </p>
                     </div>
                     <div class="space-y-3">
@@ -665,6 +702,7 @@
                           onfocus={() => (isCapturingHotkey = true)}
                           onblur={() => (isCapturingHotkey = false)}
                           onkeydown={handleHotkeyKeydown}
+                          disabled={!globalShortcutReady}
                           class={`aura-console-input cursor-pointer select-none pr-24 font-medium ${
                             isCapturingHotkey ? 'border-aura-accent shadow-[0_0_0_3px_var(--color-aura-focus-ring)]' : ''
                           }`}
@@ -672,13 +710,15 @@
                         <span class={`absolute right-3 top-1/2 -translate-y-1/2 text-xs font-medium ${
                           isCapturingHotkey ? 'text-aura-accent' : 'text-aura-text-muted'
                         }`}>
-                          {isCapturingHotkey ? '记录中...' : '点击编辑'}
+                          {globalShortcutReady ? (isCapturingHotkey ? '记录中...' : '点击编辑') : '当前不可用'}
                         </span>
                       </div>
 
-                      <p class="text-xs text-aura-text-muted">
-                        快捷键必须包含至少一个修饰键，并搭配一个字母或数字键。
-                      </p>
+                      {#if globalShortcutReady}
+                        <p class="text-xs text-aura-text-muted">
+                          快捷键必须包含至少一个修饰键，并搭配一个字母或数字键。
+                        </p>
+                      {/if}
 
                       {#if hotkeyInputMessage}
                         <p class="text-xs text-aura-warning" data-testid="hotkey-input-message">
@@ -753,12 +793,9 @@
                       class="text-xs leading-relaxed text-aura-text-dim"
                       data-testid="aura-mode-platform-note"
                     >
-                      当前平台不支持自动剪贴板翻译；请复制文本后使用快捷键手动触发。
+                      当前桌面会话不支持自动剪贴板翻译。
                     </p>
                   {/if}
-                  <p class="text-xs leading-relaxed text-aura-text-dim">
-                    关闭 Aura 模式后，仍可继续使用“复制文本后按快捷键”的手动流程。
-                  </p>
                 </section>
 
                 <section class="space-y-2">
@@ -781,7 +818,7 @@
                     </button>
                   </div>
                   <p class="text-xs leading-relaxed text-aura-text-dim">
-                    这项保护只影响 Aura 模式的自动剪贴板翻译；手动快捷键翻译仍会使用你主动触发的文本。
+                        这项保护只在 Aura 模式自动发起翻译时生效。
                   </p>
                 </section>
 

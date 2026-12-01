@@ -6,7 +6,7 @@ Config And Secrets
 
 ## Purpose
 
-Config And Secrets is responsible for persisting all user preferences and managing provider API keys. It owns the `AppConfig` data model, the atomic JSON persistence strategy, and the secure credential store integration. The module ensures that API keys default to the OS system keychain on Windows and macOS, while offering an explicit plaintext fallback for environments where the keychain is unavailable. Any other backend module or frontend component that needs the current settings reads from the in-memory `ConfigState` that this module populates at startup.
+Config And Secrets persists preferences and manages provider API keys. It owns the `AppConfig` data model, atomic JSON persistence, and native credential storage. API keys default to the Windows credential store, macOS Keychain, or Linux Secret Service. An explicit plaintext option is available when the native store is unavailable. Other backend modules and the UI read the current settings from the in-memory `ConfigState` populated at startup.
 
 ## Current Implementation
 
@@ -123,11 +123,10 @@ Service-layer pattern. The Rust `config.rs` module owns the data model and on-di
 - **No config schema version field**: there is no `schema_version` or `config_version` field; future breaking schema changes must be handled through careful defaults-based migration.
 - **`WindowPlacement` is stored but not validated**: coordinates are written from whatever the window reports at close time; no bounds checking against current monitor geometry on restore.
 - **Legacy plaintext migration is one-shot on save**: if the user never opens Settings after updating from a version that used `LegacyPlaintext`, the migration is deferred until the next `save_config` call.
-- **System storage is unsupported on Linux**: Linux builds fall back silently; the `persist_api_key` function returns an error in Chinese that may not surface to the user on non-macOS/Windows platforms.
+- **Linux system storage requires a desktop Secret Service**. Aura reports failures to read or write the key and offers an explicit plaintext fallback in provider settings.
 
 ## Future Directions
 
 - Add a `schema_version` field to `config.json` to enable explicit migration paths.
 - Validate and clamp `WindowPlacement` coordinates against the connected monitor geometry on restore.
 - Support per-profile API key storage mode (currently all profiles share the same storage policy as the active config).
-- Add Linux keyring support (e.g. via `libsecret`/`kwallet` backends already available in the `keyring` crate).

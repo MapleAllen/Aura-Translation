@@ -1,0 +1,84 @@
+name: Linux Desktop Checks
+
+on:
+  push:
+    branches:
+      - main
+      - codex/**
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libdbus-1-dev libxdo-dev libssl-dev librsvg2-dev xvfb xauth
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Check and test frontend
+        run: |
+          npm run check
+          npm test
+
+      - name: Test Rust
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Debian package
+        env:
+          TAURI_LINUX_AYATANA_APPINDICATOR: 'true'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: npm run tauri build -- --debug -- --locked
+
+      - name: Start the packaged app on X11
+        run: |
+          smoke_dir="$(mktemp -d)"
+          package=(src-tauri/target/debug/bundle/deb/*.deb)
+          dpkg-deb -x "${package[0]}" "$smoke_dir"
+          export XDG_CONFIG_HOME="$smoke_dir/config"
+          export XDG_CACHE_HOME="$smoke_dir/cache"
+          export XDG_DATA_HOME="$smoke_dir/data"
+          export GDK_BACKEND=x11
+          export XDG_SESSION_TYPE=x11
+          export AURA_TRACE=1
+          log="$smoke_dir/startup.log"
+
+          if ! timeout --kill-after=5s 45s dbus-run-session -- xvfb-run -a bash -euc '
+            "$1" >"$2" 2>&1 &
+            app_pid=$!
+            trap "kill $app_pid 2>/dev/null || true" EXIT
+            for attempt in {1..120}; do
+              if rg -q "ui-ready:settings" "$2"; then
+                exit 0
+              fi
+              kill -0 "$app_pid"
+              sleep 0.25
+            done
+            exit 1
+          ' bash "$smoke_dir/usr/bin/aura-translation" "$log"; then
+            cat "$log"
+            exit 1
+          fi

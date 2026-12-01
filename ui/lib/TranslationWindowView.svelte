@@ -6,6 +6,7 @@
   import { onMount, tick } from 'svelte';
   import type { AppConfig } from './appConfig';
   import { cloneAppConfig, createDefaultAppConfig } from './appConfig';
+  import type { SystemCapabilities } from './capabilities';
   import { LANGUAGES } from './languages';
   import NotificationCenter from './NotificationCenter.svelte';
   import TranslationPopup from './TranslationPopup.svelte';
@@ -39,6 +40,7 @@
   let placementSaveTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let autoSizeTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let visible = $state(false);
+  let usesNativePaste = $state(false);
   let config: AppConfig = $state(createDefaultAppConfig());
   let popupElement = $state<HTMLDivElement | null>(null);
   /** A height the user chose by dragging; non-null disables auto-fitting. */
@@ -290,6 +292,30 @@
     draftSourceText = translatedTextTriggerText;
   }
 
+  async function pasteDraftSource() {
+    const input = popupElement?.querySelector('textarea');
+    if (!input) return;
+
+    try {
+      const text = await invoke<string | null>('read_translation_clipboard');
+      if (!input.isConnected) return;
+      if (!text) {
+        throw new Error('剪贴板里没有可粘贴的文字。');
+      }
+      input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
+      draftSourceText = input.value;
+      input.focus();
+    } catch (error) {
+      pushNotification(
+        createDaemonErrorNotification({
+          code: 'clipboard-paste-failed',
+          message: error instanceof Error ? error.message : String(error),
+          recoverable: true,
+        }),
+      );
+    }
+  }
+
   async function handlePinnedChange(nextPinned: boolean) {
     if (config.window_pinned === nextPinned) return;
 
@@ -464,6 +490,11 @@
 
   onMount(() => {
     void loadConfig();
+    void invoke<SystemCapabilities>('get_system_capabilities').then((capabilities) => {
+      usesNativePaste = Boolean(
+        capabilities?.manual_translation_in_settings && capabilities.global_shortcut === 'unsupported',
+      );
+    }).catch(() => {});
 
     const appWindow = getCurrentWindow();
     const unlisteners: Array<() => void> = [];
@@ -523,7 +554,7 @@
       );
 
       unlisteners.push(
-        await listen('show-empty-translation', () => {
+        await listen('show-empty-translation', async () => {
           // Empty clipboard: open a directly editable empty state instead of an error. This is a
           // new request boundary, so any previous result is cleared rather than left stale.
           void cancelCurrentTranslation();
@@ -540,6 +571,8 @@
           emptyEntry = true;
           showBubble();
           scheduleAutoSize();
+          await tick();
+          popupElement?.querySelector('textarea')?.focus();
         }),
       );
 
@@ -707,6 +740,7 @@
         hasDraftChanges={draftSourceText.trim() !== translatedTextTriggerText.trim()}
         usage={translationUsage}
         windowPinned={config.window_pinned}
+        onpastesource={usesNativePaste ? pasteDraftSource : undefined}
         ondraftsourcechange={(value) => {
           draftSourceText = value;
         }}

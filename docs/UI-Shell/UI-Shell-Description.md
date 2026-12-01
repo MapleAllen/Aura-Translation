@@ -57,7 +57,7 @@ Tauri creates the hidden translation window during startup and lazily creates th
   service, enter and verify a credential, then run one real trial translation. Only a successful
   trial calls `complete_setup`, which is what persists the flag.
 - Settings also calls `get_system_capabilities` so features can be disabled or configured based on system/permission capabilities before the user saves preferences.
-- On platforms where Aura mode is unsupported (e.g. Linux), the Aura mode switch is disabled, the config is normalized back to `aura_mode_enabled: false` before save, and the Settings copy explains the manual-hotkey workflow.
+- Aura mode and global shortcut settings are disabled on Wayland. The Settings header exposes the translation window for manual paste or input.
 
 ## Architecture
 
@@ -168,7 +168,7 @@ Tauri creates the hidden translation window during startup and lazily creates th
 
 ## Current Limitations
 
-- Aura mode is unsupported on Linux; Linux users still rely on the manual hotkey flow.
+- X11 supports Aura mode and manual hotkeys. Wayland uses the translation window for explicit paste or input.
 - Settings prevents users on unsupported platforms from enabling Aura mode, and normalizes their config accordingly.
 - Clipboard auto-trigger intentionally ignores repeated copies of identical text until a different text arrives or the user uses the hotkey fallback.
 - Dark appearance follows the system setting; there is no per-app override.

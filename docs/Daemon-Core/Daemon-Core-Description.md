@@ -240,13 +240,12 @@ Single Tauri application bootstrap in `lib.rs` with companion modules for config
 - **Automatic mode still polls while enabled**: macOS has no general-purpose pasteboard change notification, so a 275 ms `changeCount()` poll runs while automatic translation is on. While it is off, the loop performs no pasteboard call at all and idles at a 1 s configuration check.
 - **No lifecycle log file**: daemon events surface to the UI but are not persisted to rotating logs.
 - **UI-ready wait uses polling**: readiness is checked every 25 ms rather than through a one-shot event or condition variable.
-- **Linux is unsupported for Aura Mode**: Linux builds expose Aura mode as unsupported.
+- **Linux clipboard monitoring is session-dependent**. X11 uses clipboard text as the pause/resume baseline. Wayland exposes manual paste and input through the translation window.
 
 ## Future Directions
 
 - Add cursor-aware multi-monitor positioning and taskbar-edge detection.
 - Emit config load failures through the same structured daemon event pathway used elsewhere.
-- Add support for Linux clipboard monitoring.
 - Add richer tray status/actions beyond the current open, automatic-translation, settings, profile, and quit entries.
 - Add history access directly into the tray alongside profile switching.
 - Add rotating daemon logs in the app data directory.

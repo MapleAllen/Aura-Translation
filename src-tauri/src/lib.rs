@@ -5,6 +5,8 @@ mod config;
 mod history;
 mod hotkey;
 pub mod interaction;
+#[cfg(target_os = "linux")]
+mod linux_desktop;
 mod profiles;
 mod readiness;
 mod secrets;
@@ -38,6 +40,8 @@ const TRAY_OPEN_TRANSLATION_ID: &str = "open-translation";
 const TRAY_AURA_MODE_ID: &str = "aura-mode-toggle";
 const DEFAULT_TRANSLATION_WIDTH: f64 = 392.0;
 const DEFAULT_TRANSLATION_HEIGHT: f64 = 188.0;
+#[cfg(target_os = "linux")]
+const TRANSLATION_EDITOR_HEIGHT: f64 = 380.0;
 const DEFAULT_SETTINGS_WIDTH: f64 = 480.0;
 const DEFAULT_SETTINGS_HEIGHT: f64 = 680.0;
 const SETTINGS_EDGE_MARGIN: f64 = 18.0;
@@ -336,25 +340,10 @@ fn rename_translation_profile(
 #[tauri::command]
 fn activate_translation_profile(
     app: AppHandle,
-    config_state: State<'_, ConfigState>,
     profiles_state: State<'_, ProfilesState>,
     profile_id: String,
 ) -> Result<profiles::TranslationProfilesStore, String> {
-    let old_config = config_state.read().unwrap().clone();
-    let mut next_config = old_config.clone();
-    profiles_state
-        .write()
-        .unwrap()
-        .activate(&profile_id, &mut next_config)?;
-    secrets::hydrate_api_key(&mut next_config)?;
-    persist_config_and_sync(
-        &app,
-        &config_state,
-        &profiles_state,
-        &old_config,
-        &mut next_config,
-    )?;
-    sync_tray_menu(&app)?;
+    activate_profile_by_id(&app, &profile_id)?;
     Ok(profiles_state.read().unwrap().snapshot())
 }
 
@@ -512,7 +501,9 @@ async fn probe_provider(
     mut config: AppConfig,
 ) -> Result<readiness::ProviderProbeResult, String> {
     let client = client.inner().clone();
-    secrets::hydrate_api_key(&mut config)?;
+    if config.api_key.trim().is_empty() {
+        secrets::hydrate_api_key(&mut config)?;
+    }
     let fingerprint = readiness_probe_fingerprint(&config);
 
     if let Some(cached) = get_cached_probe_result(readiness_state.inner(), &fingerprint) {
@@ -532,28 +523,29 @@ fn mark_ui_ready(app: AppHandle, window: WebviewWindow, state: State<'_, UiReady
 }
 
 #[tauri::command]
-fn copy_result_to_clipboard(
+async fn copy_result_to_clipboard(
     app: AppHandle,
     runtime: State<'_, RuntimeState>,
     text: String,
 ) -> Result<(), String> {
     use tauri_plugin_clipboard_manager::ClipboardExt;
 
+    #[cfg(target_os = "linux")]
+    if !linux_desktop::is_x11_session() {
+        return linux_desktop::copy_from_focused_window(&app, text).await;
+    }
+
     let char_count = text.chars().count();
     log_clipboard_action(format!("copy requested chars={char_count}"));
 
-    app.clipboard()
-        .write_text(text.clone())
-        .map_err(|e| {
-            log_clipboard_action(format!("copy failed chars={char_count} error={e}"));
-            format!("无法写入剪贴板文本：{}", e)
-        })?;
+    // Keep the copy and suppression update together so the monitor cannot dispatch between them.
+    let mut state = runtime.lock().await;
+    app.clipboard().write_text(text.as_str()).map_err(|e| {
+        log_clipboard_action(format!("copy failed chars={char_count} error={e}"));
+        format!("无法写入剪贴板文本：{}", e)
+    })?;
 
-    let runtime = runtime.inner().clone();
-    tauri::async_runtime::spawn(async move {
-        let mut state = runtime.lock().await;
-        queue_suppressed_clipboard_text(&mut state.clipboard, text);
-    });
+    queue_suppressed_clipboard_text(&mut state.clipboard, text);
     log_clipboard_action(format!("copy completed chars={char_count}"));
 
     Ok(())
@@ -566,6 +558,10 @@ fn save_window_placement(
     kind: WindowPlacementKind,
     mut placement: WindowPlacement,
 ) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if !linux_desktop::is_x11_session() {
+        return Ok(());
+    }
     placement.monitor = window
         .current_monitor()
         .map_err(|e| format!("Failed to inspect current monitor: {}", e))?
@@ -635,6 +631,9 @@ fn save_config(
     let old_hotkey = old_config.hotkey.clone();
     let mut next_config = config;
 
+    if !capabilities::native_shortcuts_supported() {
+        next_config.hotkey.clone_from(&old_hotkey);
+    }
     if old_hotkey == next_config.hotkey {
         persist_config_and_sync(&app, &state, &profiles_state, &old_config, &mut next_config)?;
         sync_tray_menu(&app)?;
@@ -715,12 +714,16 @@ fn persist_config_and_sync(
     old_config: &AppConfig,
     config: &mut AppConfig,
 ) -> Result<(), String> {
+    if !capabilities::automatic_clipboard_supported() {
+        config.aura_mode_enabled = false;
+    }
     secrets::persist_api_key(config, old_config)?;
     config.save()?;
     profiles_state
         .write()
         .unwrap()
         .sync_active_profile_from_config(config)?;
+    secrets::remove_replaced_system_key(config, old_config);
     *state.write().unwrap() = config.clone();
     invalidate_readiness_probe_cache(app.state::<ReadinessState>().inner());
     sync_existing_windows(app, config);
@@ -746,8 +749,13 @@ fn initialize_profiles_and_secrets(app: &AppHandle) -> Result<(), String> {
         .unwrap()
         .ensure_seeded_from_config(&mut config)?;
 
-    let migrated = secrets::migrate_legacy_plaintext_key(&mut config)?;
-    secrets::hydrate_api_key(&mut config)?;
+    let credential_result =
+        secrets::migrate_legacy_plaintext_key(&mut config).and_then(|migrated| {
+            secrets::hydrate_api_key(&mut config)?;
+            Ok(migrated)
+        });
+    *config_state.write().unwrap() = config.clone();
+    let migrated = credential_result?;
     profiles_state
         .write()
         .unwrap()
@@ -756,8 +764,6 @@ fn initialize_profiles_and_secrets(app: &AppHandle) -> Result<(), String> {
     if migrated {
         config.save()?;
     }
-
-    *config_state.write().unwrap() = config.clone();
 
     if migrated {
         emit_config_updated(app, &config);
@@ -997,8 +1003,15 @@ fn ensure_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> 
 
     app.state::<UiReadyState>().write().unwrap().remove(label);
 
-    let window = WebviewWindowBuilder::from_config(app, config)
-        .map_err(|e| format!("Failed to prepare '{}' from config: {}", label, e))?
+    let builder = WebviewWindowBuilder::from_config(app, config)
+        .map_err(|e| format!("Failed to prepare '{}' from config: {}", label, e))?;
+    #[cfg(target_os = "linux")]
+    let builder = if label == SETTINGS_WINDOW_LABEL && !linux_desktop::tray_available(app) {
+        builder.skip_taskbar(false)
+    } else {
+        builder
+    };
+    let window = builder
         .build()
         .map_err(|e| format!("Failed to build '{}': {}", label, e))?;
 
@@ -1012,6 +1025,12 @@ fn attach_window_event_forwarders(app: &AppHandle, window: &WebviewWindow) {
     let app_handle = app.clone();
 
     window.on_window_event(move |event| match event {
+        #[cfg(target_os = "linux")]
+        WindowEvent::CloseRequested { .. }
+            if label == SETTINGS_WINDOW_LABEL && !linux_desktop::tray_available(&app_handle) =>
+        {
+            app_handle.exit(0);
+        }
         WindowEvent::Focused(false) if label == TRANSLATION_WINDOW_LABEL => {
             let _ = forwarded.emit("window-blur", ());
         }
@@ -1177,22 +1196,18 @@ fn restore_settings_window(window: &WebviewWindow, config: &AppConfig) {
 /// ever a proxy for "has this person been here before", and it could both re-open Setup for
 /// configured users and skip it for users who closed the window before configuring anything.
 fn should_show_settings_on_startup(config: &AppConfig) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        !config.setup_completed
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = config;
-        false
-    }
+    cfg!(any(target_os = "macos", target_os = "linux")) && !config.setup_completed
 }
 
 async fn capture_cursor_anchor(
     window: &WebviewWindow,
     runtime: &RuntimeState,
 ) -> Result<(), String> {
+    // Wayland compositors control window placement and do not expose global pointer positions.
+    #[cfg(target_os = "linux")]
+    if !linux_desktop::is_x11_session() {
+        return Ok(());
+    }
     let position = window
         .cursor_position()
         .map_err(|e| format!("Failed to read cursor position: {}", e))?;
@@ -1211,6 +1226,10 @@ async fn position_translation_near_anchor(
     runtime: &RuntimeState,
     config: &AppConfig,
 ) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if !linux_desktop::is_x11_session() {
+        return Ok(());
+    }
     if config.window_pinned {
         if let Some(placement) = &config.pinned_translation_placement {
             restore_window_from_saved_placement(
@@ -1473,13 +1492,28 @@ async fn show_empty_translation_window(app: AppHandle) {
     };
 
     let config = current_config(&app);
+    #[cfg(target_os = "linux")]
+    if config.pinned_translation_placement.is_none() || !config.window_pinned {
+        let _ = window.set_size(LogicalSize::new(
+            DEFAULT_TRANSLATION_WIDTH,
+            TRANSLATION_EDITOR_HEIGHT,
+        ));
+    }
     let runtime = app.state::<RuntimeState>().inner().clone();
     if let Err(err) = prepare_translation_window_for_recall(&window, &config, &runtime).await {
         emit_daemon_error(&app, "translation-window-recall-failed", err, true);
     }
 
+    if let Err(err) = window.show() {
+        emit_daemon_error(
+            &app,
+            "translation-window-show-failed",
+            err.to_string(),
+            true,
+        );
+        return;
+    }
     trace_ui_event(&app, "window-show:translation-empty");
-    let _ = window.show();
     let _ = window.set_focus();
 
     if let Err(err) =
@@ -1503,8 +1537,11 @@ async fn show_settings_window(app: AppHandle) {
 
     let config = current_config(&app);
     restore_settings_window(&window, &config);
+    if let Err(err) = window.show() {
+        emit_daemon_error(&app, "settings-window-show-failed", err.to_string(), true);
+        return;
+    }
     trace_ui_event(&app, "window-show:settings");
-    let _ = window.show();
     let _ = window.set_focus();
 
     if let Err(err) = wait_for_ui_ready(&app, SETTINGS_WINDOW_LABEL, Duration::from_secs(5)).await {
@@ -1520,7 +1557,26 @@ async fn handle_tray_primary_action(app: AppHandle) {
         return;
     }
 
-    show_existing_translation_window(app).await;
+    if app.get_webview_window(TRANSLATION_WINDOW_LABEL).is_none() {
+        show_empty_translation_window(app).await;
+    } else {
+        show_existing_translation_window(app).await;
+    }
+}
+
+#[tauri::command]
+async fn open_translation_editor(app: AppHandle) {
+    handle_tray_primary_action(app).await;
+}
+
+#[tauri::command]
+async fn read_translation_clipboard(window: WebviewWindow) -> Result<Option<String>, String> {
+    #[cfg(target_os = "linux")]
+    if window.label() == TRANSLATION_WINDOW_LABEL && !linux_desktop::is_x11_session() {
+        return linux_desktop::read_editor_clipboard(&window).await;
+    }
+    let _ = window;
+    Err("当前窗口无法通过此操作读取剪贴板。".to_string())
 }
 
 fn activate_profile_by_id(app: &AppHandle, profile_id: &str) -> Result<(), String> {
@@ -1528,10 +1584,12 @@ fn activate_profile_by_id(app: &AppHandle, profile_id: &str) -> Result<(), Strin
     let profiles_state = app.state::<ProfilesState>();
     let old_config = config_state.read().unwrap().clone();
     let mut next_config = old_config.clone();
-    profiles_state
-        .write()
+    let profile = profiles_state
+        .read()
         .unwrap()
-        .activate(profile_id, &mut next_config)?;
+        .find(profile_id)
+        .ok_or_else(|| format!("Profile '{profile_id}' was not found."))?;
+    profile.apply_to_config(&mut next_config);
     secrets::hydrate_api_key(&mut next_config)?;
     persist_config_and_sync(
         app,
@@ -1578,8 +1636,7 @@ fn build_tray_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
     let open_item = MenuItem::with_id(app, TRAY_OPEN_TRANSLATION_ID, "打开翻译", true, None::<&str>)
         .map_err(|e| format!("Failed to build tray Open item: {}", e))?;
     let config = current_config(app);
-    let aura_mode_supported = get_system_capabilities().aura_mode
-        == capabilities::FeatureCapability::Ready;
+    let aura_mode_supported = capabilities::automatic_clipboard_supported();
     let aura_mode_item = CheckMenuItem::with_id(
         app,
         TRAY_AURA_MODE_ID,
@@ -1617,6 +1674,9 @@ fn build_tray_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
 /// Applies the tray automatic-translation toggle through the same persistence path as
 /// `save_config`, so the menu, the settings window, and the clipboard monitor cannot drift apart.
 fn toggle_aura_mode_from_tray(app: &AppHandle) -> Result<(), String> {
+    if !capabilities::automatic_clipboard_supported() {
+        return Err("当前桌面会话不支持自动剪贴板翻译。".to_string());
+    }
     let config_state = app.state::<ConfigState>();
     let profiles_state = app.state::<ProfilesState>();
     let old_config = config_state.read().unwrap().clone();
@@ -1634,12 +1694,11 @@ fn toggle_aura_mode_from_tray(app: &AppHandle) -> Result<(), String> {
 }
 
 fn sync_tray_menu(app: &AppHandle) -> Result<(), String> {
-    let menu = build_tray_menu(app)?;
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return Ok(());
     };
 
-    tray.set_menu(Some(menu))
+    tray.set_menu(Some(build_tray_menu(app)?))
         .map_err(|e| format!("Failed to refresh the tray menu: {}", e))
 }
 
@@ -1813,10 +1872,6 @@ fn register_fallback_hotkey(app: &AppHandle) {
     }
 }
 
-fn spawn_clipboard_monitor(app: &AppHandle) {
-    clipboard_monitor::spawn(app);
-}
-
 /// Single hotkey entry point for both automatic and manual modes.
 ///
 /// The decision itself lives in `interaction::decide_hotkey` so it stays portable and testable.
@@ -1896,7 +1951,10 @@ pub fn run() {
     let process_start = ProcessStart(Instant::now());
     let http_client = translate::build_http_client();
     let cancel_registry: CancellationRegistry = Arc::new(Mutex::new(HashMap::new()));
-    let (config, config_load_issues) = AppConfig::load_with_issues();
+    let (mut config, config_load_issues) = AppConfig::load_with_issues();
+    if !capabilities::automatic_clipboard_supported() {
+        config.aura_mode_enabled = false;
+    }
     let (history, history_load_issues) = history::TranslationHistoryStore::load_with_issues();
     let (profiles, profiles_load_issues) = profiles::TranslationProfilesStore::load_with_issues();
     let startup_load_issues = StartupLoadIssues {
@@ -1926,7 +1984,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init());
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
+    if capabilities::native_shortcuts_supported() {
         builder = builder.plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, _shortcut, event| {
@@ -1964,6 +2022,8 @@ pub fn run() {
             release_request_reservation,
             save_window_placement,
             realign_translation_window,
+            open_translation_editor,
+            read_translation_clipboard,
             copy_result_to_clipboard,
             translate::translate_text,
             translate::trial_translate,
@@ -1973,27 +2033,52 @@ pub fn run() {
             trace_ui_event(app.app_handle(), "setup-start");
 
             if let Err(err) = initialize_profiles_and_secrets(app.app_handle()) {
+                #[cfg(target_os = "linux")]
+                {
+                    eprintln!("[aura][secrets] {err}");
+                    notify_shell_background(
+                        app.app_handle(),
+                        "Aura 系统凭据",
+                        err.clone(),
+                        &[SETTINGS_WINDOW_LABEL, TRANSLATION_WINDOW_LABEL],
+                    );
+                }
                 emit_daemon_error(app.app_handle(), "secret-storage-init-failed", err, true);
             }
 
             let startup_config = current_config(app.app_handle());
             emit_startup_load_issues(app.app_handle(), &startup_load_issues);
 
-            if let Err(err) = build_tray(app.app_handle()) {
-                emit_daemon_error(app.app_handle(), "tray-build-failed", err, false);
+            #[cfg(target_os = "linux")]
+            let tray_host = linux_desktop::has_tray_host();
+            #[cfg(not(target_os = "linux"))]
+            let tray_host = true;
+            let tray_ready = tray_host
+                && match build_tray(app.app_handle()) {
+                    Ok(()) => true,
+                    Err(err) => {
+                        emit_daemon_error(app.app_handle(), "tray-build-failed", err, false);
+                        false
+                    }
+                };
+            #[cfg(target_os = "linux")]
+            app.manage(linux_desktop::TrayAvailable(tray_ready));
+            if tray_ready {
+                trace_ui_event(app.app_handle(), "tray-ready");
             }
-            // The menu bar is usable from here on, which is what the cold-start threshold
-            // ("menu bar operable") actually measures.
-            trace_ui_event(app.app_handle(), "tray-ready");
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            {
+            if capabilities::native_shortcuts_supported() {
                 register_startup_hotkey(app.app_handle());
             }
 
-            spawn_clipboard_monitor(app.app_handle());
+            if capabilities::automatic_clipboard_supported() {
+                clipboard_monitor::spawn(app.app_handle());
+            }
 
-            if should_show_settings_on_startup(&startup_config) {
+            if should_show_settings_on_startup(&startup_config)
+                || (cfg!(target_os = "linux") && !tray_ready)
+            {
                 let app_handle = app.app_handle().clone();
                 tauri::async_runtime::spawn(async move {
                     show_settings_window(app_handle).await;
@@ -2002,26 +2087,35 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, _event| {
+            #[cfg(target_os = "linux")]
+            if let tauri::RunEvent::ExitRequested {
+                code: None, api, ..
+            } = _event
+            {
+                if linux_desktop::tray_available(_app) {
+                    api.prevent_exit();
+                }
+            }
+        });
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod startup_tests {
     use super::should_show_settings_on_startup;
     use crate::config::AppConfig;
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn macos_shows_settings_on_first_launch() {
+    fn shows_settings_on_first_launch() {
         let config = AppConfig::default();
         assert!(!config.setup_completed);
         assert!(should_show_settings_on_startup(&config));
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn macos_hides_startup_settings_after_setup_completes() {
+    fn hides_startup_settings_after_setup_completes() {
         let mut config = AppConfig::default();
         config.api_key = "sk-test".to_string();
         config.settings_window_placement = Some(crate::config::WindowPlacement {
@@ -2036,9 +2130,8 @@ mod startup_tests {
         assert!(!should_show_settings_on_startup(&config));
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn macos_reopens_setup_when_a_configured_user_never_finished_onboarding() {
+    fn reopens_setup_when_a_configured_user_never_finished_onboarding() {
         // Window placement is not evidence of a finished setup: someone can move the window and
         // still quit before entering a credential.
         let mut config = AppConfig::default();

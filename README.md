@@ -6,7 +6,7 @@ The app is designed for desktop reading and writing workflows: copy text, transl
 
 ## Features
 
-- **Aura mode**: Optional clipboard watcher translates fresh copied text automatically on supported Windows and macOS builds.
+- **Aura mode**: An optional clipboard watcher translates fresh copied text on Windows, macOS, and Linux X11.
 - **Predictable hotkey**: A configurable global hotkey translates new clipboard text; pressing it again on the same text collapses or recalls the result without re-issuing a request.
 - **Streaming output**: Token-by-token translation through DeepSeek, OpenRouter, Ollama, or another OpenAI-compatible endpoint.
 - **Bidirectional language pairs**: 11 languages with one-click source/target swap.
@@ -28,7 +28,7 @@ Source-app paste-back was intentionally removed from the supported product scope
 |---|---|---|
 | macOS | Supported for current development | Aura mode polls the native pasteboard only while automatic translation is on; API keys use Keychain when system storage is selected. |
 | Windows | Supported by project workflows | Aura mode, hotkey translation, credential storage, and installer checks are covered by Windows workflow scripts. |
-| Linux | Not supported yet | Tauri may build in parts, but credential storage and desktop behavior are not productized. |
+| Linux | Ubuntu / Debian package | X11 supports global hotkeys and automatic clipboard translation. On Wayland, open the translation window to paste or type text. API keys use the desktop Secret Service. |
 
 ## Tech Stack
 
@@ -89,6 +89,19 @@ npm install
 npm run tauri dev
 ```
 
+On Ubuntu, install the Linux build dependencies before starting development:
+
+```bash
+sudo apt install build-essential libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
+  libdbus-1-dev libxdo-dev libssl-dev librsvg2-dev
+```
+
+To build a Debian package for the current Linux architecture:
+
+```bash
+TAURI_LINUX_AYATANA_APPINDICATOR=true npm run tauri build
+```
+
 ### First-Time Setup
 
 1. Launch the app. If Aura is not ready yet, it opens Settings automatically. You can also open Settings from the tray menu.
@@ -111,6 +124,12 @@ npm run tauri dev
    and re-translate with `Cmd/Ctrl+Enter`. The draft works whether or not the window is pinned.
 8. Turn automatic translation off from the menu bar to stop clipboard monitoring entirely; text
    copied while it is off is not translated when it is turned back on.
+
+On Wayland, choose **打开翻译** in Settings or the tray, then type the source text or use
+**粘贴原文** in the editor. Press `Ctrl+Enter` to translate. On Linux desktops without a tray host,
+Settings remains available from the taskbar
+and exposes the same translation entry. If the desktop Secret Service cannot be unlocked, the
+provider settings offer an explicit plaintext fallback.
 
 ## Privacy and Security
 

@@ -206,21 +206,6 @@ impl TranslationProfilesStore {
         self.save()
     }
 
-    pub fn activate(&mut self, profile_id: &str, config: &mut AppConfig) -> Result<(), String> {
-        let Some(profile) = self
-            .profiles
-            .iter()
-            .find(|profile| profile.id == profile_id)
-            .cloned()
-        else {
-            return Err(format!("Profile '{}' was not found.", profile_id));
-        };
-
-        self.active_profile_id = profile_id.to_string();
-        profile.apply_to_config(config);
-        self.save()
-    }
-
     pub fn delete(&mut self, profile_id: &str, config: &mut AppConfig) -> Result<(), String> {
         if self.profiles.len() <= 1 {
             return Err("Aura must keep at least one translation profile.".to_string());

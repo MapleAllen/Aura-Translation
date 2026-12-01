@@ -28,6 +28,12 @@ const baseConfig = {
   notifications_enabled: true,
 };
 
+const desktopCapabilities = {
+  aura_mode: 'ready',
+  global_shortcut: 'ready',
+  manual_translation_in_settings: false,
+};
+
 const readyStatus = {
   level: 'ready',
   summary: 'Aura 已准备好使用 DeepSeek 和模型 deepseek-chat 翻译。',
@@ -113,9 +119,7 @@ describe('SettingsPanel operator console layout', () => {
         case 'get_config':
           return Promise.resolve(baseConfig);
         case 'get_system_capabilities':
-          return Promise.resolve({
-            aura_mode: 'ready',
-          });
+          return Promise.resolve(desktopCapabilities);
         case 'get_runtime_status':
           return Promise.resolve(readyStatus);
         case 'get_translation_history':
@@ -207,9 +211,7 @@ describe('SettingsPanel operator console layout', () => {
     invokeMock.mockImplementation((command: string, payload?: { provider?: string }) => {
       switch (command) {
         case 'get_system_capabilities':
-          return Promise.resolve({
-            aura_mode: 'ready',
-          });
+          return Promise.resolve(desktopCapabilities);
         case 'get_config':
           return Promise.resolve({
             ...baseConfig,
@@ -319,7 +321,7 @@ describe('SettingsPanel operator console layout', () => {
     );
   });
 
-  it('disables aura mode toggle when capability is unsupported', async () => {
+  it('disables desktop-only controls and offers the editor on Wayland', async () => {
     invokeMock.mockImplementation((command: string) => {
       switch (command) {
         case 'get_config':
@@ -330,6 +332,8 @@ describe('SettingsPanel operator console layout', () => {
         case 'get_system_capabilities':
           return Promise.resolve({
             aura_mode: 'unsupported',
+            global_shortcut: 'unsupported',
+            manual_translation_in_settings: true,
           });
         case 'get_runtime_status':
           return Promise.resolve(readyStatus);
@@ -351,6 +355,9 @@ describe('SettingsPanel operator console layout', () => {
     expect(auraSwitch).toHaveAttribute('aria-checked', 'false');
     expect(auraSwitch).toBeDisabled();
     expect(screen.getByTestId('aura-mode-platform-note')).toHaveTextContent('不支持');
+    expect(screen.getByLabelText('快捷键', { exact: true })).toBeDisabled();
+    await fireEvent.click(screen.getByRole('button', { name: '打开翻译' }));
+    expect(invokeMock).toHaveBeenCalledWith('open_translation_editor');
 
     await fireEvent.click(auraSwitch);
     await fireEvent.click(screen.getByRole('button', { name: /保存设置/ }));
@@ -416,9 +423,7 @@ describe('SettingsPanel operator console layout', () => {
             setup_completed: false,
           });
         case 'get_system_capabilities':
-          return Promise.resolve({
-            aura_mode: 'ready',
-          });
+          return Promise.resolve(desktopCapabilities);
         case 'get_runtime_status':
           return Promise.resolve(needsSetupStatus);
         case 'get_translation_history':
@@ -483,9 +488,7 @@ describe('SettingsPanel operator console layout', () => {
     invokeMock.mockImplementation((command: string, payload?: { config?: typeof baseConfig; name?: string }) => {
       switch (command) {
         case 'get_system_capabilities':
-          return Promise.resolve({
-            aura_mode: 'ready',
-          });
+          return Promise.resolve(desktopCapabilities);
         case 'get_config':
           return Promise.resolve(baseConfig);
         case 'get_runtime_status':
@@ -585,7 +588,7 @@ describe('SettingsPanel operator console layout', () => {
         case 'get_config':
           return Promise.resolve({ ...baseConfig, setup_completed: false });
         case 'get_system_capabilities':
-          return Promise.resolve({ aura_mode: 'ready' });
+          return Promise.resolve(desktopCapabilities);
         case 'get_runtime_status':
           return Promise.resolve(readyStatus);
         case 'get_translation_history':
@@ -629,7 +632,7 @@ describe('SettingsPanel operator console layout', () => {
         case 'get_config':
           return Promise.resolve({ ...baseConfig, setup_completed: false });
         case 'get_system_capabilities':
-          return Promise.resolve({ aura_mode: 'ready' });
+          return Promise.resolve(desktopCapabilities);
         case 'get_runtime_status':
           return Promise.resolve(readyStatus);
         case 'get_translation_history':

@@ -16,7 +16,7 @@
     trialDone?: boolean;
     trialRunning?: boolean;
     trialMessage?: string;
-    hotkeyLabel?: string;
+    hotkeyLabel?: string | null;
     ontrial?: () => void;
     ongoadvanced?: () => void;
   };
@@ -108,7 +108,7 @@
             <div class="min-w-0">
               <p class="text-sm font-medium text-aura-text">填入凭据并验证</p>
               <p class="mt-1 text-xs leading-relaxed text-aura-text-dim">
-                需要你已有对应的服务账户。凭据按系统方式保存，不会写进明文配置。
+                使用云服务时，请填入服务商提供的 API Key。存储方式可在翻译服务中设置。
               </p>
             </div>
           </div>
@@ -184,8 +184,11 @@
       >
         <p class="text-sm font-medium text-aura-text">可以开始用了</p>
         <p class="mt-1 text-xs leading-relaxed text-aura-text-dim">
-          复制文字后按 <span class="font-mono text-aura-text">{hotkeyLabel || '快捷键'}</span> 就能看到译文，再按一次收起，Esc 也能收起。
-          菜单栏图标可以直接打开翻译、暂停自动翻译或退出。
+          {#if hotkeyLabel === null}
+            点击「打开翻译」，粘贴或输入原文后提交。
+          {:else}
+            复制文字后按 <span class="font-mono text-aura-text">{hotkeyLabel || '快捷键'}</span> 就能看到译文，再按一次收起，Esc 也能收起。
+          {/if}
         </p>
       </div>
     {/if}

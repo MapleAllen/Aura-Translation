@@ -17,6 +17,7 @@
     usage: TranslationUsage | null;
     windowPinned: boolean;
     ondraftsourcechange?: (value: string) => void;
+    onpastesource?: () => void;
     ontranslatedraft?: () => void;
     onresetdraft?: () => void;
     onTogglePinned?: (windowPinned: boolean) => void;
@@ -42,6 +43,7 @@
     usage,
     windowPinned,
     ondraftsourcechange,
+    onpastesource,
     ontranslatedraft,
     onresetdraft,
     onTogglePinned,
@@ -163,11 +165,11 @@
 
   <div class="min-h-0 flex-1">
     <div
-      class="flex h-full min-h-0 flex-col overflow-hidden bg-aura-glass"
+      class="flex h-full min-h-0 flex-col overflow-y-auto bg-aura-glass"
       data-testid="popup-main-surface"
     >
       {#if showContextBar}
-        <div class="border-b border-aura-border bg-aura-surface-soft/38 px-4 py-1.5">
+        <div class="shrink-0 border-b border-aura-border bg-aura-surface-soft/38 px-4 py-1.5">
           <div
             class="flex flex-wrap items-center gap-x-3 text-xs text-aura-text-muted"
             data-testid="popup-context-row"
@@ -213,11 +215,16 @@
                 <div>
                   <p class="aura-section-title">原文草稿</p>
                   <p class="mt-1 text-xs leading-relaxed text-aura-text-muted">
-                    在这里修改原文，按 Cmd/Ctrl+Enter 直接重译。
+                    输入或粘贴原文后，按 Cmd/Ctrl+Enter 翻译。
                   </p>
                 </div>
 
                 <div class="flex flex-wrap items-center gap-2">
+                  {#if onpastesource}
+                    <button class="aura-console-button" type="button" onclick={onpastesource}>
+                      粘贴原文
+                    </button>
+                  {/if}
                   {#if hasDraftChanges}
                     <button
                       class="aura-console-button"
@@ -234,7 +241,7 @@
                     onclick={() => ontranslatedraft?.()}
                     disabled={!draftSourceText.trim() || isBusy}
                   >
-                    重新翻译全文
+                    {sourceText ? '重新翻译全文' : '翻译全文'}
                   </button>
                 </div>
               </div>
@@ -243,7 +250,11 @@
                 value={draftSourceText}
                 oninput={(event) => ondraftsourcechange?.((event.currentTarget as HTMLTextAreaElement).value)}
                 onkeydown={(event) => {
-                  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                  if (event.isComposing || (!event.metaKey && !event.ctrlKey)) return;
+                  if (event.key.toLowerCase() === 'v' && !event.altKey && onpastesource) {
+                    event.preventDefault();
+                    onpastesource();
+                  } else if (event.key === 'Enter') {
                     event.preventDefault();
                     ontranslatedraft?.();
                   }
@@ -282,7 +293,7 @@
         </div>
       {/if}
 
-      <div class="flex-1 min-h-0 px-5 py-4">
+      <div class="min-h-[96px] flex-1 px-5 py-4">
         {#if viewState === 'idle'}
           <div
             class="flex h-full items-center justify-center text-center"

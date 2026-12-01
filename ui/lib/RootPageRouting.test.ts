@@ -115,7 +115,11 @@ describe('root page window routing', () => {
         case 'get_config':
           return Promise.resolve(baseConfig);
         case 'get_system_capabilities':
-          return Promise.resolve({ aura_mode: 'ready' });
+          return Promise.resolve({
+            aura_mode: 'ready',
+            global_shortcut: 'ready',
+            manual_translation_in_settings: false,
+          });
         case 'get_runtime_status':
           return Promise.resolve(readyStatus);
         case 'get_translation_history':

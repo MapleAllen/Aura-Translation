@@ -11,28 +11,38 @@ pub enum FeatureCapability {
 #[derive(Serialize, Clone, Copy, Debug)]
 pub struct SystemCapabilities {
     pub aura_mode: FeatureCapability,
+    pub global_shortcut: FeatureCapability,
+    pub manual_translation_in_settings: bool,
+}
+
+pub fn native_shortcuts_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_desktop::is_x11_session()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(not(any(target_os = "android", target_os = "ios")))
+    }
+}
+
+pub fn automatic_clipboard_supported() -> bool {
+    cfg!(any(target_os = "windows", target_os = "macos"))
+        || (cfg!(target_os = "linux") && native_shortcuts_supported())
 }
 
 #[tauri::command]
 pub fn get_system_capabilities() -> SystemCapabilities {
-    #[cfg(target_os = "windows")]
-    {
-        SystemCapabilities {
-            aura_mode: FeatureCapability::Ready,
+    let availability = |supported| {
+        if supported {
+            FeatureCapability::Ready
+        } else {
+            FeatureCapability::Unsupported
         }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        SystemCapabilities {
-            aura_mode: FeatureCapability::Ready,
-        }
-    }
-
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        SystemCapabilities {
-            aura_mode: FeatureCapability::Unsupported,
-        }
+    };
+    SystemCapabilities {
+        aura_mode: availability(automatic_clipboard_supported()),
+        global_shortcut: availability(native_shortcuts_supported()),
+        manual_translation_in_settings: cfg!(target_os = "linux"),
     }
 }

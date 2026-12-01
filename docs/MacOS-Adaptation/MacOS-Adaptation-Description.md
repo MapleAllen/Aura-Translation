@@ -27,8 +27,8 @@ macOS also overrides the legacy default hotkey. New configs now use `Cmd+Shift+J
 - Triggers on `main`, `codex/**`, pull requests, and manual dispatch.
 
 **Structured capability reporting**
-- `src-tauri/src/capabilities.rs::get_system_capabilities()` returns `SystemCapabilities { aura_mode }` where `aura_mode` is a `FeatureCapability` (`Ready` or `Unsupported`).
-- On Windows and macOS, Aura mode returns `Ready`. On unsupported platforms (Linux), Aura mode returns `Unsupported`.
+- `src-tauri/src/capabilities.rs::get_system_capabilities()` reports whether Aura mode and global shortcuts are available.
+- Aura mode is available on Windows, macOS, and Linux X11. Wayland uses manual input through the translation window.
 - `src-tauri/Cargo.toml` keeps the `windows` crate in the `target_os = "windows"` dependency block.
 - `src-tauri/src/hotkey.rs::default_hotkey()` returns the platform-safe default accelerator.
 
@@ -124,7 +124,6 @@ The module is a cross-cutting platform gate layered over the existing Daemon Cor
 - The adaptation build stops at `.app` packaging on macOS; DMG generation is deferred until a later distribution-focused phase.
 - Manual runtime behavior still requires a real macOS desktop for full validation of tray/menu bar, global hotkey, Keychain, notifications, transparent windows, and always-on-top behavior.
 - The M1 acceptance scripts have been exercised for startup and config handling (see `docs/macOS-Adaptation-Checklist.md`), but the interaction, resource, and latency rows still require a target-host run.
-- Aura mode is unsupported on Linux.
 - Intel Macs and the minimum supported macOS version remain unverified; both must be settled before any public distribution.
 
 ## Future Directions
@@ -134,4 +133,3 @@ The module is a cross-cutting platform gate layered over the existing Daemon Cor
 - Support macOS-specific hotkey and notification diagnostics if Tauri permission behavior differs from Windows.
 - Add a macOS trial release checklist once CI and manual runtime checks are proven.
 - Add artifact upload to the macOS workflow when the build becomes a trial release gate.
-- Add Linux support for clipboard monitoring.

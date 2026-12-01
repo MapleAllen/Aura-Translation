@@ -1,10 +1,6 @@
 //! The automatic clipboard monitor.
 //!
-//! The loop and its dispatch rules are platform independent; only "how do I observe the
-//! pasteboard?" differs. Keeping that difference behind [`ClipboardObserver`] means the rules exist
-//! once. They were previously written twice, in two `#[cfg]` blocks that had to be kept in step by
-//! hand — and drifted: the resume-baseline defect was fixed in one shape and had to be fixed again
-//! in the other.
+//! Windows and macOS report a clipboard change counter. X11 uses text changes as its baseline.
 
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
@@ -20,48 +16,32 @@ const CLIPBOARD_POLL_ENABLED: Duration = Duration::from_millis(275);
 /// state; the longer period only reduces how often it re-reads the configuration.
 const CLIPBOARD_POLL_DISABLED: Duration = Duration::from_millis(1000);
 
-/// One pasteboard observation.
-///
-/// `Unavailable` exists because Windows cannot report a sequence number in some states; the
-/// monitor then has to fall back to reading the text and comparing it.
-enum Observed {
-    Sequence(u32),
-    /// Only Windows can fail to report a sequence number; on macOS `changeCount` always answers.
-    #[cfg(windows)]
-    Unavailable,
+#[cfg(target_os = "macos")]
+fn clipboard_sequence() -> Option<u32> {
+    use objc2_app_kit::NSPasteboard;
+
+    Some(NSPasteboard::generalPasteboard().changeCount() as u32)
 }
 
-/// Platform-specific pasteboard access.
-pub struct ClipboardObserver;
+#[cfg(windows)]
+fn clipboard_sequence() -> Option<u32> {
+    use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 
-impl ClipboardObserver {
-    /// Reports the pasteboard's change sequence, if the platform can supply one.
-    fn observe() -> Observed {
-        #[cfg(target_os = "macos")]
-        {
-            use objc2_app_kit::NSPasteboard;
+    let sequence = unsafe { GetClipboardSequenceNumber() };
+    (sequence != 0).then_some(sequence)
+}
 
-            let pasteboard = NSPasteboard::generalPasteboard();
-            Observed::Sequence(pasteboard.changeCount() as u32)
-        }
+#[cfg(not(any(windows, target_os = "macos")))]
+fn clipboard_sequence() -> Option<u32> {
+    None
+}
 
-        #[cfg(windows)]
-        {
-            use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
-
-            let sequence = unsafe { GetClipboardSequenceNumber() };
-            if sequence == 0 {
-                Observed::Unavailable
-            } else {
-                Observed::Sequence(sequence)
-            }
-        }
-
-        #[cfg(not(any(windows, target_os = "macos")))]
-        {
-            Observed::Unavailable
-        }
-    }
+fn clipboard_text(app: &AppHandle) -> String {
+    app.clipboard()
+        .read_text()
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
 }
 
 /// Starts the clipboard monitor.
@@ -75,6 +55,7 @@ pub fn spawn(app: &AppHandle) {
             .inner()
             .clone();
         let mut resume = interaction::ClipboardResumeState::default();
+        let mut last_observed_text = None;
 
         loop {
             wait_for_tick(&app_handle, &config_changed).await;
@@ -87,42 +68,35 @@ pub fn spawn(app: &AppHandle) {
             match resume.tick(config.aura_mode_enabled) {
                 ClipboardRunState::Paused => continue,
                 ClipboardRunState::ResumeBaseline => {
-                    // Nothing sampled the pasteboard while paused, so any stored sequence is stale.
-                    // Record the current one and translate nothing: text copied during the pause
-                    // must not be sent when automatic translation comes back.
-                    let baseline = match ClipboardObserver::observe() {
-                        Observed::Sequence(sequence) => Some(sequence),
-                        #[cfg(windows)]
-                        Observed::Unavailable => None,
-                    };
+                    // Establish the baseline without dispatching text copied during the pause.
+                    let sequence = clipboard_sequence();
+                    last_observed_text = sequence.is_none().then(|| clipboard_text(&app_handle));
                     let mut runtime = runtime_state.lock().await;
-                    runtime.clipboard.last_sequence = baseline;
+                    runtime.clipboard.last_sequence = sequence;
                     runtime.clipboard.last_dispatched_text = None;
                     continue;
                 }
                 ClipboardRunState::Running => {}
             }
 
-            match ClipboardObserver::observe() {
-                Observed::Sequence(sequence) => {
-                    let mut runtime = runtime_state.lock().await;
-                    if runtime.clipboard.last_sequence == Some(sequence) {
-                        continue;
-                    }
-                    runtime.clipboard.last_sequence = Some(sequence);
+            let sequence = clipboard_sequence();
+            if let Some(sequence) = sequence {
+                let mut runtime = runtime_state.lock().await;
+                if runtime.clipboard.last_sequence == Some(sequence) {
+                    continue;
                 }
-                #[cfg(windows)]
-                Observed::Unavailable => {}
+                runtime.clipboard.last_sequence = Some(sequence);
             }
 
-            let text = app_handle.clipboard().read_text().unwrap_or_default();
-            let trimmed = text.trim().to_string();
-            if trimmed.is_empty() {
+            let text = clipboard_text(&app_handle);
+            let text_unchanged = last_observed_text.as_ref() == Some(&text);
+            last_observed_text = Some(text.clone());
+            if text.is_empty() || (sequence.is_none() && text_unchanged) {
                 continue;
             }
 
             if config.aura_guard_enabled {
-                if let Some(block) = aura_guard::detect_sensitive_clipboard(&trimmed) {
+                if let Some(block) = aura_guard::detect_sensitive_clipboard(&text) {
                     crate::emit_aura_guard_blocked(&app_handle, block.reason);
                     continue;
                 }
@@ -130,9 +104,8 @@ pub fn spawn(app: &AppHandle) {
 
             let mut runtime = runtime_state.lock().await;
             let suppressed =
-                crate::consume_suppressed_clipboard_text(&mut runtime.clipboard, trimmed.as_str());
-            let duplicate =
-                runtime.clipboard.last_dispatched_text.as_deref() == Some(trimmed.as_str());
+                crate::consume_suppressed_clipboard_text(&mut runtime.clipboard, &text);
+            let duplicate = runtime.clipboard.last_dispatched_text.as_ref() == Some(&text);
 
             if interaction::decide_clipboard_tick(suppressed, duplicate)
                 != interaction::MonitorAction::Dispatch
@@ -140,15 +113,15 @@ pub fn spawn(app: &AppHandle) {
                 continue;
             }
 
-            runtime.clipboard.last_dispatched_text = Some(trimmed.clone());
+            runtime.clipboard.last_dispatched_text = Some(text.clone());
             drop(runtime);
 
-            let identity = interaction::RequestIdentity::from_config(&trimmed, &config);
+            let identity = interaction::RequestIdentity::from_config(&text, &config);
             let app_clone = app_handle.clone();
             tauri::async_runtime::spawn(async move {
                 match crate::reserve_request_identity(&app_clone, identity.clone()).await {
                     Ok(interaction::ReservationOutcome::Reserved) => {
-                        crate::trigger_translation(app_clone, trimmed, identity).await;
+                        crate::trigger_translation(app_clone, text, identity).await;
                     }
                     // Another path already dispatched this exact request.
                     Ok(interaction::ReservationOutcome::AlreadyInFlight) => {}
