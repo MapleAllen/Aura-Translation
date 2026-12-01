@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import type { TranslationUsage } from './translationHistory';
 
   type Props = {
@@ -16,360 +17,420 @@
     hasDraftChanges: boolean;
     usage: TranslationUsage | null;
     windowPinned: boolean;
+    guest?: boolean;
+    maxCharacters?: number;
+    canSubmit?: boolean;
     ondraftsourcechange?: (value: string) => void;
     onpastesource?: () => void;
     ontranslatedraft?: () => void;
     onresetdraft?: () => void;
+    onopeneditor?: () => void;
+    onopensettings?: () => void;
     onTogglePinned?: (windowPinned: boolean) => void;
     onretry?: () => void;
     oncancel?: () => void;
     ondismiss?: () => void;
-    oncopy?: () => void;
+    oncopy?: () => boolean | void | Promise<boolean | void>;
   };
 
   let {
-    viewState,
-    sourceText,
-    draftSourceText,
-    sourceLangLabel,
-    targetLangLabel,
-    providerLabel,
-    modelLabel,
-    retryAttempt,
-    translatedText,
-    errorMessage,
-    showComposer,
-    hasDraftChanges,
-    usage,
-    windowPinned,
-    ondraftsourcechange,
-    onpastesource,
-    ontranslatedraft,
-    onresetdraft,
-    onTogglePinned,
-    onretry,
-    oncancel,
-    ondismiss,
-    oncopy,
+    viewState, sourceText, draftSourceText, sourceLangLabel, targetLangLabel, providerLabel,
+    modelLabel, retryAttempt, translatedText, errorMessage, showComposer, hasDraftChanges, usage,
+    windowPinned, guest = false, maxCharacters = 500, canSubmit = true, ondraftsourcechange,
+    onpastesource, ontranslatedraft, onresetdraft, onopeneditor, onopensettings, onTogglePinned,
+    onretry, oncancel, ondismiss, oncopy,
   }: Props = $props();
 
   let sourceExpanded = $state(false);
-  /**
-   * Language, provider, model, and token usage are supporting information, not the point of the
-   * window. They start collapsed so the translation itself is the visual subject.
-   */
   let detailsExpanded = $state(false);
+  let copiedText = $state('');
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const isBusy = $derived(viewState === 'loading' || viewState === 'streaming');
-
-  const statusLabel = $derived.by(() => {
-    if (viewState === 'loading') return '连接中';
-    if (retryAttempt !== null) return `重试 ${retryAttempt}/3`;
-    if (viewState === 'streaming') return '翻译中';
-    if (viewState === 'error') return '需要处理';
-    if (viewState === 'result') return '已就绪';
-    return 'Aura';
-  });
-
-  const contextSummary = $derived.by(() => {
-    const items: string[] = [];
-
-    if (sourceLangLabel || targetLangLabel) {
-      items.push(`${sourceLangLabel || '自动'} → ${targetLangLabel || '目标语言'}`);
-    }
-
-    if (providerLabel || modelLabel) {
-      items.push(`${providerLabel || 'Provider'} · ${modelLabel || 'Model'}`);
-    }
-
-    if (usage) {
-      items.push(`${usage.total_tokens.toLocaleString()} token`);
-    }
-
-    return items;
-  });
-
-  const sourcePreview = $derived.by(() => {
-    const text = sourceText.trim().replace(/\s+/g, ' ');
-    if (text.length <= 96) return text;
-    return `${text.slice(0, 96)}...`;
-  });
-
-  const showContextBar = $derived(
-    contextSummary.length > 0 || Boolean(sourceText) || showComposer,
+  const busy = $derived(viewState === 'loading' || viewState === 'streaming');
+  const count = $derived(guest && showComposer ? Array.from(draftSourceText.trim()).length : 0);
+  const canTranslate = $derived(canSubmit && !busy && Boolean(draftSourceText.trim()) && (!guest || count <= maxCharacters));
+  const hasResult = $derived(Boolean(translatedText) && (viewState === 'result' || viewState === 'streaming'));
+  const hasDetails = $derived(Boolean(providerLabel || modelLabel || usage));
+  const direction = $derived(
+    sourceLangLabel || targetLangLabel
+      ? `${sourceLangLabel || '自动检测'} → ${targetLangLabel || '目标语言'}`
+      : '翻译',
   );
+  const isGuestIntro = $derived(guest && showComposer && !hasResult);
+  const copied = $derived(Boolean(copiedText && copiedText === translatedText));
 
-  /** The result action row keeps only the copy affordance now that usage moved to the details. */
-  const showResultActions = $derived(viewState === 'result');
+  async function copy() {
+    const text = translatedText;
+    if (!oncopy || await oncopy() === false || text !== translatedText) return;
+    copiedText = text;
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => { copiedText = ''; }, 1800);
+  }
 
-  const showSourceToggle = $derived(Boolean(sourceText) && !showComposer);
+  onDestroy(() => clearTimeout(copyTimer));
+
   $effect(() => {
-    if (showComposer) {
-      sourceExpanded = true;
-      return;
-    }
-
-    if (!sourceText || viewState === 'idle') {
-      sourceExpanded = false;
-    }
+    sourceText;
+    sourceExpanded = false;
+    detailsExpanded = false;
   });
 </script>
 
-<div class="aura-glass-panel flex min-h-0 flex-col">
-  <div
-    class="flex shrink-0 items-center gap-3 border-b border-aura-border bg-aura-glass px-4 py-2.5"
-    data-testid="popup-status-bar"
-  >
-    <div class="flex shrink-0 items-center gap-2 text-xs font-display font-medium text-aura-text-dim">
-      <span class="h-2 w-2 rounded-full bg-aura-accent shadow-[0_0_0_4px_var(--color-aura-accent-soft)]"></span>
-      <span>{statusLabel}</span>
+<section class="translation-panel" data-translation-frame aria-label={guest ? 'Aura 在线试译' : 'Aura 翻译'}>
+  <header class="translation-header" data-testid="popup-status-bar">
+    <div class="translation-heading" data-tauri-drag-region data-testid="window-drag-handle" title="拖动窗口">
+      {#if isGuestIntro}
+        <h1 data-testid="guest-trial-title">试译一段文字</h1>
+      {:else}
+        <span class="language-direction" data-testid="popup-context-row">{direction}</span>
+      {/if}
     </div>
-
-    <div
-      class="min-w-[92px] flex-1 cursor-move select-none text-center text-xs font-medium uppercase tracking-[0.14em] text-aura-text-muted"
-      data-tauri-drag-region
-      data-testid="window-drag-handle"
-      aria-label="拖动窗口"
-      title="拖动窗口"
-    >
-      Aura
-    </div>
-
-    <div class="flex shrink-0 items-center gap-1.5">
-      <button
-        class={`flex h-[2.15rem] items-center gap-1.5 rounded-md border px-2.5 text-xs font-display transition-colors duration-150 ${
-          windowPinned
-            ? 'border-aura-border-accent bg-aura-accent-soft text-aura-accent'
-            : 'border-aura-border bg-aura-surface-strong text-aura-text-dim hover:border-aura-border-accent hover:bg-aura-surface-strong hover:text-aura-text'
-        }`}
-        type="button"
-        aria-pressed={windowPinned}
-        onclick={() => onTogglePinned?.(!windowPinned)}
-      >
-        <span class="h-2 w-2 rounded-full bg-current"></span>
-        <span>{windowPinned ? '已固定' : '固定'}</span>
-      </button>
-
-      <button
-        class="aura-console-icon-button rounded-md"
-        onclick={() => ondismiss?.()}
-        aria-label="关闭翻译窗"
-        type="button"
-      >
-        <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.1">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+    <div class="window-actions">
+      {#if !isGuestIntro && onTogglePinned}
+        <button class="text-button pin" type="button" aria-pressed={windowPinned}
+          onclick={() => onTogglePinned?.(!windowPinned)}>
+          {windowPinned ? '已固定' : '固定'}
+        </button>
+      {/if}
+      <button class="icon-button" type="button" title="关闭翻译窗" aria-label="关闭翻译窗" onclick={ondismiss}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path stroke-linecap="round" d="m6 6 12 12M18 6 6 18"/>
         </svg>
       </button>
     </div>
-  </div>
+  </header>
 
-  <div class="min-h-0 flex-1">
-    <div
-      class="flex h-full min-h-0 flex-col overflow-y-auto bg-aura-glass"
-      data-testid="popup-main-surface"
-    >
-      {#if showContextBar}
-        <div class="shrink-0 border-b border-aura-border bg-aura-surface-soft/38 px-4 py-1.5">
-          <div
-            class="flex flex-wrap items-center gap-x-3 text-xs text-aura-text-muted"
-            data-testid="popup-context-row"
-          >
-            {#if showSourceToggle}
-              <button
-                class="font-medium text-aura-text-dim transition-colors duration-150 hover:text-aura-accent"
-                type="button"
-                data-testid="source-toggle-button"
-                onclick={() => (sourceExpanded = !sourceExpanded)}
-              >
-                {sourceExpanded ? '收起原文' : '查看原文'}
-              </button>
+  <div class="translation-scroll" data-translation-scroll data-testid="popup-main-surface">
+    <div class="translation-content" data-translation-content>
+      {#if showComposer}
+        <div class="composer">
+          <div class="input-heading">
+            <label for="translation-source">原文</label>
+            {#if isGuestIntro}<span class="auxiliary">{direction}</span>{/if}
+            {#if onpastesource}<button class="text-button" type="button" onclick={onpastesource}>粘贴原文</button>{/if}
+          </div>
+          <textarea
+            id="translation-source"
+            data-testid="translation-source-input"
+            aria-describedby={guest ? 'guest-trial-notice' : undefined}
+            autocomplete="off"
+            spellcheck="false"
+            value={draftSourceText}
+            readonly={busy}
+            oninput={(event) => ondraftsourcechange?.(event.currentTarget.value)}
+            onkeydown={(event) => {
+              if (event.isComposing || (!event.metaKey && !event.ctrlKey)) return;
+              if (event.key.toLowerCase() === 'v' && !event.altKey && onpastesource && !busy) {
+                event.preventDefault();
+                onpastesource();
+              } else if (event.key === 'Enter' && canTranslate) {
+                event.preventDefault();
+                ontranslatedraft?.();
+              }
+            }}
+            placeholder="在这里输入或修改原文"
+          ></textarea>
+          {#if guest}
+            <div class="trial-note">
+              <p id="guest-trial-notice">点击试译后，这段原文会发送到 Aura 在线试译服务。</p>
+              <span class:over-limit={count > maxCharacters}>{count} / {maxCharacters}</span>
+            </div>
+          {/if}
+          <div class="compose-actions">
+            {#if !guest && hasDraftChanges && sourceText}
+              <button class="text-button" type="button" onclick={onresetdraft} disabled={busy}>还原</button>
             {/if}
-
-            {#if contextSummary.length > 0}
-              <button
-                class="ml-auto font-medium text-aura-text-dim transition-colors duration-150 hover:text-aura-accent"
-                type="button"
-                data-testid="details-toggle-button"
-                aria-expanded={detailsExpanded}
-                onclick={() => (detailsExpanded = !detailsExpanded)}
-              >
-                {detailsExpanded ? '隐藏详情' : '详情'}
+            <span class="shortcut auxiliary">Cmd/Ctrl+Enter</span>
+            {#if busy && !guest}
+              <button class="text-button" type="button" onclick={oncancel}>取消</button>
+            {:else}
+              <button class="action-button" type="button" data-testid={guest ? 'guest-trial-submit' : undefined}
+                onclick={ontranslatedraft} disabled={!canTranslate}>
+                {guest ? '试译' : sourceText ? '重新翻译全文' : '翻译全文'}
               </button>
             {/if}
           </div>
-
-          {#if detailsExpanded && contextSummary.length > 0}
-            <div
-              class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-aura-border pt-1.5 font-mono text-xs text-aura-text-muted"
-              data-testid="popup-context-details"
-            >
-              {#each contextSummary as item}
-                <span class="tracking-[0.02em]">{item}</span>
-              {/each}
-            </div>
-          {/if}
-
-          {#if showComposer}
-            <div class="mt-2.5 border-t border-aura-border pt-3">
-              <div class="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <p class="aura-section-title">原文草稿</p>
-                  <p class="mt-1 text-xs leading-relaxed text-aura-text-muted">
-                    输入或粘贴原文后，按 Cmd/Ctrl+Enter 翻译。
-                  </p>
-                </div>
-
-                <div class="flex flex-wrap items-center gap-2">
-                  {#if onpastesource}
-                    <button class="aura-console-button" type="button" onclick={onpastesource}>
-                      粘贴原文
-                    </button>
-                  {/if}
-                  {#if hasDraftChanges}
-                    <button
-                      class="aura-console-button"
-                      type="button"
-                      onclick={() => onresetdraft?.()}
-                    >
-                      还原
-                    </button>
-                  {/if}
-
-                  <button
-                    class="aura-console-button"
-                    type="button"
-                    onclick={() => ontranslatedraft?.()}
-                    disabled={!draftSourceText.trim() || isBusy}
-                  >
-                    {sourceText ? '重新翻译全文' : '翻译全文'}
-                  </button>
-                </div>
-              </div>
-
-              <textarea
-                value={draftSourceText}
-                oninput={(event) => ondraftsourcechange?.((event.currentTarget as HTMLTextAreaElement).value)}
-                onkeydown={(event) => {
-                  if (event.isComposing || (!event.metaKey && !event.ctrlKey)) return;
-                  if (event.key.toLowerCase() === 'v' && !event.altKey && onpastesource) {
-                    event.preventDefault();
-                    onpastesource();
-                  } else if (event.key === 'Enter') {
-                    event.preventDefault();
-                    ontranslatedraft?.();
-                  }
-                }}
-                placeholder="在这里输入或修改原文"
-                class="aura-console-textarea mt-3 min-h-[104px] bg-aura-glass"
-              ></textarea>
-            </div>
-          {:else if showSourceToggle}
-            <div
-              class="mt-3 border-t border-aura-border pt-3"
-              data-testid={sourceExpanded ? 'popup-source-panel' : 'popup-source-preview'}
-            >
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <p class="aura-section-title">原文</p>
-                <button
-                  class="text-xs font-medium text-aura-text-dim transition-colors duration-150 hover:text-aura-accent"
-                  type="button"
-                  onclick={() => onretry?.()}
-                  disabled={isBusy}
-                >
-                  重新翻译
-                </button>
-              </div>
-              {#if sourceExpanded}
-                <p class="mt-2.5 max-h-[108px] overflow-y-auto pr-1 text-sm leading-7 text-aura-text-dim">
-                  {sourceText}
-                </p>
-              {:else}
-                <p class="mt-2 line-clamp-2 select-text break-words text-xs leading-5 text-aura-text-muted">
-                  {sourcePreview}
-                </p>
-              {/if}
-            </div>
-          {/if}
         </div>
       {/if}
 
-      <div class="min-h-[96px] flex-1 px-5 py-4">
-        {#if viewState === 'idle'}
-          <div
-            class="flex h-full items-center justify-center text-center"
-            data-testid="popup-empty-state"
-          >
-            <p class="max-w-[280px] text-sm leading-7 text-aura-text-dim">
-              {showComposer
-                ? '在草稿区输入或粘贴原文，然后按 Cmd/Ctrl+Enter 重新翻译全文。'
-                : '复制要翻译的文本，按快捷键即可唤起 Aura。'}
-            </p>
-          </div>
-        {:else if viewState === 'loading'}
-          <div
-            class="flex h-full items-center justify-center"
-            data-testid="popup-loading-state"
-          >
-            <div class="flex flex-wrap items-center justify-center gap-3 border-y border-aura-border bg-aura-surface-soft px-4 py-3 text-sm text-aura-text-dim">
-              <div class="flex items-center gap-3">
-                <span class="h-2 w-2 animate-pulse rounded-full bg-aura-accent shadow-[0_0_0_4px_var(--color-aura-accent-soft)]"></span>
-                <span>{retryAttempt !== null ? `正在重试请求 ${retryAttempt}/3...` : '正在翻译...'}</span>
-              </div>
-              <button
-                class="aura-console-button h-8 min-h-8 px-2.5 py-1 text-xs hover:border-aura-error/40 hover:text-aura-error"
-                onclick={() => oncancel?.()}
-                type="button"
-              >
-                取消
-              </button>
-            </div>
-          </div>
-        {:else if viewState === 'streaming' || viewState === 'result'}
-          <div class="flex h-full min-h-0 flex-col">
-            <div class="min-h-0 flex-1 overflow-y-auto pr-1">
-              <p class="select-text whitespace-pre-wrap break-words text-[15px] leading-[1.9rem] text-aura-text">
-                {translatedText}{#if viewState === 'streaming'}<span class="ml-0.5 inline-block h-5 w-0.5 animate-pulse bg-aura-accent align-text-bottom"></span>{/if}
-              </p>
-            </div>
-
-            {#if showResultActions}
-              <div
-                class="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-aura-border pt-3"
-                data-testid="popup-result-actions"
-              >
-                <button
-                  class="aura-console-button"
-                  data-variant="primary"
-                  onclick={() => oncopy?.()}
-                  type="button"
-                >
-                  复制译文
-                </button>
-              </div>
-            {/if}
-          </div>
-        {:else}
-          <div class="flex h-full flex-col items-start justify-center gap-4 border-y border-aura-error/20 bg-aura-danger-surface px-4 py-4">
-            <div>
-              <p class="aura-section-title text-aura-error">翻译失败</p>
-              <p class="mt-2 max-w-[320px] text-sm leading-7 text-aura-error/90">
-                {errorMessage || '翻译失败。'}
-              </p>
-            </div>
-
-            <button
-              type="button"
-              data-testid="try-again-button"
-              class="aura-console-button"
-              data-variant="primary"
-              onclick={() => onretry?.()}
-              disabled={!draftSourceText.trim()}
-            >
-              重试
-            </button>
-          </div>
+      {#if viewState === 'loading'}
+        <div class="state-row" role="status" data-testid="popup-loading-state">
+          <span>{retryAttempt === null ? '正在翻译…' : `正在重试（${retryAttempt}/3）…`}</span>
+          {#if !showComposer && !guest}
+            <button class="text-button" type="button" onclick={oncancel}>取消</button>
+          {/if}
+        </div>
+      {:else if viewState === 'error'}
+        <div class="error-state" role="alert" data-testid={guest ? 'guest-trial-error' : undefined}>
+          <p>{errorMessage || '翻译失败，请重试。'}</p>
+          {#if !showComposer}
+            <button class="text-button" type="button" data-testid="try-again-button"
+              onclick={onretry} disabled={!draftSourceText.trim()}>重试</button>
+          {/if}
+        </div>
+      {:else if hasResult}
+        <p class="translation-output" data-testid="translation-output">{translatedText}</p>
+        {#if sourceExpanded && !showComposer}
+          <p class="source-detail" data-testid="popup-source-panel">{sourceText}</p>
         {/if}
-      </div>
+        {#if detailsExpanded}
+          <p class="source-detail" data-testid="popup-context-details">
+            {direction}{providerLabel ? ` · ${providerLabel}` : ''}{modelLabel ? ` · ${modelLabel}` : ''}{usage ? ` · ${usage.total_tokens.toLocaleString()} token` : ''}
+          </p>
+        {/if}
+      {:else if !showComposer}
+        <p class="state-row" data-testid="popup-empty-state">输入或粘贴要翻译的文字。</p>
+      {/if}
     </div>
   </div>
-</div>
+
+  {#if viewState === 'result' && translatedText}
+    <footer class="translation-footer" data-testid="popup-result-actions">
+      <div class="secondary-actions">
+        {#if onopeneditor && !showComposer}
+          <button class="text-button" type="button" onclick={onopeneditor}>编辑原文</button>
+        {:else if !showComposer && sourceText}
+          <button class="text-button" type="button" data-testid="source-toggle-button"
+            aria-expanded={sourceExpanded} onclick={() => (sourceExpanded = !sourceExpanded)}>
+            {sourceExpanded ? '收起原文' : '查看原文'}
+          </button>
+        {/if}
+        {#if hasDetails}
+          <button class="text-button" type="button" data-testid="details-toggle-button"
+            aria-expanded={detailsExpanded} onclick={() => (detailsExpanded = !detailsExpanded)}>详情</button>
+        {/if}
+        {#if guest && onopensettings}
+          <button class="text-button" type="button" onclick={onopensettings}>服务设置</button>
+        {/if}
+      </div>
+      <button class="action-button copy-action" type="button" data-testid="copy-translation" onclick={copy}>
+        {copied ? '已复制' : '复制译文'}
+      </button>
+      <span class="sr-only" role="status">{copied ? '译文已复制到剪贴板' : ''}</span>
+    </footer>
+  {:else if isGuestIntro && onopensettings}
+    <footer class="translation-footer trial-footer">
+      <button class="text-button" type="button" onclick={onopensettings}>使用自己的翻译服务</button>
+    </footer>
+  {/if}
+</section>
+
+<style>
+  .translation-panel {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    color: var(--color-aura-text);
+    background: var(--color-aura-glass);
+    border: 1px solid var(--color-aura-border);
+    border-radius: 12px;
+    font-family: var(--font-body);
+  }
+  .translation-header, .translation-footer {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 14px;
+    background: var(--color-aura-surface-soft);
+  }
+  .translation-header {
+    border-bottom: 1px solid var(--color-aura-border);
+  }
+  .translation-heading {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    min-height: 30px;
+    cursor: move;
+  }
+  h1 {
+    font-size: 16px;
+    font-weight: 650;
+    line-height: 1.35;
+  }
+  .language-direction {
+    font-size: 13px;
+    line-height: 1.4;
+    font-weight: 650;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .window-actions, .secondary-actions, .input-heading, .compose-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .translation-scroll {
+    min-height: 0;
+    flex: 1;
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-aura-border-accent) transparent;
+  }
+  .translation-content {
+    display: grid;
+    gap: 12px;
+    padding: 14px 16px;
+  }
+  .translation-output {
+    color: var(--color-aura-text);
+    font-size: 16px;
+    line-height: 1.65;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .translation-output::selection, textarea::selection {
+    background: var(--color-aura-accent-soft);
+  }
+  .source-detail {
+    padding-top: 9px;
+    border-top: 1px solid var(--color-aura-border);
+    color: var(--color-aura-text-dim);
+    font-size: 13px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .translation-footer {
+    border-top: 1px solid var(--color-aura-border);
+  }
+  .trial-footer {
+    background: var(--color-aura-glass);
+    justify-content: flex-start;
+  }
+  button {
+    cursor: pointer;
+  }
+  .text-button, .icon-button, .action-button {
+    min-height: 30px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 550;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+  .text-button, .icon-button {
+    color: var(--color-aura-text-dim);
+  }
+  .text-button:hover, .icon-button:hover, .pin[aria-pressed=true] {
+    color: var(--color-aura-text);
+    background: var(--color-aura-accent-soft);
+  }
+  .icon-button {
+    display: grid;
+    place-items: center;
+    padding: 0;
+    width: 30px;
+  }
+  .icon-button svg {
+    width: 16px;
+    height: 16px;
+  }
+  .action-button {
+    background: var(--color-aura-action, #1c58af);
+    color: #fff;
+    padding-inline: 11px;
+  }
+  .action-button:hover {
+    background: var(--color-aura-action-hover, #16488f);
+  }
+  .action-button:disabled {
+    background: var(--color-aura-surface-soft);
+    color: var(--color-aura-text-muted);
+    cursor: default;
+  }
+  .copy-action {
+    min-width: 76px;
+  }
+  button:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--color-aura-accent);
+    outline-offset: 2px;
+  }
+  .composer {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+  }
+  .input-heading {
+    justify-content: space-between;
+  }
+  label {
+    font-size: 13px;
+    font-weight: 650;
+  }
+  textarea {
+    width: 100%;
+    min-height: 100px;
+    max-height: 160px;
+    resize: vertical;
+    padding: 10px;
+    border: 1px solid var(--color-aura-border);
+    border-radius: 8px;
+    background: var(--color-aura-surface-strong);
+    color: var(--color-aura-text);
+    caret-color: var(--color-aura-accent);
+    font-size: 15px;
+    line-height: 1.55;
+    user-select: text;
+  }
+  textarea::placeholder, .auxiliary, .trial-note, .state-row {
+    color: var(--color-aura-text-dim);
+  }
+  .auxiliary, .trial-note {
+    font-size: 12px;
+  }
+  .trial-note {
+    display: flex;
+    gap: 8px;
+    justify-content: space-between;
+    line-height: 1.45;
+  }
+  .trial-note span {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+  }
+  .trial-note .over-limit {
+    color: var(--color-aura-error);
+    font-weight: 650;
+  }
+  .compose-actions {
+    justify-content: flex-end;
+  }
+  .shortcut {
+    margin-right: auto;
+  }
+  .state-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 30px;
+    font-size: 13px;
+  }
+  .error-state {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    color: var(--color-aura-text);
+    background: var(--color-aura-danger-surface);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  @media (prefers-color-scheme:dark) {
+    .translation-panel {
+      --color-aura-action: #275eae;
+      --color-aura-action-hover: #2366c3;
+    }
+  }
+</style>

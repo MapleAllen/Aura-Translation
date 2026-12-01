@@ -7,6 +7,7 @@ The app is designed for desktop reading and writing workflows: copy text, transl
 ## Features
 
 - **Aura mode**: An optional clipboard watcher translates fresh copied text on Windows, macOS, and Linux X11.
+- **Online guest trial**: Builds connected to the Aura trial service open an editable example and let you submit your own text before setting up a provider.
 - **Predictable hotkey**: A configurable global hotkey translates new clipboard text; pressing it again on the same text collapses or recalls the result without re-issuing a request.
 - **Streaming output**: Token-by-token translation through DeepSeek, OpenRouter, Ollama, or another OpenAI-compatible endpoint.
 - **Bidirectional language pairs**: 11 languages with one-click source/target swap.
@@ -67,6 +68,7 @@ Aura-Translation/
 |   |-- icons/
 |   `-- tauri.conf.json
 |-- docs/                       # Current module docs and release checklists
+|-- guest-server/               # Optional, separately operated guest translation service
 |-- plan/                       # Planning records and completed work archives
 |-- scripts/release/            # Windows (.ps1) and macOS (.sh) release helpers
 |-- .github/workflows/          # macOS and Windows CI workflows
@@ -104,11 +106,15 @@ TAURI_LINUX_AYATANA_APPINDICATOR=true npm run tauri build
 
 ### First-Time Setup
 
-1. Launch the app. If Aura is not ready yet, it opens Settings automatically. You can also open Settings from the tray menu.
-2. Choose a provider: DeepSeek, OpenRouter, Ollama, or another OpenAI-compatible endpoint.
+1. On a build connected to the guest service, launch Aura to try a translation into Simplified Chinese. Edit or replace the example, then click **试译** or press `Cmd/Ctrl+Enter`. Guest requests accept up to 500 characters.
+2. Choose **使用自己的翻译服务** in the trial window or **设置** from the tray to connect your own provider. Builds without a guest service open Settings on first launch.
 3. Enter an API key for DeepSeek/OpenRouter-style providers. Ollama does not require one.
 4. Pick the default language pair, hotkey, Aura mode preference, pin behavior, and optional named profiles.
 5. Save settings. Aura stores preferences in the OS config directory and stores API keys in the system credential store by default.
+
+To enable guest translation in a distribution, set `AURA_GUEST_TRIAL_URL` to the hosted HTTPS
+`/v1/trial` endpoint before building. GitHub Actions reads the repository variable of the same
+name. The upstream key stays on the server. See the [guest service runbook](guest-server/README.md).
 
 ### Usage
 
@@ -133,7 +139,7 @@ provider settings offer an explicit plaintext fallback.
 
 ## Privacy and Security
 
-- Aura has no hosted backend in this repository. Translation requests are sent from your machine to the provider endpoint you configure.
+- With a configured provider, Aura sends requests to that provider. In guest mode, Aura sends the editor text to the trial service when you submit it. Opening the window does not send the sample or read the clipboard.
 - API keys default to the OS credential store on supported desktop builds. Plaintext config storage exists only as an explicit fallback.
 - Preferences and recent translation history are stored locally on the user's machine.
 - Aura Guard can skip clipboard text that looks like passwords, API keys, JWTs, or other credentials before an automatic Aura-mode translation starts.

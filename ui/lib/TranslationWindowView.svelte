@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { Spring } from 'svelte/motion';
   import { listen } from '@tauri-apps/api/event';
   import { invoke } from '@tauri-apps/api/core';
   import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
@@ -20,7 +19,6 @@
     type AuraGuardBlockedPayload,
     type DaemonErrorPayload,
   } from './notifications';
-  import { prefersReducedMotion } from './motion';
   import {
     RESIZE_HANDLES,
     shouldAutoFit,
@@ -41,31 +39,22 @@
   let autoSizeTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let visible = $state(false);
   let usesNativePaste = $state(false);
+  let guestMode = $state(false);
+  let guestAvailable = $state(true);
+  let guestMaxCharacters = $state(500);
+  let editorOpen = $state(false);
   let config: AppConfig = $state(createDefaultAppConfig());
   let popupElement = $state<HTMLDivElement | null>(null);
   /** A height the user chose by dragging; non-null disables auto-fitting. */
   let userResizedHeight = $state<number | null>(null);
   let suppressNextResizeObservation = false;
 
-  const TRANSLATION_WINDOW_WIDTH = 392;
   const TRANSLATION_MIN_HEIGHT = 156;
   const TRANSLATION_MAX_HEIGHT = 492;
-  const WINDOW_SAFE_AREA_HEIGHT = 2;
+  let requestedHeight: number | null = null;
 
-  const popupScale = new Spring(0.94, { stiffness: 0.16, damping: 0.72 });
-  const popupOpacity = new Spring(0, { stiffness: 0.18, damping: 0.82 });
-
-  /**
-   * Applies a spring target, or jumps straight to it when the user has asked macOS to reduce
-   * motion. The window still appears and disappears; it just stops animating.
-   */
-  function setSpringTarget(spring: Spring<number>, value: number) {
-    if (prefersReducedMotion()) {
-      void spring.set(value, { instant: true });
-      return;
-    }
-    spring.target = value;
-  }
+  type GuestTrialStatus = { available: boolean; max_characters: number };
+  const guestTrialExample = 'Could you send me the updated draft before tomorrow’s meeting?';
 
   type TranslationChunkPayload = {
     request_id: number;
@@ -173,6 +162,84 @@
     pushNotification(createTranslationErrorNotification(message));
   }
 
+  function guestError(error: unknown) {
+    const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : null;
+    switch (code) {
+      case 'too_long': return `试译最多支持 ${guestMaxCharacters} 个字符，请缩短原文。`;
+      case 'invalid_input': return '请输入一段有效的原文。';
+      case 'rate_limited': return '试译过于频繁，请稍后重试。';
+      case 'budget_exhausted': return '今日试译额度已用完。你也可以使用自己的翻译服务。';
+      case 'unavailable': return '试译服务暂不可用。你也可以使用自己的翻译服务。';
+      case 'busy': return '试译服务繁忙，请稍后重试。';
+      case 'timeout': return '试译超时，原文已保留。请重试。';
+      case 'network': return '无法连接试译服务，请检查网络后重试。';
+      default: return '试译暂未成功，原文已保留。请重试。';
+    }
+  }
+
+  async function submitGuestTrial() {
+    const text = draftSourceText.trim();
+    if (!guestAvailable || appState === 'loading' || !text || Array.from(text).length > guestMaxCharacters) return;
+
+    const requestId = ++currentRequestId;
+    translatedText = '';
+    errorMessage = '';
+    appState = 'loading';
+    try {
+      const result = await invoke<{ translated_text: string }>('guest_trial_translate', {
+        text,
+        sourceLang: 'auto',
+        targetLang: 'Chinese',
+      });
+      if (!isCurrentRequest(requestId)) return;
+      translatedTextTriggerText = text;
+      translatedText = result.translated_text;
+      editorOpen = false;
+      appState = 'result';
+    } catch (error) {
+      if (!isCurrentRequest(requestId)) return;
+      errorMessage = guestError(error);
+      editorOpen = true;
+      appState = 'error';
+    }
+  }
+
+  async function openEditor() {
+    editorOpen = true;
+    await tick();
+    popupElement?.querySelector('textarea')?.focus();
+  }
+
+  async function openFreshEditor(asGuest = false) {
+    void cancelCurrentTranslation();
+    currentRequestId += 1;
+    guestMode = asGuest;
+    translatedTextTriggerText = '';
+    draftSourceText = asGuest ? guestTrialExample : '';
+    translatedText = '';
+    translationUsage = null;
+    retryAttempt = null;
+    errorMessage = '';
+    lastRequestConfig = null;
+    appState = 'idle';
+    userResizedHeight = null;
+    requestedHeight = null;
+    showBubble();
+    await openEditor();
+  }
+
+  async function openSettings() {
+    try {
+      await invoke('open_translation_settings');
+    } catch {
+      pushNotification(createDaemonErrorNotification({
+        code: 'settings-open-failed',
+        message: '暂时无法打开翻译服务设置。',
+        recoverable: true,
+      }));
+    }
+  }
+
   /**
    * Releases a backend request reservation for a dispatch this window decided not to perform.
    *
@@ -189,14 +256,14 @@
   }
 
   async function cancelCurrentTranslation() {
-    if (currentRequestId > 0) {
+    clearLoadingTimeout();
+    if (!guestMode && currentRequestId > 0) {
       try {
         await invoke('cancel_translate', { requestId: currentRequestId });
       } catch (e) {
         console.error('Failed to cancel translation:', e);
       }
     }
-    clearLoadingTimeout();
   }
 
   async function startTranslation(
@@ -220,9 +287,6 @@
     const requestId = currentRequestId;
     translatedTextTriggerText = requestText;
     draftSourceText = requestText;
-    // Cleared only once there is text for the composer to derive from, so an early failure cannot
-    // leave the user without an input box.
-    emptyEntry = false;
     translatedText = '';
     translationUsage = null;
     errorMessage = '';
@@ -253,25 +317,8 @@
 
   let translatedTextTriggerText = $state('');
 
-  /**
-   * Set when the window is opened as an empty entry point because the clipboard had nothing.
-   *
-   * Deriving "can the user type?" from the presence of text is circular for this state: the whole
-   * point is that there is no text yet, so the composer has to be requested explicitly.
-   */
-  let emptyEntry = $state(false);
-
-  /**
-   * Direct source editing is not tied to pinning. The composer shows when there is text to work
-   * with or when the user explicitly opened an empty entry point; pinning only controls whether
-   * the window survives losing focus.
-   */
-  const hasSourceText = $derived(
-    emptyEntry || draftSourceText.trim().length > 0 || translatedTextTriggerText.trim().length > 0,
-  );
-
-  async function handleCancel() {
-    await cancelCurrentTranslation();
+  function handleCancel() {
+    void cancelCurrentTranslation();
     currentRequestId += 1;
     retryAttempt = null;
     translationUsage = null;
@@ -281,9 +328,13 @@
 
   async function retryTranslation() {
     if (!draftSourceText.trim()) return;
+    if (guestMode) {
+      await submitGuestTrial();
+      return;
+    }
+    if (appState === 'loading' || appState === 'streaming') return;
 
-    await cancelCurrentTranslation();
-    currentRequestId += 1;
+    void cancelCurrentTranslation();
     showBubble();
     await startTranslation(cloneAppConfig(lastRequestConfig ?? config), draftSourceText);
   }
@@ -341,9 +392,10 @@
   }
 
   async function copyResult() {
-    if (!translatedText) return;
+    if (!translatedText) return false;
     try {
       await invoke('copy_result_to_clipboard', { text: translatedText });
+      return true;
     } catch (e) {
       console.error('Failed to copy:', e);
       pushNotification(
@@ -353,39 +405,33 @@
           recoverable: true,
         }),
       );
+      return false;
     }
   }
 
   function showBubble() {
     visible = true;
-    setSpringTarget(popupScale, 1);
-    setSpringTarget(popupOpacity, 1);
+  }
+
+  async function hideWindow() {
+    visible = false;
+    try {
+      if (guestMode) await invoke('dismiss_translation_window');
+      else await getCurrentWindow().hide();
+    } catch (e) {
+      console.error('Failed to hide window:', e);
+    }
   }
 
   async function dismiss() {
-    const appWindow = getCurrentWindow();
-    void cancelCurrentTranslation();
-    currentRequestId += 1;
-
-    if (appState === 'streaming') {
-      appState = translatedText ? 'result' : 'idle';
-    } else if (appState === 'loading') {
-      appState = translatedText ? 'result' : 'idle';
-    }
-
-    setSpringTarget(popupScale, 0.94);
-    setSpringTarget(popupOpacity, 0);
-
-    clearLoadingTimeout();
-
-    setTimeout(async () => {
-      visible = false;
-      try {
-        await appWindow.hide();
-      } catch (e) {
-        console.error('Failed to hide window:', e);
+    if (!guestMode) {
+      void cancelCurrentTranslation();
+      currentRequestId += 1;
+      if (appState === 'streaming' || appState === 'loading') {
+        appState = translatedText ? 'result' : 'idle';
       }
-    }, 160);
+    }
+    await hideWindow();
   }
 
   /**
@@ -436,16 +482,23 @@
 
     await tick();
 
+    const frame = popupElement.querySelector<HTMLElement>('[data-translation-frame]');
+    const scroll = popupElement.querySelector<HTMLElement>('[data-translation-scroll]');
+    const content = popupElement.querySelector<HTMLElement>('[data-translation-content]');
+    if (!frame || !scroll || !content || !popupElement.clientWidth) return;
     const desiredHeight = Math.min(
-      Math.max(Math.ceil(popupElement.scrollHeight) + WINDOW_SAFE_AREA_HEIGHT, TRANSLATION_MIN_HEIGHT),
+      Math.max(frame.offsetHeight - scroll.offsetHeight + content.offsetHeight, TRANSLATION_MIN_HEIGHT),
       TRANSLATION_MAX_HEIGHT,
     );
+    if (Math.abs(frame.offsetHeight - desiredHeight) <= 2 || requestedHeight === desiredHeight) return;
 
     try {
       suppressNextResizeObservation = true;
-      await getCurrentWindow().setSize(new LogicalSize(TRANSLATION_WINDOW_WIDTH, desiredHeight));
+      requestedHeight = desiredHeight;
+      await getCurrentWindow().setSize(new LogicalSize(popupElement.clientWidth, desiredHeight));
       await invoke('realign_translation_window');
     } catch (e) {
+      requestedHeight = null;
       console.error('Failed to auto-size translation window:', e);
     } finally {
       suppressNextResizeObservation = false;
@@ -484,6 +537,7 @@
     appState;
     translatedText;
     errorMessage;
+    editorOpen;
     config.window_pinned;
     scheduleAutoSize();
   });
@@ -504,23 +558,26 @@
         await listen<string>('trigger-translate', async (event) => {
           const text = event.payload?.trim();
           if (!text) return;
-          await cancelCurrentTranslation();
-          currentRequestId += 1;
+          void cancelCurrentTranslation();
+          const requestId = ++currentRequestId;
+          guestMode = false;
+          editorOpen = false;
 
           // New text: auto-fit may size the window for this content again.
           userResizedHeight = null;
+          requestedHeight = null;
           translatedTextTriggerText = text;
           draftSourceText = text;
           showBubble();
           const loadedConfig = await loadConfig();
-          if (!loadedConfig) {
+          if (!loadedConfig || !isCurrentRequest(requestId)) {
             // The backend reserved this request before emitting it. Abandoning the dispatch here
             // must release that reservation.
             await releaseReservation(text);
             return;
           }
           lastRequestConfig = cloneAppConfig(loadedConfig);
-          await startTranslation(loadedConfig);
+          await startTranslation(loadedConfig, text);
         }),
       );
 
@@ -529,9 +586,12 @@
           const text = event.payload.text?.trim();
           if (!text) return;
 
-          await cancelCurrentTranslation();
+          void cancelCurrentTranslation();
           currentRequestId += 1;
+          guestMode = false;
+          editorOpen = false;
           userResizedHeight = null;
+          requestedHeight = null;
           translatedTextTriggerText = text;
           draftSourceText = text;
           showBubble();
@@ -547,33 +607,32 @@
       );
 
       unlisteners.push(
-        await listen('show-existing-translation', () => {
-          showBubble();
-          scheduleAutoSize();
+        await listen('show-existing-translation', async () => {
+          if (guestMode) await openFreshEditor();
+          else {
+            showBubble();
+            scheduleAutoSize();
+          }
         }),
       );
 
       unlisteners.push(
-        await listen('show-empty-translation', async () => {
-          // Empty clipboard: open a directly editable empty state instead of an error. This is a
-          // new request boundary, so any previous result is cleared rather than left stale.
-          void cancelCurrentTranslation();
-          currentRequestId += 1;
-          translatedTextTriggerText = '';
-          draftSourceText = '';
-          translatedText = '';
-          translationUsage = null;
-          retryAttempt = null;
-          errorMessage = '';
-          lastRequestConfig = null;
-          appState = 'idle';
-          // No text exists yet, so the composer must be requested rather than derived.
-          emptyEntry = true;
-          showBubble();
-          scheduleAutoSize();
-          await tick();
-          popupElement?.querySelector('textarea')?.focus();
+        await listen<GuestTrialStatus | undefined>('show-guest-trial', async (event) => {
+          if (event.payload) {
+            guestAvailable = event.payload.available;
+            guestMaxCharacters = event.payload.max_characters;
+          }
+          if (!guestMode) {
+            await openFreshEditor(true);
+          } else {
+            showBubble();
+            if (editorOpen) await openEditor();
+          }
         }),
+      );
+
+      unlisteners.push(
+        await listen('show-empty-translation', () => openFreshEditor()),
       );
 
       unlisteners.push(
@@ -600,6 +659,7 @@
           retryAttempt = null;
           if (appState === 'loading' || appState === 'streaming') {
             appState = translatedText ? 'result' : 'idle';
+            if (translatedText) editorOpen = false;
             scheduleAutoSize();
           }
         }),
@@ -630,8 +690,8 @@
 
       unlisteners.push(
         await listen('window-blur', () => {
-          if (shouldDismissOnBlur(false, config.window_pinned)) {
-            void dismiss();
+          if (!guestMode && !editorOpen && shouldDismissOnBlur(false, config.window_pinned)) {
+            void hideWindow();
           }
         }),
       );
@@ -686,6 +746,7 @@
       });
 
     return () => {
+      clearLoadingTimeout();
       if (placementSaveTimeoutId !== null) clearTimeout(placementSaveTimeoutId);
       if (autoSizeTimeoutId !== null) clearTimeout(autoSizeTimeoutId);
       for (const unlisten of unlisteners) {
@@ -716,12 +777,7 @@
     </div>
   {/if}
 
-  <div
-    class="aura-window-shell"
-    style:transform="scale({popupScale.current})"
-    style:opacity={popupOpacity.current}
-    style="transform-origin: center bottom; will-change: transform, opacity;"
-  >
+  <div class="aura-window-shell">
     <NotificationCenter {notifications} ondismiss={dismissNotification} />
 
     <div bind:this={popupElement} class="h-full w-full">
@@ -729,23 +785,28 @@
         viewState={appState}
         sourceText={translatedTextTriggerText}
         draftSourceText={draftSourceText}
-        sourceLangLabel={lastRequestConfig ? languageLabel(lastRequestConfig.source_lang) : ''}
-        targetLangLabel={lastRequestConfig ? languageLabel(lastRequestConfig.target_lang) : ''}
+        sourceLangLabel={guestMode ? '自动检测' : languageLabel((lastRequestConfig ?? config).source_lang)}
+        targetLangLabel={guestMode ? '简体中文' : languageLabel((lastRequestConfig ?? config).target_lang)}
         providerLabel={lastRequestConfig ? providerLabel(lastRequestConfig.provider) : ''}
         modelLabel={lastRequestConfig?.model ?? ''}
         {retryAttempt}
         {translatedText}
         {errorMessage}
-        showComposer={hasSourceText}
+        showComposer={editorOpen}
         hasDraftChanges={draftSourceText.trim() !== translatedTextTriggerText.trim()}
         usage={translationUsage}
         windowPinned={config.window_pinned}
+        guest={guestMode}
+        maxCharacters={guestMaxCharacters}
+        canSubmit={!guestMode || guestAvailable}
         onpastesource={usesNativePaste ? pasteDraftSource : undefined}
         ondraftsourcechange={(value) => {
           draftSourceText = value;
         }}
         ontranslatedraft={retryTranslation}
         onresetdraft={resetDraftSource}
+        onopeneditor={openEditor}
+        onopensettings={guestMode ? openSettings : undefined}
         onTogglePinned={handlePinnedChange}
         onretry={retryTranslation}
         oncancel={handleCancel}

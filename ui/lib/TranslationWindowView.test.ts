@@ -230,4 +230,49 @@ describe('translation window empty entry', () => {
       expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready');
     });
   });
+
+  it('starts a guest request only on submit, preserves a failed draft and copies from a compact result', async () => {
+    let attempts = 0;
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'get_config') return { ...baseConfig, api_key: '', setup_completed: false };
+      if (command === 'guest_trial_translate') {
+        if (++attempts === 1) throw { code: 'rate_limited' };
+        return { translated_text: '请在开会前发给我。' };
+      }
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    emit('show-guest-trial', { available: true, max_characters: 500 });
+
+    const editor = await screen.findByRole('textbox', { name: '原文' });
+    expect((editor as HTMLTextAreaElement).value).toContain('updated draft');
+    expect(invokeMock).not.toHaveBeenCalledWith('guest_trial_translate', expect.anything());
+
+    await fireEvent.input(editor, { target: { value: 'Send it before the meeting.' } });
+    await fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true, isComposing: true });
+    expect(attempts).toBe(0);
+    await fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+    expect(await screen.findByTestId('guest-trial-error')).toHaveTextContent('试译过于频繁');
+    expect(editor).toHaveValue('Send it before the meeting.');
+
+    await fireEvent.click(screen.getByTestId('guest-trial-submit'));
+    expect(await screen.findByTestId('translation-output')).toHaveTextContent('请在开会前发给我。');
+    expect(screen.queryByTestId('translation-source-input')).not.toBeInTheDocument();
+    expect(invokeMock).toHaveBeenLastCalledWith('guest_trial_translate', {
+      text: 'Send it before the meeting.',
+      sourceLang: 'auto',
+      targetLang: 'Chinese',
+    });
+    await fireEvent.click(screen.getByTestId('copy-translation'));
+    expect(await screen.findByRole('button', { name: '已复制' })).toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith('copy_result_to_clipboard', { text: '请在开会前发给我。' });
+
+    await fireEvent.click(screen.getByRole('button', { name: '编辑原文' }));
+    expect(await screen.findByTestId('translation-source-input')).toHaveValue('Send it before the meeting.');
+    expect(attempts).toBe(2);
+
+    emit('show-existing-translation');
+    await vi.waitFor(() => expect(screen.getByTestId('translation-source-input')).toHaveValue(''));
+    expect(screen.queryByTestId('guest-trial-submit')).not.toBeInTheDocument();
+  });
 });

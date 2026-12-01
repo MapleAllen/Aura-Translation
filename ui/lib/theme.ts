@@ -50,7 +50,7 @@ export const LIGHT_THEME: ThemePalette = {
   '--color-aura-accent-glow': 'rgba(37, 111, 216, 0.13)',
   '--color-aura-text': '#17202a',
   '--color-aura-text-dim': '#526173',
-  '--color-aura-text-muted': '#8590a0',
+  '--color-aura-text-muted': '#626e80',
   '--color-aura-surface-strong': '#ffffff',
   '--color-aura-surface-soft': '#f6f8fb',
   '--color-aura-shadow': 'rgba(24, 39, 56, 0.075)',

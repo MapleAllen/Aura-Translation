@@ -99,6 +99,8 @@ jobs:
 
       - name: Build release bundles
         id: build_release_bundles
+        env:
+          AURA_GUEST_TRIAL_URL: ${{ vars.AURA_GUEST_TRIAL_URL }}
         run: npm run tauri build
 
       - name: Live provider smoke

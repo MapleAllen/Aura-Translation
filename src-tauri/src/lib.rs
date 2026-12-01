@@ -2,6 +2,7 @@ mod aura_guard;
 mod capabilities;
 mod clipboard_monitor;
 mod config;
+mod guest_trial;
 mod history;
 mod hotkey;
 pub mod interaction;
@@ -40,6 +41,8 @@ const TRAY_OPEN_TRANSLATION_ID: &str = "open-translation";
 const TRAY_AURA_MODE_ID: &str = "aura-mode-toggle";
 const DEFAULT_TRANSLATION_WIDTH: f64 = 392.0;
 const DEFAULT_TRANSLATION_HEIGHT: f64 = 188.0;
+const GUEST_TRIAL_WIDTH: f64 = 464.0;
+const GUEST_TRIAL_HEIGHT: f64 = 420.0;
 #[cfg(target_os = "linux")]
 const TRANSLATION_EDITOR_HEIGHT: f64 = 380.0;
 const DEFAULT_SETTINGS_WIDTH: f64 = 480.0;
@@ -1027,7 +1030,9 @@ fn attach_window_event_forwarders(app: &AppHandle, window: &WebviewWindow) {
     window.on_window_event(move |event| match event {
         #[cfg(target_os = "linux")]
         WindowEvent::CloseRequested { .. }
-            if label == SETTINGS_WINDOW_LABEL && !linux_desktop::tray_available(&app_handle) =>
+            if label == SETTINGS_WINDOW_LABEL
+                && !linux_desktop::tray_available(&app_handle)
+                && !is_window_visible(&app_handle, TRANSLATION_WINDOW_LABEL) =>
         {
             app_handle.exit(0);
         }
@@ -1197,6 +1202,11 @@ fn restore_settings_window(window: &WebviewWindow, config: &AppConfig) {
 /// configured users and skip it for users who closed the window before configuring anything.
 fn should_show_settings_on_startup(config: &AppConfig) -> bool {
     cfg!(any(target_os = "macos", target_os = "linux")) && !config.setup_completed
+}
+
+fn should_show_guest_trial(app: &AppHandle, config: &AppConfig) -> bool {
+    readiness::should_prompt_for_setup(config)
+        && app.state::<guest_trial::GuestTrial>().status().available
 }
 
 async fn capture_cursor_anchor(
@@ -1526,6 +1536,40 @@ async fn show_empty_translation_window(app: AppHandle) {
     let _ = window.emit("show-empty-translation", ());
 }
 
+async fn show_guest_trial_window(app: AppHandle) {
+    let first_open = app.get_webview_window(TRANSLATION_WINDOW_LABEL).is_none();
+    let window = match ensure_window(&app, TRANSLATION_WINDOW_LABEL) {
+        Ok(window) => window,
+        Err(err) => {
+            emit_daemon_error(&app, "translation-window-create-failed", err, false);
+            return;
+        }
+    };
+    if first_open {
+        let _ = window.set_size(LogicalSize::new(GUEST_TRIAL_WIDTH, GUEST_TRIAL_HEIGHT));
+        let _ = window.center();
+    }
+    #[cfg(target_os = "linux")]
+    if !linux_desktop::tray_available(&app) {
+        let _ = window.set_skip_taskbar(false);
+    }
+
+    if let Err(err) = window.show() {
+        emit_daemon_error(&app, "translation-window-show-failed", err.to_string(), true);
+        return;
+    }
+    trace_ui_event(&app, "window-show:guest-trial");
+    let _ = window.set_focus();
+
+    if let Err(err) =
+        wait_for_ui_ready(&app, TRANSLATION_WINDOW_LABEL, Duration::from_secs(5)).await
+    {
+        emit_daemon_error(&app, "translation-window-ui-timeout", err, true);
+        return;
+    }
+    let _ = window.emit("show-guest-trial", app.state::<guest_trial::GuestTrial>().status());
+}
+
 async fn show_settings_window(app: AppHandle) {
     let window = match ensure_window(&app, SETTINGS_WINDOW_LABEL) {
         Ok(window) => window,
@@ -1552,8 +1596,13 @@ async fn show_settings_window(app: AppHandle) {
 /// Quick recall from a right click on the tray icon, kept for parity with the old behaviour.
 /// Left click now opens the action menu, so this preserves the one-click recall path.
 async fn handle_tray_primary_action(app: AppHandle) {
-    if readiness::should_prompt_for_setup(&current_config(&app)) {
-        show_settings_window(app).await;
+    let config = current_config(&app);
+    if readiness::should_prompt_for_setup(&config) {
+        if should_show_guest_trial(&app, &config) {
+            show_guest_trial_window(app).await;
+        } else {
+            show_settings_window(app).await;
+        }
         return;
     }
 
@@ -1567,6 +1616,27 @@ async fn handle_tray_primary_action(app: AppHandle) {
 #[tauri::command]
 async fn open_translation_editor(app: AppHandle) {
     handle_tray_primary_action(app).await;
+}
+
+#[tauri::command]
+async fn open_translation_settings(app: AppHandle) {
+    show_settings_window(app).await;
+}
+
+#[tauri::command]
+async fn dismiss_translation_window(window: WebviewWindow) -> Result<(), String> {
+    if window.label() != TRANSLATION_WINDOW_LABEL {
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let app = window.app_handle();
+        if !linux_desktop::tray_available(app) && !is_window_visible(app, SETTINGS_WINDOW_LABEL) {
+            app.exit(0);
+            return Ok(());
+        }
+    }
+    window.hide().map_err(|err| err.to_string())
 }
 
 #[tauri::command]
@@ -1881,6 +1951,10 @@ async fn handle_hotkey_pressed(app: AppHandle) {
     use tauri_plugin_clipboard_manager::ClipboardExt;
 
     let config = current_config(&app);
+    if should_show_guest_trial(&app, &config) {
+        show_guest_trial_window(app).await;
+        return;
+    }
     let existing_window = match ensure_window(&app, TRANSLATION_WINDOW_LABEL) {
         Ok(window) => window,
         Err(err) => {
@@ -1971,6 +2045,7 @@ pub fn run() {
 
     let mut builder = tauri::Builder::default()
         .manage(http_client)
+        .manage(guest_trial::GuestTrial::from_environment())
         .manage(cancel_registry)
         .manage(config_state.clone())
         .manage(history_state)
@@ -2023,8 +2098,12 @@ pub fn run() {
             save_window_placement,
             realign_translation_window,
             open_translation_editor,
+            open_translation_settings,
+            dismiss_translation_window,
             read_translation_clipboard,
             copy_result_to_clipboard,
+            guest_trial::get_guest_trial_status,
+            guest_trial::guest_trial_translate,
             translate::translate_text,
             translate::trial_translate,
             translate::cancel_translate
@@ -2076,7 +2155,12 @@ pub fn run() {
                 clipboard_monitor::spawn(app.app_handle());
             }
 
-            if should_show_settings_on_startup(&startup_config)
+            if should_show_guest_trial(app.app_handle(), &startup_config) {
+                let app_handle = app.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    show_guest_trial_window(app_handle).await;
+                });
+            } else if should_show_settings_on_startup(&startup_config)
                 || (cfg!(target_os = "linux") && !tray_ready)
             {
                 let app_handle = app.app_handle().clone();

@@ -60,12 +60,11 @@ pub fn spawn(app: &AppHandle) {
         loop {
             wait_for_tick(&app_handle, &config_changed).await;
 
-            // Read the mode *before* observing the pasteboard. When automatic translation is off
-            // this loop must not touch the clipboard at all, which is what makes "paused" mean
-            // paused instead of merely unread.
+            // Observe the clipboard only while automatic translation is enabled and a personal
+            // provider is configured. Guest requests are submitted explicitly from the editor.
             let config = current_config(&app_handle);
 
-            match resume.tick(config.aura_mode_enabled) {
+            match resume.tick(config.aura_mode_enabled && interaction::is_ready(&config)) {
                 ClipboardRunState::Paused => continue,
                 ClipboardRunState::ResumeBaseline => {
                     // Establish the baseline without dispatching text copied during the pause.
