@@ -38,6 +38,7 @@
   let placementSaveTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let autoSizeTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let visible = $state(false);
+  let visibilityRevision = 0;
   let usesNativePaste = $state(false);
   let guestMode = $state(false);
   let guestAvailable = $state(true);
@@ -410,6 +411,7 @@
   }
 
   function showBubble() {
+    visibilityRevision += 1;
     visible = true;
   }
 
@@ -689,9 +691,14 @@
       );
 
       unlisteners.push(
-        await listen('window-blur', () => {
-          if (!guestMode && !editorOpen && shouldDismissOnBlur(false, config.window_pinned)) {
-            void hideWindow();
+        await listen<number>('window-blur', async ({ payload: generation }) => {
+          if (guestMode || editorOpen || !shouldDismissOnBlur(false, config.window_pinned)) return;
+          const revision = visibilityRevision;
+          try {
+            const hidden = await invoke<boolean>('hide_translation_on_blur', { generation });
+            if (hidden && revision === visibilityRevision) visible = false;
+          } catch (error) {
+            console.error('Failed to hide the unfocused translation window:', error);
           }
         }),
       );

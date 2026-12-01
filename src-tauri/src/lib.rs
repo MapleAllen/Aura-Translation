@@ -18,6 +18,7 @@ use capabilities::get_system_capabilities;
 use config::{ApiKeyStorage, AppConfig, Provider, WindowPlacement};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tauri::{
@@ -95,6 +96,9 @@ fn trace_ui_event(app: &AppHandle, event: &str) {
 
 /// Wall-clock origin for `trace_ui_event`, captured before the Tauri builder runs.
 struct ProcessStart(Instant);
+
+#[derive(Default)]
+struct TranslationWindowGeneration(AtomicU32);
 
 #[derive(Default)]
 struct AppRuntimeState {
@@ -1037,7 +1041,13 @@ fn attach_window_event_forwarders(app: &AppHandle, window: &WebviewWindow) {
             app_handle.exit(0);
         }
         WindowEvent::Focused(false) if label == TRANSLATION_WINDOW_LABEL => {
-            let _ = forwarded.emit("window-blur", ());
+            let generation = app_handle
+                .state::<TranslationWindowGeneration>()
+                .0
+                .load(Ordering::SeqCst);
+            if matches!(forwarded.is_visible(), Ok(true)) {
+                let _ = forwarded.emit("window-blur", generation);
+            }
         }
         WindowEvent::Destroyed => {
             app_handle
@@ -1048,6 +1058,54 @@ fn attach_window_event_forwarders(app: &AppHandle, window: &WebviewWindow) {
         }
         _ => {}
     });
+}
+
+fn invalidate_translation_blur(window: &WebviewWindow) {
+    window
+        .app_handle()
+        .state::<TranslationWindowGeneration>()
+        .0
+        .fetch_add(1, Ordering::SeqCst);
+}
+
+fn show_and_focus_translation_window(window: &WebviewWindow) -> tauri::Result<()> {
+    invalidate_translation_blur(window);
+    window.show()?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+async fn hide_translation_on_blur(window: WebviewWindow, generation: u32) -> Result<bool, String> {
+    if window.label() != TRANSLATION_WINDOW_LABEL {
+        return Ok(false);
+    }
+
+    // An older WebView event must not hide a popup recalled in the meantime. Check and hide on
+    // the native event loop so a show cannot be processed between reading focus and hiding.
+    let app = window.app_handle().clone();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        let app = window.app_handle();
+        let current = app
+            .state::<TranslationWindowGeneration>()
+            .0
+            .load(Ordering::SeqCst);
+        let result = if generation == current
+            && !current_config(app).window_pinned
+            && matches!(window.is_visible(), Ok(true))
+            && matches!(window.is_focused(), Ok(false))
+        {
+            window.hide().map(|()| true).map_err(|err| err.to_string())
+        } else {
+            Ok(false)
+        };
+        let _ = sender.send(result);
+    })
+    .map_err(|err| err.to_string())?;
+    receiver
+        .await
+        .map_err(|_| "Failed to check translation window focus.".to_string())?
 }
 
 async fn wait_for_ui_ready(app: &AppHandle, label: &str, timeout: Duration) -> Result<(), String> {
@@ -1387,8 +1445,7 @@ async fn trigger_translation(
     }
 
     trace_ui_event(&app, "window-show:translation");
-    let _ = window.show();
-    let _ = window.set_focus();
+    let _ = show_and_focus_translation_window(&window);
 
     if let Err(err) =
         wait_for_ui_ready(&app, TRANSLATION_WINDOW_LABEL, Duration::from_secs(5)).await
@@ -1426,8 +1483,7 @@ async fn trigger_translation_with_override(app: AppHandle, payload: HistoryRepla
     }
 
     trace_ui_event(&app, "window-show:translation");
-    let _ = window.show();
-    let _ = window.set_focus();
+    let _ = show_and_focus_translation_window(&window);
 
     if let Err(err) =
         wait_for_ui_ready(&app, TRANSLATION_WINDOW_LABEL, Duration::from_secs(5)).await
@@ -1461,9 +1517,8 @@ async fn show_existing_translation_window(app: AppHandle) {
 
     // Only a successful show produces a completion marker. Recording one regardless meant a
     // window that never appeared still contributed a fast, passing sample.
-    match window.show() {
+    match show_and_focus_translation_window(&window) {
         Ok(()) => {
-            let _ = window.set_focus();
             trace_ui_event(&app, "window-shown:translation-recall");
         }
         Err(err) => {
@@ -1514,7 +1569,7 @@ async fn show_empty_translation_window(app: AppHandle) {
         emit_daemon_error(&app, "translation-window-recall-failed", err, true);
     }
 
-    if let Err(err) = window.show() {
+    if let Err(err) = show_and_focus_translation_window(&window) {
         emit_daemon_error(
             &app,
             "translation-window-show-failed",
@@ -1524,7 +1579,6 @@ async fn show_empty_translation_window(app: AppHandle) {
         return;
     }
     trace_ui_event(&app, "window-show:translation-empty");
-    let _ = window.set_focus();
 
     if let Err(err) =
         wait_for_ui_ready(&app, TRANSLATION_WINDOW_LABEL, Duration::from_secs(5)).await
@@ -1554,12 +1608,11 @@ async fn show_guest_trial_window(app: AppHandle) {
         let _ = window.set_skip_taskbar(false);
     }
 
-    if let Err(err) = window.show() {
+    if let Err(err) = show_and_focus_translation_window(&window) {
         emit_daemon_error(&app, "translation-window-show-failed", err.to_string(), true);
         return;
     }
     trace_ui_event(&app, "window-show:guest-trial");
-    let _ = window.set_focus();
 
     if let Err(err) =
         wait_for_ui_ready(&app, TRANSLATION_WINDOW_LABEL, Duration::from_secs(5)).await
@@ -1628,6 +1681,7 @@ async fn dismiss_translation_window(window: WebviewWindow) -> Result<(), String>
     if window.label() != TRANSLATION_WINDOW_LABEL {
         return Ok(());
     }
+    invalidate_translation_blur(&window);
     #[cfg(target_os = "linux")]
     {
         let app = window.app_handle();
@@ -2003,6 +2057,7 @@ async fn handle_hotkey_pressed(app: AppHandle) {
             if reservation == interaction::ReservationOutcome::Reserved {
                 clear_pending_request_identity(&app, &candidate_identity).await;
             }
+            invalidate_translation_blur(&existing_window);
             let _ = existing_window.hide();
         }
         interaction::HotkeyOutcome::Recall => {
@@ -2052,6 +2107,7 @@ pub fn run() {
         .manage(profiles_state)
         .manage(readiness_state)
         .manage(ui_ready_state)
+        .manage(TranslationWindowGeneration::default())
         .manage(runtime_state)
         .manage(Arc::new(tokio::sync::Notify::new()))
         .manage(ProcessStart(process_start.0))
@@ -2100,6 +2156,7 @@ pub fn run() {
             open_translation_editor,
             open_translation_settings,
             dismiss_translation_window,
+            hide_translation_on_blur,
             read_translation_clipboard,
             copy_result_to_clipboard,
             guest_trial::get_guest_trial_status,
