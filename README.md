@@ -114,7 +114,9 @@ TAURI_LINUX_AYATANA_APPINDICATOR=true npm run tauri build
 
 To enable guest translation in a distribution, set `AURA_GUEST_TRIAL_URL` to the hosted HTTPS
 `/v1/trial` endpoint before building. GitHub Actions reads the repository variable of the same
-name. The upstream key stays on the server. See the [guest service runbook](guest-server/README.md).
+name. Leave it unset to open Settings on first launch. The build rejects malformed endpoints,
+including URLs containing credentials, a query, or a fragment. The upstream key stays on the server.
+See the [guest service runbook](guest-server/README.md).
 
 ### Usage
 

@@ -1,13 +1,14 @@
-use reqwest::{Client, StatusCode, Url};
+use crate::guest_endpoint::{parse_bundled_endpoint, parse_endpoint};
+use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 use std::sync::OnceLock;
 use std::time::Duration;
 use tauri::State;
+use url::Url;
 
 const MAX_CHARACTERS: usize = 500;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
-const TRIAL_PATH: &str = "/v1/trial";
 const LANGUAGES: &[&str] = &[
     "Chinese",
     "English",
@@ -133,28 +134,14 @@ fn is_loopback(endpoint: &Url) -> bool {
     })
 }
 
-fn parse_endpoint(value: &str) -> Option<Url> {
-    let endpoint = Url::parse(value.trim()).ok()?;
-    (endpoint.host().is_some()
-        && endpoint.username().is_empty()
-        && endpoint.password().is_none()
-        && endpoint.query().is_none()
-        && endpoint.fragment().is_none()
-        && endpoint.path() == TRIAL_PATH)
-        .then_some(endpoint)
-}
-
 fn select_endpoint(bundled: Option<&str>, runtime_override: Option<&str>) -> Option<Url> {
-    bundled
-        .and_then(parse_endpoint)
-        .filter(|endpoint| endpoint.scheme() == "https")
-        .or_else(|| {
-            runtime_override
-                .and_then(parse_endpoint)
-                .filter(|endpoint| {
-                    matches!(endpoint.scheme(), "http" | "https") && is_loopback(endpoint)
-                })
-        })
+    bundled.and_then(parse_bundled_endpoint).or_else(|| {
+        runtime_override
+            .and_then(parse_endpoint)
+            .filter(|endpoint| {
+                matches!(endpoint.scheme(), "http" | "https") && is_loopback(endpoint)
+            })
+    })
 }
 
 #[derive(Clone, Serialize)]
@@ -309,6 +296,7 @@ pub async fn guest_trial_translate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::guest_endpoint::TRIAL_PATH;
     use serde_json::json;
     use wiremock::matchers::{body_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -325,11 +313,21 @@ mod tests {
         );
         assert_eq!(select_endpoint(None, Some(local)).unwrap().as_str(), local);
         assert!(select_endpoint(None, Some("http://[::1]:8765/v1/trial")).is_some());
-        assert!(select_endpoint(Some("http://gateway.example/v1/trial"), None).is_none());
         assert!(select_endpoint(None, Some(release)).is_none());
-        assert!(select_endpoint(Some("https://secret@gateway.example/v1/trial"), None).is_none());
-        assert!(select_endpoint(Some("https://gateway.example/v1/trial?key=abc"), None).is_none());
-        assert!(select_endpoint(Some("https://gateway.example"), None).is_none());
+        for invalid in [
+            "http://gateway.example/v1/trial",
+            "https://secret@gateway.example/v1/trial",
+            "https://@gateway.example/v1/trial",
+            "https://gateway.example/v1/trial?key=abc",
+            "https://gateway.example/v1/trial#debug",
+            "https://gateway.example",
+            "https:gateway.example/v1/trial",
+            "https:///gateway.example/v1/trial",
+            "https://gateway.example/other/../v1/trial",
+            "https://gateway.exa\tmple/v1/trial",
+        ] {
+            assert!(parse_bundled_endpoint(invalid).is_none(), "{invalid}");
+        }
     }
 
     #[test]

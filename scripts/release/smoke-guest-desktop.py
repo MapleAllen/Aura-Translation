@@ -8,6 +8,9 @@ This example runs in a disposable X11 desktop session.
 tauri-driver and WebKitWebDriver can be on PATH or selected by arguments. For a
 real clipboard assertion, pass an installed xclip or wl-paste executable with
 --clipboard-reader on a disposable display.
+
+The default flow uses a local mock gateway. With --bundled-trial, the app
+submits one synthetic sentence to the guest URL embedded in the package.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ import base64
 import contextlib
 import json
 import os
+import re
 import socket
 import subprocess
 import tempfile
@@ -30,6 +34,7 @@ from pathlib import Path
 
 SOURCE = "After lunch, please leave the blue notebook by the window."
 EDITED_SOURCE = "After lunch, please leave the blue notebook on the second shelf."
+BUNDLED_SOURCE = "A small green lamp is on the desk."
 RESULT = (
     "午饭后，请把蓝色笔记本放在窗边。这个句子是用于验证桌面结果区滚动和复制的测试数据。"
     "记录中的时间和地点应该保持清楚，普通文字应该易读。\n"
@@ -163,7 +168,11 @@ def mock_gateway():
 
 @contextlib.contextmanager
 def application(args, profile, endpoint, log_path):
-    env = dict(os.environ, AURA_GUEST_TRIAL_URL_OVERRIDE=endpoint, AURA_TRACE="1")
+    env = dict(os.environ, AURA_TRACE="1")
+    env.pop("AURA_GUEST_TRIAL_URL", None)
+    env.pop("AURA_GUEST_TRIAL_URL_OVERRIDE", None)
+    if endpoint is not None:
+        env["AURA_GUEST_TRIAL_URL_OVERRIDE"] = endpoint
     for name in ("config", "data", "cache", "state"):
         directory = profile / name
         directory.mkdir()
@@ -248,6 +257,77 @@ def comparison_geometry(driver):
     """)
 
 
+def set_draft(driver, source, text):
+    driver.script("""
+        const field = document.querySelector(arguments[0]);
+        field.value = arguments[1];
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+    """, source, text)
+
+
+def copy_translation(driver, clipboard_reader, expected):
+    driver.click("[data-testid=copy-translation]")
+    if clipboard_reader:
+        command = [clipboard_reader, "-n"] if Path(clipboard_reader).name == "wl-paste" else [
+            clipboard_reader, "-selection", "clipboard", "-out",
+        ]
+
+        def clipboard_has_result():
+            try:
+                contents = subprocess.check_output(command, text=True, timeout=3, stderr=subprocess.DEVNULL)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                return False
+            return contents == expected
+
+        wait_for(clipboard_has_result, "native clipboard to contain the translated result")
+
+
+def run_bundled_trial(driver, args):
+    source = "[data-testid=translation-source-input]"
+    title = "[data-testid=guest-trial-title]"
+    submit = "[data-testid=guest-trial-submit]"
+    wait_for(lambda: driver.shows(title) and driver.shows(source) and driver.shows(submit),
+             "the bundled guest first-run screen")
+    driver.settled_viewport()
+    driver.screenshot(args.artifacts / "bundled-guest-first-run.png")
+
+    set_draft(driver, source, BUNDLED_SOURCE)
+    wait_for(lambda: driver.script("return document.querySelector(arguments[0])?.disabled === false;", submit),
+             "the guest submit button to be enabled")
+    submit_at = time.monotonic()
+    driver.click(submit)
+
+    def outcome():
+        return driver.script("""
+            const error = document.querySelector('[data-testid=guest-trial-error]')?.textContent.trim();
+            const result = document.querySelector('[data-testid=translation-output]');
+            const text = result?.getClientRects().length && result.textContent.trim();
+            return error ? {error} : text ? {text} : null;
+        """)
+
+    result = wait_for(outcome, "a bundled guest response", timeout=32)
+    result_ms = (time.monotonic() - submit_at) * 1000
+    driver.settled_viewport()
+    driver.screenshot(args.artifacts / "bundled-guest-result.png")
+    if "error" in result:
+        raise AssertionError(f"Bundled guest trial failed: {result['error']}")
+    text = result["text"]
+    if len(re.findall(r"[\u3400-\u4dbf\u4e00-\u9fff]", text)) < 2:
+        raise AssertionError("Expected a Chinese translation")
+    if driver.shows(source):
+        raise AssertionError("The source editor should collapse after translation")
+    geometry = result_geometry(driver)
+    if not geometry or geometry["overflowX"] or not geometry["copyVisible"]:
+        raise AssertionError(f"Copy is outside the compact result viewport: {geometry}")
+    copy_translation(driver, args.clipboard_reader, text)
+    if not args.clipboard_reader:
+        wait_for(lambda: driver.script("""
+            return document.querySelector('[data-testid=copy-translation]')?.textContent.trim() === '已复制';
+        """), "confirmation that the result was copied")
+    print(json.dumps({"bundled_trial_submit_to_result_ms": round(result_ms, 1),
+                      "app_binary_bytes": args.binary.stat().st_size, **geometry}), flush=True)
+
+
 def run_guest_flow(driver, args, received):
     source = "[data-testid=translation-source-input]"
     title = "[data-testid=guest-trial-title]"
@@ -261,13 +341,6 @@ def run_guest_flow(driver, args, received):
 
     def draft():
         return driver.script("return document.querySelector(arguments[0]).value;", source)
-
-    def set_draft(text):
-        driver.script("""
-            const field = document.querySelector(arguments[0]);
-            field.value = arguments[1];
-            field.dispatchEvent(new Event('input', { bubbles: true }));
-        """, source, text)
 
     wait_for(editor_focused, "editor focus")
     assert draft().strip(), "The first guest window should offer a sample"
@@ -290,11 +363,11 @@ def run_guest_flow(driver, args, received):
     """)
     assert provider_action and provider_action["visible"], provider_action
 
-    set_draft("😀" * 501)
+    set_draft(driver, source, "😀" * 501)
     wait_for(lambda: driver.script("return document.querySelector(arguments[0]).disabled;", submit),
              "an over-limit trial to disable submission")
     driver.ctrl_enter()
-    set_draft(SOURCE)
+    set_draft(driver, source, SOURCE)
     assert received == [], "Editing the draft unexpectedly sent text"
     driver.click(submit)
     wait_for(lambda: driver.shows(error), "rate-limit feedback")
@@ -325,20 +398,7 @@ def run_guest_flow(driver, args, received):
     scrolled = result_geometry(driver, scroll=True)
     assert scrolled["scrollTop"] > 0 and scrolled["copyVisible"], scrolled
 
-    driver.click("[data-testid=copy-translation]")
-    if args.clipboard_reader:
-        reader = args.clipboard_reader
-        command = [reader, "-n"] if Path(reader).name == "wl-paste" else [
-            reader, "-selection", "clipboard", "-out",
-        ]
-        def clipboard_has_result():
-            try:
-                contents = subprocess.check_output(command, text=True, timeout=3, stderr=subprocess.DEVNULL)
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                return False
-            return contents == RESULT.strip()
-
-        wait_for(clipboard_has_result, "native clipboard to contain the translated result")
+    copy_translation(driver, args.clipboard_reader, RESULT.strip())
 
     toggle = "[data-testid=source-toggle-button]"
     comparison = "[data-testid=translation-comparison]"
@@ -370,7 +430,7 @@ def run_guest_flow(driver, args, received):
     driver.click(edit_source, using="xpath")
     wait_for(lambda: driver.shows(source) and editor_focused(), "source editor in the comparison to gain focus")
     assert draft() == SOURCE, "The source pane did not open the submitted text"
-    set_draft(EDITED_SOURCE)
+    set_draft(driver, source, EDITED_SOURCE)
     assert result_geometry(driver)["copyVisible"], "Source editing displaced the copy action"
     driver.screenshot(args.artifacts / "guest-comparison-editing.png")
 
@@ -403,15 +463,23 @@ def main():
     parser.add_argument("--tauri-driver", default="tauri-driver")
     parser.add_argument("--native-driver", default="WebKitWebDriver")
     parser.add_argument("--clipboard-reader")
+    parser.add_argument("--bundled-trial", action="store_true", help=(
+        "send one synthetic English sentence to the guest URL embedded in the package "
+        "and verify the Chinese result"
+    ))
     args = parser.parse_args()
     if not args.binary.is_file():
         parser.error("pass the executable from a packaged build with --binary")
     args.artifacts.mkdir(parents=True, exist_ok=True)
     app_log = args.artifacts / "desktop.log"
-    with tempfile.TemporaryDirectory(prefix="aura-guest-desktop-") as profile, mock_gateway() as fixture:
+    gateway = contextlib.nullcontext((None, None)) if args.bundled_trial else mock_gateway()
+    with tempfile.TemporaryDirectory(prefix="aura-guest-desktop-") as profile, gateway as fixture:
         endpoint, received = fixture
         with application(args, Path(profile), endpoint, app_log) as driver:
-            run_guest_flow(driver, args, received)
+            if args.bundled_trial:
+                run_bundled_trial(driver, args)
+            else:
+                run_guest_flow(driver, args, received)
     for line in app_log.read_text().splitlines():
         if "[aura][trace] " in line:
             print(line)

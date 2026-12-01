@@ -2,6 +2,7 @@ mod aura_guard;
 mod capabilities;
 mod clipboard_monitor;
 mod config;
+mod guest_endpoint;
 mod guest_trial;
 mod history;
 mod hotkey;

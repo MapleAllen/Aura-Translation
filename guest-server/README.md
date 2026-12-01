@@ -58,3 +58,21 @@ location = /v1/trial {
 The relay uses the socket address by default. With the setting enabled, it accepts a single IP in `X-Real-IP` from the loopback proxy. Hourly IP limits use UTC hours and are held in memory. The defaults are eight trial requests per IP per hour, eight requests being processed at a time, and a 12-second upstream deadline. Configure the desktop release with the public HTTPS `/v1/trial` URL.
 
 The relay sends trial text to the selected translation provider. Its own request logs contain HTTP status and elapsed time. Keep proxy and monitoring configuration consistent with that policy. Store the upstream credential through the service manager or in a private environment file.
+
+## Verify a guest-enabled release
+
+Set `AURA_GUEST_TRIAL_URL` to the full public HTTPS `/v1/trial` URL before building the installers.
+For a GitHub Actions build, set the repository variable with the same name. The build rejects a
+malformed URL. Confirm that a clean profile opens the guest editor and that a synthetic example
+returns a translation before publishing the installers.
+
+On Linux, use the packaged executable with the native desktop smoke check. This mode starts with
+a clean profile and sends one synthetic translation request to the endpoint compiled into the app.
+
+```sh
+dbus-run-session -- xvfb-run -a python3 scripts/release/smoke-guest-desktop.py \
+  --bundled-trial --binary /path/to/aura-translation --artifacts /tmp/aura-guest-release-check
+```
+
+`tauri-driver` and `WebKitWebDriver` must be available on `PATH`. The check saves screenshots
+and records the time to display the translated result.
