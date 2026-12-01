@@ -1,7 +1,7 @@
 <script lang="ts">
   import { listen } from '@tauri-apps/api/event';
   import { invoke } from '@tauri-apps/api/core';
-  import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
+  import { currentMonitor, getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
   import { onMount, tick } from 'svelte';
   import type { AppConfig } from './appConfig';
   import { cloneAppConfig, createDefaultAppConfig } from './appConfig';
@@ -44,14 +44,19 @@
   let guestAvailable = $state(true);
   let guestMaxCharacters = $state(500);
   let editorOpen = $state(false);
+  let comparisonOpen = $state(false);
+  let compactSize: LogicalSize | null = null;
   let config: AppConfig = $state(createDefaultAppConfig());
   let popupElement = $state<HTMLDivElement | null>(null);
   /** A height the user chose by dragging; non-null disables auto-fitting. */
   let userResizedHeight = $state<number | null>(null);
-  let suppressNextResizeObservation = false;
+  let ignoreResizesUntil = 0;
 
   const TRANSLATION_MIN_HEIGHT = 156;
   const TRANSLATION_MAX_HEIGHT = 492;
+  const COMPARISON_WIDTH = 672;
+  const COMPARISON_HEIGHT = 416;
+  const WINDOW_MARGIN = 24;
   let requestedHeight: number | null = null;
 
   type GuestTrialStatus = { available: boolean; max_characters: number };
@@ -215,6 +220,7 @@
     void cancelCurrentTranslation();
     currentRequestId += 1;
     guestMode = asGuest;
+    resetComparison();
     translatedTextTriggerText = '';
     draftSourceText = asGuest ? guestTrialExample : '';
     translatedText = '';
@@ -227,6 +233,48 @@
     requestedHeight = null;
     showBubble();
     await openEditor();
+  }
+
+  function resetComparison() {
+    comparisonOpen = false;
+    compactSize = null;
+  }
+
+  async function resizePopup(size: LogicalSize) {
+    // A native configure event can arrive after setSize resolves on GTK.
+    ignoreResizesUntil = performance.now() + 300;
+    await getCurrentWindow().setSize(size);
+    if (!guestMode) await invoke('realign_translation_window');
+  }
+
+  async function toggleComparison() {
+    if (!popupElement) return;
+    try {
+      if (comparisonOpen) {
+        const restoreSize = compactSize;
+        resetComparison();
+        editorOpen = false;
+        requestedHeight = null;
+        if (restoreSize) await resizePopup(restoreSize);
+        scheduleAutoSize();
+        return;
+      }
+
+      const previous = new LogicalSize(popupElement.clientWidth, popupElement.clientHeight);
+      compactSize = previous;
+      comparisonOpen = true;
+      const monitor = await currentMonitor().catch(() => null);
+      if (compactSize !== previous) return;
+      const workArea = monitor?.workArea.size.toLogical(monitor.scaleFactor);
+      const width = (workArea?.width || window.screen.availWidth) - WINDOW_MARGIN;
+      const height = (workArea?.height || window.screen.availHeight) - WINDOW_MARGIN;
+      await resizePopup(new LogicalSize(
+        Math.max(previous.width, Math.min(COMPARISON_WIDTH, width)),
+        Math.max(previous.height, Math.min(COMPARISON_HEIGHT, height)),
+      ));
+    } catch (error) {
+      console.error('Failed to resize the comparison window:', error);
+    }
   }
 
   async function openSettings() {
@@ -412,6 +460,7 @@
 
   function showBubble() {
     visibilityRevision += 1;
+    ignoreResizesUntil = performance.now() + 300;
     visible = true;
   }
 
@@ -479,7 +528,7 @@
   }
 
   async function applyAutoSize() {
-    if (!visible || !popupElement) return;
+    if (!visible || !popupElement || comparisonOpen) return;
     if (!shouldAutoFit(config.window_pinned, userResizedHeight)) return;
 
     await tick();
@@ -492,47 +541,42 @@
       Math.max(frame.offsetHeight - scroll.offsetHeight + content.offsetHeight, TRANSLATION_MIN_HEIGHT),
       TRANSLATION_MAX_HEIGHT,
     );
-    if (Math.abs(frame.offsetHeight - desiredHeight) <= 2 || requestedHeight === desiredHeight) return;
+    if (requestedHeight === desiredHeight) return;
+    requestedHeight = desiredHeight;
+    if (Math.abs(frame.offsetHeight - desiredHeight) <= 2) return;
 
     try {
-      suppressNextResizeObservation = true;
-      requestedHeight = desiredHeight;
-      await getCurrentWindow().setSize(new LogicalSize(popupElement.clientWidth, desiredHeight));
-      await invoke('realign_translation_window');
+      await resizePopup(new LogicalSize(popupElement.clientWidth, desiredHeight));
     } catch (e) {
       requestedHeight = null;
       console.error('Failed to auto-size translation window:', e);
-    } finally {
-      suppressNextResizeObservation = false;
     }
   }
 
-  /**
-   * Records a user-initiated height so auto-fitting stops fighting them.
-   *
-   * `setSize` also fires `onResized`, so programmatic sizing is flagged and skipped; otherwise the
-   * first auto-fit would immediately look like a manual resize and freeze the window height.
-   */
-  async function noteUserResize() {
-    if (!shouldRecordUserResize(suppressNextResizeObservation, config.window_pinned)) return;
-
-    try {
-      const size = await getCurrentWindow().innerSize();
-      const scale = await getCurrentWindow().scaleFactor();
-      userResizedHeight = size.height / scale;
-    } catch (e) {
-      console.error('Failed to read the resized window height:', e);
+  function noteUserResize(physicalHeight: number) {
+    if (!visible || requestedHeight === null || comparisonOpen) return;
+    const height = physicalHeight / window.devicePixelRatio;
+    const programmatic = performance.now() < ignoreResizesUntil || Math.abs(height - requestedHeight) <= 2;
+    if (shouldRecordUserResize(programmatic, config.window_pinned)) {
+      userResizedHeight = height;
     }
   }
 
   function scheduleAutoSize() {
-    if (autoSizeTimeoutId !== null) {
-      clearTimeout(autoSizeTimeoutId);
-    }
+    if (autoSizeTimeoutId !== null) return;
     autoSizeTimeoutId = setTimeout(() => {
+      autoSizeTimeoutId = null;
       void applyAutoSize();
     }, 50);
   }
+
+  $effect(() => {
+    const content = popupElement?.querySelector('[data-translation-content]');
+    if (!content || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(scheduleAutoSize);
+    observer.observe(content);
+    return () => observer.disconnect();
+  });
 
   $effect(() => {
     visible;
@@ -540,6 +584,7 @@
     translatedText;
     errorMessage;
     editorOpen;
+    comparisonOpen;
     config.window_pinned;
     scheduleAutoSize();
   });
@@ -564,6 +609,7 @@
           const requestId = ++currentRequestId;
           guestMode = false;
           editorOpen = false;
+          if (!config.window_pinned) resetComparison();
 
           // New text: auto-fit may size the window for this content again.
           userResizedHeight = null;
@@ -592,6 +638,7 @@
           currentRequestId += 1;
           guestMode = false;
           editorOpen = false;
+          if (!config.window_pinned) resetComparison();
           userResizedHeight = null;
           requestedHeight = null;
           translatedTextTriggerText = text;
@@ -729,12 +776,12 @@
       );
 
       unlisteners.push(
-        await appWindow.onResized(() => {
+        await appWindow.onResized(({ payload }) => {
           if (config.window_pinned) {
-            schedulePinnedPlacementSave();
+            if (performance.now() >= ignoreResizesUntil) schedulePinnedPlacementSave();
             return;
           }
-          void noteUserResize();
+          noteUserResize(payload.height);
         }),
       );
     };
@@ -800,6 +847,7 @@
         {translatedText}
         {errorMessage}
         showComposer={editorOpen}
+        {comparisonOpen}
         hasDraftChanges={draftSourceText.trim() !== translatedTextTriggerText.trim()}
         usage={translationUsage}
         windowPinned={config.window_pinned}
@@ -813,6 +861,7 @@
         ontranslatedraft={retryTranslation}
         onresetdraft={resetDraftSource}
         onopeneditor={openEditor}
+        ontogglecomparison={toggleComparison}
         onopensettings={guestMode ? openSettings : undefined}
         onTogglePinned={handlePinnedChange}
         onretry={retryTranslation}

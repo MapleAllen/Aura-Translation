@@ -31,6 +31,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 
 vi.mock('@tauri-apps/api/window', () => ({
+  currentMonitor: async () => null,
   getCurrentWindow: () => ({
     label: 'translation',
     hide: vi.fn(),
@@ -267,8 +268,18 @@ describe('translation window empty entry', () => {
     expect(await screen.findByRole('button', { name: '已复制' })).toBeInTheDocument();
     expect(invokeMock).toHaveBeenCalledWith('copy_result_to_clipboard', { text: '请在开会前发给我。' });
 
+    await fireEvent.click(screen.getByRole('button', { name: '展开对照' }));
+    expect(screen.getByTestId('popup-source-panel')).toHaveTextContent('Send it before the meeting.');
     await fireEvent.click(screen.getByRole('button', { name: '编辑原文' }));
     expect(await screen.findByTestId('translation-source-input')).toHaveValue('Send it before the meeting.');
+    await fireEvent.input(screen.getByTestId('translation-source-input'), { target: { value: 'An unsent edit' } });
+    await fireEvent.click(screen.getByRole('button', { name: '收起对照' }));
+    expect(screen.queryByTestId('translation-comparison')).not.toBeInTheDocument();
+    expect(screen.getByTestId('translation-output')).toHaveTextContent('请在开会前发给我。');
+
+    await fireEvent.click(screen.getByRole('button', { name: '展开对照' }));
+    await fireEvent.click(screen.getByRole('button', { name: '编辑原文' }));
+    expect(await screen.findByTestId('translation-source-input')).toHaveValue('An unsent edit');
     expect(attempts).toBe(2);
 
     emit('show-existing-translation');

@@ -29,6 +29,7 @@ from pathlib import Path
 
 
 SOURCE = "After lunch, please leave the blue notebook by the window."
+EDITED_SOURCE = "After lunch, please leave the blue notebook on the second shelf."
 RESULT = (
     "午饭后，请把蓝色笔记本放在窗边。这个句子是用于验证桌面结果区滚动和复制的测试数据。"
     "记录中的时间和地点应该保持清楚，普通文字应该易读。\n"
@@ -217,6 +218,7 @@ def result_geometry(driver, scroll=False):
         }
         if (scrollPane && arguments[0]) scrollPane.scrollTop = scrollPane.scrollHeight;
         const copyBox = copy.getBoundingClientRect();
+        const copyHit = document.elementFromPoint(copyBox.x + copyBox.width / 2, copyBox.y + copyBox.height / 2);
         return {
             width: innerWidth,
             height: innerHeight,
@@ -224,9 +226,26 @@ def result_geometry(driver, scroll=False):
             resultScrolls: !!scrollPane,
             scrollTop: scrollPane?.scrollTop ?? 0,
             copyVisible: copyBox.height > 0 && copyBox.left >= 0 && copyBox.right <= innerWidth &&
-                copyBox.top >= 0 && copyBox.bottom <= innerHeight,
+                copyBox.top >= 0 && copyBox.bottom <= innerHeight && copy.contains(copyHit),
         };
     """, scroll)
+
+
+def comparison_geometry(driver):
+    return driver.script("""
+        const comparison = document.querySelector('[data-testid=translation-comparison]');
+        const [source, result] = [...comparison.children].map(pane => pane.getBoundingClientRect());
+        return {
+            width: innerWidth,
+            height: innerHeight,
+            sideBySide: source.left < result.left && source.right <= result.left + 0.5 &&
+                Math.abs(source.top - result.top) < 2,
+            sourceWidth: source.width,
+            resultWidth: result.width,
+            sourceText: comparison.querySelector('[data-testid=popup-source-panel]')?.textContent.trim(),
+            resultText: comparison.querySelector('[data-testid=translation-output]')?.textContent.trim(),
+        };
+    """)
 
 
 def run_guest_flow(driver, args, received):
@@ -321,12 +340,59 @@ def run_guest_flow(driver, args, received):
 
         wait_for(clipboard_has_result, "native clipboard to contain the translated result")
 
-    driver.click("//button[normalize-space(.)='编辑原文']", using="xpath")
-    wait_for(lambda: driver.shows(source) and editor_focused(), "editor to reopen and regain focus")
-    assert draft() == SOURCE and len(received) == 2, "Reopening the source changed or resent the draft"
+    toggle = "[data-testid=source-toggle-button]"
+    comparison = "[data-testid=translation-comparison]"
+
+    def comparison_control(state, label):
+        return driver.script("""
+            const button = document.querySelector(arguments[0]);
+            return button?.getAttribute('aria-expanded') === arguments[1] &&
+                button.textContent.trim() === arguments[2];
+        """, toggle, state, label)
+
+    def open_comparison():
+        assert comparison_control("false", "展开对照"), "The compact result should offer comparison"
+        driver.click(toggle)
+        wait_for(lambda: driver.shows(comparison) and driver.script("return innerWidth;") > geometry["width"],
+                 "the native comparison window to widen")
+        driver.settled_viewport()
+        assert comparison_control("true", "收起对照"), "The wide view should offer collapse"
+
+    open_comparison()
+    wide = comparison_geometry(driver)
+    assert wide["sideBySide"] and wide["sourceText"] == SOURCE and wide["resultText"] == RESULT.strip(), wide
+    assert result_geometry(driver)["copyVisible"], "Copy is outside the wide result footer"
+    driver.screenshot(args.artifacts / "guest-comparison.png")
+    scrolled_wide = result_geometry(driver, scroll=True)
+    assert scrolled_wide["scrollTop"] > 0 and scrolled_wide["copyVisible"], scrolled_wide
+
+    edit_source = "//section[@aria-label='原文']//button[normalize-space(.)='编辑原文']"
+    driver.click(edit_source, using="xpath")
+    wait_for(lambda: driver.shows(source) and editor_focused(), "source editor in the comparison to gain focus")
+    assert draft() == SOURCE, "The source pane did not open the submitted text"
+    set_draft(EDITED_SOURCE)
+    assert result_geometry(driver)["copyVisible"], "Source editing displaced the copy action"
+    driver.screenshot(args.artifacts / "guest-comparison-editing.png")
+
+    driver.click(toggle)
+    wait_for(lambda: not driver.shows(comparison) and driver.script("return innerWidth;") == geometry["width"],
+             "the native window to return to its compact width")
+    driver.settled_viewport()
+    assert not driver.shows(source) and result_geometry(driver)["copyVisible"]
+    driver.screenshot(args.artifacts / "guest-recollapsed.png")
+
+    open_comparison()
+    if not driver.shows(source):
+        driver.click(edit_source, using="xpath")
+    wait_for(lambda: driver.shows(source), "the comparison source editor to reopen")
+    assert (draft() == EDITED_SOURCE and comparison_geometry(driver)["resultText"] == RESULT.strip()), (
+        "Collapsing the comparison lost the unsent source edit or translated result"
+    )
+    assert len(received) == 2, "Comparison or source editing automatically sent text"
 
     print(json.dumps({"sampled_guest_retry_to_result_ms": round(result_ms, 1),
                       "first_run_provider_action": provider_action,
+                      "comparison_viewport": [wide["width"], wide["height"]],
                       "app_binary_bytes": args.binary.stat().st_size, **geometry}), flush=True)
 
 

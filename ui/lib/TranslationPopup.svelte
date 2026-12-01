@@ -14,6 +14,7 @@
     translatedText: string;
     errorMessage: string;
     showComposer: boolean;
+    comparisonOpen?: boolean;
     hasDraftChanges: boolean;
     usage: TranslationUsage | null;
     windowPinned: boolean;
@@ -25,6 +26,7 @@
     ontranslatedraft?: () => void;
     onresetdraft?: () => void;
     onopeneditor?: () => void;
+    ontogglecomparison?: () => void;
     onopensettings?: () => void;
     onTogglePinned?: (windowPinned: boolean) => void;
     onretry?: () => void;
@@ -35,13 +37,12 @@
 
   let {
     viewState, sourceText, draftSourceText, sourceLangLabel, targetLangLabel, providerLabel,
-    modelLabel, retryAttempt, translatedText, errorMessage, showComposer, hasDraftChanges, usage,
+    modelLabel, retryAttempt, translatedText, errorMessage, showComposer, comparisonOpen = false, hasDraftChanges, usage,
     windowPinned, guest = false, maxCharacters = 500, canSubmit = true, ondraftsourcechange,
-    onpastesource, ontranslatedraft, onresetdraft, onopeneditor, onopensettings, onTogglePinned,
+    onpastesource, ontranslatedraft, onresetdraft, onopeneditor, ontogglecomparison, onopensettings, onTogglePinned,
     onretry, oncancel, ondismiss, oncopy,
   }: Props = $props();
 
-  let sourceExpanded = $state(false);
   let detailsExpanded = $state(false);
   let copiedText = $state('');
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -56,7 +57,7 @@
       ? `${sourceLangLabel || '自动检测'} → ${targetLangLabel || '目标语言'}`
       : '翻译',
   );
-  const isGuestIntro = $derived(guest && showComposer && !hasResult);
+  const isGuestIntro = $derived(guest && showComposer && !comparisonOpen);
   const copied = $derived(Boolean(copiedText && copiedText === translatedText));
 
   async function copy() {
@@ -71,18 +72,97 @@
 
   $effect(() => {
     sourceText;
-    sourceExpanded = false;
     detailsExpanded = false;
   });
 </script>
 
-<section class="translation-panel" data-translation-frame aria-label={guest ? 'Aura 在线试译' : 'Aura 翻译'}>
+{#snippet sourceEditor()}
+  <div class="composer">
+    <div class="input-heading">
+      <label for="translation-source">原文</label>
+      {#if isGuestIntro}<span class="auxiliary">{direction}</span>{/if}
+      {#if onpastesource}<button class="text-button" type="button" onclick={onpastesource}>粘贴原文</button>{/if}
+    </div>
+    <textarea
+      id="translation-source"
+      data-testid="translation-source-input"
+      aria-describedby={guest ? 'guest-trial-notice' : undefined}
+      dir="auto"
+      autocomplete="off"
+      spellcheck="false"
+      value={draftSourceText}
+      readonly={busy}
+      oninput={(event) => ondraftsourcechange?.(event.currentTarget.value)}
+      onkeydown={(event) => {
+        if (event.isComposing || (!event.metaKey && !event.ctrlKey)) return;
+        if (event.key.toLowerCase() === 'v' && !event.altKey && onpastesource && !busy) {
+          event.preventDefault();
+          onpastesource();
+        } else if (event.key === 'Enter' && canTranslate) {
+          event.preventDefault();
+          ontranslatedraft?.();
+        }
+      }}
+      placeholder="在这里输入或修改原文"
+    ></textarea>
+    {#if guest}
+      <div class="trial-note">
+        <p id="guest-trial-notice">提交试译后，这段原文会发送到 Aura 在线试译服务。</p>
+        <span class:over-limit={count > maxCharacters}>{count} / {maxCharacters}</span>
+      </div>
+    {/if}
+    <div class="compose-actions">
+      {#if !guest && hasDraftChanges && sourceText}
+        <button class="text-button" type="button" onclick={onresetdraft} disabled={busy}>还原</button>
+      {/if}
+      <span class="shortcut auxiliary">Cmd/Ctrl+Enter</span>
+      {#if busy && !guest}
+        <button class="text-button" type="button" onclick={oncancel}>取消</button>
+      {:else}
+        <button class="action-button" type="button" data-testid={guest ? 'guest-trial-submit' : undefined}
+          onclick={ontranslatedraft} disabled={!canTranslate}>
+          {guest ? '试译' : sourceText ? '重新翻译全文' : '翻译全文'}
+        </button>
+      {/if}
+    </div>
+  </div>
+{/snippet}
+
+{#snippet resultContent()}
+  {#if viewState === 'loading'}
+    <div class="state-row" role="status" data-testid="popup-loading-state">
+      <span>{retryAttempt === null ? '正在翻译…' : `正在重试（${retryAttempt}/3）…`}</span>
+      {#if !showComposer && !guest}
+        <button class="text-button" type="button" onclick={oncancel}>取消</button>
+      {/if}
+    </div>
+  {:else if viewState === 'error'}
+    <div class="error-state" role="alert" data-testid={guest ? 'guest-trial-error' : undefined}>
+      <p>{errorMessage || '翻译失败，请重试。'}</p>
+      {#if !showComposer}
+        <button class="text-button" type="button" data-testid="try-again-button"
+          onclick={onretry} disabled={!draftSourceText.trim()}>重试</button>
+      {/if}
+    </div>
+  {:else if hasResult}
+    <p class="translation-output" data-testid="translation-output" dir="auto">{translatedText}</p>
+    {#if detailsExpanded}
+      <p class="source-detail" data-testid="popup-context-details">
+        {direction}{providerLabel ? ` · ${providerLabel}` : ''}{modelLabel ? ` · ${modelLabel}` : ''}{usage ? ` · ${usage.total_tokens.toLocaleString()} token` : ''}
+      </p>
+    {/if}
+  {:else if !showComposer && !comparisonOpen}
+    <p class="state-row" data-testid="popup-empty-state">输入或粘贴要翻译的文字。</p>
+  {/if}
+{/snippet}
+
+<section class="translation-panel" class:comparison-open={comparisonOpen} data-translation-frame aria-label={guest ? 'Aura 在线试译' : 'Aura 翻译'}>
   <header class="translation-header" data-testid="popup-status-bar">
     <div class="translation-heading" data-tauri-drag-region data-testid="window-drag-handle" title="拖动窗口">
       {#if isGuestIntro}
-        <h1 data-testid="guest-trial-title">试译一段文字</h1>
+        <h1 data-tauri-drag-region data-testid="guest-trial-title">试译一段文字</h1>
       {:else}
-        <span class="language-direction" data-testid="popup-context-row">{direction}</span>
+        <span class="language-direction" data-tauri-drag-region data-testid="popup-context-row">{direction}</span>
       {/if}
     </div>
     <div class="window-actions">
@@ -102,97 +182,47 @@
 
   <div class="translation-scroll" data-translation-scroll data-testid="popup-main-surface">
     <div class="translation-content" data-translation-content>
-      {#if showComposer}
-        <div class="composer">
-          <div class="input-heading">
-            <label for="translation-source">原文</label>
-            {#if isGuestIntro}<span class="auxiliary">{direction}</span>{/if}
-            {#if onpastesource}<button class="text-button" type="button" onclick={onpastesource}>粘贴原文</button>{/if}
-          </div>
-          <textarea
-            id="translation-source"
-            data-testid="translation-source-input"
-            aria-describedby={guest ? 'guest-trial-notice' : undefined}
-            autocomplete="off"
-            spellcheck="false"
-            value={draftSourceText}
-            readonly={busy}
-            oninput={(event) => ondraftsourcechange?.(event.currentTarget.value)}
-            onkeydown={(event) => {
-              if (event.isComposing || (!event.metaKey && !event.ctrlKey)) return;
-              if (event.key.toLowerCase() === 'v' && !event.altKey && onpastesource && !busy) {
-                event.preventDefault();
-                onpastesource();
-              } else if (event.key === 'Enter' && canTranslate) {
-                event.preventDefault();
-                ontranslatedraft?.();
-              }
-            }}
-            placeholder="在这里输入或修改原文"
-          ></textarea>
-          {#if guest}
-            <div class="trial-note">
-              <p id="guest-trial-notice">点击试译后，这段原文会发送到 Aura 在线试译服务。</p>
-              <span class:over-limit={count > maxCharacters}>{count} / {maxCharacters}</span>
+      {#if comparisonOpen}
+        <div class="comparison" id="translation-comparison" data-testid="translation-comparison">
+          <section class="comparison-pane" aria-label="原文">
+            <div class="pane-scroll">
+              {#if showComposer}
+                {@render sourceEditor()}
+              {:else}
+                <div class="pane-heading">
+                  <h2>原文</h2>
+                  {#if onopeneditor}
+                    <button class="text-button" type="button" onclick={onopeneditor} disabled={busy}>
+                      编辑原文
+                    </button>
+                  {/if}
+                </div>
+                <p class="comparison-source" data-testid="popup-source-panel" dir="auto">{sourceText}</p>
+              {/if}
             </div>
-          {/if}
-          <div class="compose-actions">
-            {#if !guest && hasDraftChanges && sourceText}
-              <button class="text-button" type="button" onclick={onresetdraft} disabled={busy}>还原</button>
-            {/if}
-            <span class="shortcut auxiliary">Cmd/Ctrl+Enter</span>
-            {#if busy && !guest}
-              <button class="text-button" type="button" onclick={oncancel}>取消</button>
-            {:else}
-              <button class="action-button" type="button" data-testid={guest ? 'guest-trial-submit' : undefined}
-                onclick={ontranslatedraft} disabled={!canTranslate}>
-                {guest ? '试译' : sourceText ? '重新翻译全文' : '翻译全文'}
-              </button>
-            {/if}
-          </div>
+          </section>
+          <section class="comparison-pane" aria-labelledby="comparison-result-heading">
+            <div class="pane-scroll">
+              <div class="pane-heading"><h2 id="comparison-result-heading">译文</h2></div>
+              {@render resultContent()}
+            </div>
+          </section>
         </div>
-      {/if}
-
-      {#if viewState === 'loading'}
-        <div class="state-row" role="status" data-testid="popup-loading-state">
-          <span>{retryAttempt === null ? '正在翻译…' : `正在重试（${retryAttempt}/3）…`}</span>
-          {#if !showComposer && !guest}
-            <button class="text-button" type="button" onclick={oncancel}>取消</button>
-          {/if}
-        </div>
-      {:else if viewState === 'error'}
-        <div class="error-state" role="alert" data-testid={guest ? 'guest-trial-error' : undefined}>
-          <p>{errorMessage || '翻译失败，请重试。'}</p>
-          {#if !showComposer}
-            <button class="text-button" type="button" data-testid="try-again-button"
-              onclick={onretry} disabled={!draftSourceText.trim()}>重试</button>
-          {/if}
-        </div>
-      {:else if hasResult}
-        <p class="translation-output" data-testid="translation-output">{translatedText}</p>
-        {#if sourceExpanded && !showComposer}
-          <p class="source-detail" data-testid="popup-source-panel">{sourceText}</p>
-        {/if}
-        {#if detailsExpanded}
-          <p class="source-detail" data-testid="popup-context-details">
-            {direction}{providerLabel ? ` · ${providerLabel}` : ''}{modelLabel ? ` · ${modelLabel}` : ''}{usage ? ` · ${usage.total_tokens.toLocaleString()} token` : ''}
-          </p>
-        {/if}
-      {:else if !showComposer}
-        <p class="state-row" data-testid="popup-empty-state">输入或粘贴要翻译的文字。</p>
+      {:else}
+        {#if showComposer}{@render sourceEditor()}{/if}
+        {@render resultContent()}
       {/if}
     </div>
   </div>
 
-  {#if viewState === 'result' && translatedText}
+  {#if comparisonOpen || (viewState === 'result' && translatedText)}
     <footer class="translation-footer" data-testid="popup-result-actions">
       <div class="secondary-actions">
-        {#if onopeneditor && !showComposer}
-          <button class="text-button" type="button" onclick={onopeneditor}>编辑原文</button>
-        {:else if !showComposer && sourceText}
+        {#if ontogglecomparison}
           <button class="text-button" type="button" data-testid="source-toggle-button"
-            aria-expanded={sourceExpanded} onclick={() => (sourceExpanded = !sourceExpanded)}>
-            {sourceExpanded ? '收起原文' : '查看原文'}
+            aria-expanded={comparisonOpen} aria-controls={comparisonOpen ? 'translation-comparison' : undefined}
+            onclick={ontogglecomparison}>
+            {comparisonOpen ? '收起对照' : '展开对照'}
           </button>
         {/if}
         {#if hasDetails}
@@ -203,9 +233,11 @@
           <button class="text-button" type="button" onclick={onopensettings}>服务设置</button>
         {/if}
       </div>
-      <button class="action-button copy-action" type="button" data-testid="copy-translation" onclick={copy}>
-        {copied ? '已复制' : '复制译文'}
-      </button>
+      {#if viewState === 'result' && translatedText}
+        <button class="action-button copy-action" type="button" data-testid="copy-translation" onclick={copy}>
+          {copied ? '已复制' : '复制译文'}
+        </button>
+      {/if}
       <span class="sr-only" role="status">{copied ? '译文已复制到剪贴板' : ''}</span>
     </footer>
   {:else if isGuestIntro && onopensettings}
@@ -277,6 +309,69 @@
     display: grid;
     gap: 12px;
     padding: 14px 16px;
+  }
+  .comparison-open .translation-content {
+    height: 100%;
+    padding: 0;
+  }
+  .comparison {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    min-height: 0;
+  }
+  .comparison-pane {
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .comparison-pane + .comparison-pane {
+    border-inline-start: 1px solid var(--color-aura-border);
+  }
+  .pane-scroll {
+    min-height: 0;
+    height: 100%;
+    overflow: auto;
+    padding: 12px 16px 16px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-aura-border-accent) transparent;
+  }
+  .pane-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 30px;
+    margin-bottom: 8px;
+  }
+  .pane-heading h2 {
+    font-size: 13px;
+    font-weight: 650;
+  }
+  .comparison-source {
+    font-size: 15px;
+    line-height: 1.65;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .comparison-open textarea {
+    min-height: 130px;
+    max-height: 210px;
+  }
+  @media (max-width: 599px) {
+    .comparison-open .translation-content {
+      height: auto;
+    }
+    .comparison {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .comparison-pane + .comparison-pane {
+      border-inline-start: 0;
+      border-top: 1px solid var(--color-aura-border);
+    }
+    .pane-scroll {
+      overflow: visible;
+    }
   }
   .translation-output {
     color: var(--color-aura-text);

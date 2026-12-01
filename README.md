@@ -2,7 +2,7 @@
 
 Aura Translation is a local-first desktop translator built with Tauri, Rust, and Svelte. It runs from the system tray, translates copied text through OpenAI-compatible providers, and keeps the translation bubble available only when you need it.
 
-The app is designed for desktop reading and writing workflows: copy text, translate it with a hotkey or Aura mode, pin the result for comparison, revise the source draft inline, and keep recent translation history locally.
+The app is designed for desktop reading and writing workflows: copy text, translate it with a hotkey or Aura mode, compare and edit on demand, and keep recent translation history locally.
 
 ## Features
 
@@ -12,7 +12,7 @@ The app is designed for desktop reading and writing workflows: copy text, transl
 - **Streaming output**: Token-by-token translation through DeepSeek, OpenRouter, Ollama, or another OpenAI-compatible endpoint.
 - **Bidirectional language pairs**: 11 languages with one-click source/target swap.
 - **Floating translation bubble**: Minimal result window appears near the cursor and auto-sizes to translated text.
-- **Pinned comparison mode**: Keep the bubble visible, draggable, and position-persistent while you compare source and output.
+- **On-demand comparison**: Open the source and result side by side, or stacked in a narrow window. Pin either view to keep it visible while working in another app.
 - **Inline draft composer**: Revise the source text inline and press `Cmd/Ctrl+Enter` to translate again. Available whether or not the window is pinned.
 - **Separate settings window**: Provider, language pair, hotkey, Aura mode, pin behavior, profiles, and history live outside the translation bubble.
 - **Named translation profiles**: Save multiple provider/language setups and switch from Settings or the tray menu.
@@ -126,8 +126,8 @@ name. The upstream key stays on the server. See the [guest service runbook](gues
    unchanged text never re-issues a request, in either mode.
 6. Press `Esc` to collapse the bubble, or click the menu-bar icon for open, automatic-translation,
    settings, and quit.
-7. Pin the bubble to keep it visible while reading other pages, or revise the source draft inline
-   and re-translate with `Cmd/Ctrl+Enter`. The draft works whether or not the window is pinned.
+7. Choose **展开对照** to read the source beside the translation. Use **编辑原文** to revise it and
+   `Cmd/Ctrl+Enter` to translate again. Pin the window to keep it visible while working elsewhere.
 8. Turn automatic translation off from the menu bar to stop clipboard monitoring entirely; text
    copied while it is off is not translated when it is turned back on.
 
@@ -155,6 +155,15 @@ npm run tauri build
 ```
 
 The production installer is emitted under `src-tauri/target/release/bundle/`.
+
+The Linux guest smoke uses a local simulated gateway and a clean desktop profile. With
+`tauri-driver` and `WebKitWebDriver` available, run it against a package built without a bundled
+guest URL:
+
+```bash
+dbus-run-session -- xvfb-run -a python3 scripts/release/smoke-guest-desktop.py \
+  --binary /path/to/aura-translation --artifacts /tmp/aura-guest-smoke
+```
 
 Windows release-gate helpers live in `scripts/release/`:
 

@@ -40,7 +40,8 @@ describe('TranslationPopup', () => {
   });
 
   it('keeps source text collapsed by default in result mode and reveals it on demand', async () => {
-    renderPopup({
+    const ontogglecomparison = vi.fn();
+    const resultProps = {
       viewState: 'result',
       sourceText: 'Hello world',
       draftSourceText: 'Hello world',
@@ -54,7 +55,9 @@ describe('TranslationPopup', () => {
         completion_tokens: 6,
         total_tokens: 15,
       },
-    });
+      ontogglecomparison,
+    };
+    const { rerender } = renderPopup(resultProps);
 
     // The translation is the visual subject: language, model, and token usage start collapsed
     // behind the details toggle rather than occupying the header.
@@ -68,6 +71,9 @@ describe('TranslationPopup', () => {
 
     await fireEvent.click(screen.getByTestId('source-toggle-button'));
 
+    expect(ontogglecomparison).toHaveBeenCalledOnce();
+    await rerender({ comparisonOpen: true });
+    expect(screen.getByRole('button', { name: '收起对照' })).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByTestId('popup-source-panel')).toHaveTextContent('Hello world');
     expect(screen.getByText('你好，世界')).toBeInTheDocument();
   });
