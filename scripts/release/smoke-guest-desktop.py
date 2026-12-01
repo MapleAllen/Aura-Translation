@@ -21,6 +21,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -470,6 +471,10 @@ def main():
     args = parser.parse_args()
     if not args.binary.is_file():
         parser.error("pass the executable from a packaged build with --binary")
+    native_driver = shutil.which(args.native_driver)
+    if native_driver is None:
+        parser.error(f"cannot find native WebDriver executable {args.native_driver!r}")
+    args.native_driver = str(Path(native_driver).absolute())
     args.artifacts.mkdir(parents=True, exist_ok=True)
     app_log = args.artifacts / "desktop.log"
     gateway = contextlib.nullcontext((None, None)) if args.bundled_trial else mock_gateway()

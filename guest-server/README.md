@@ -66,6 +66,10 @@ For a GitHub Actions build, set the repository variable with the same name. The 
 malformed URL. Confirm that a clean profile opens the guest editor and that a synthetic example
 returns a translation before publishing the installers.
 
+The **Linux Desktop Checks** workflow has a manual `guest_release_candidate` option. It builds
+a release `.deb`, checks it with a real request to the bundled endpoint, and uploads the
+verified package, its SHA-256 checksum, and smoke evidence as a workflow artifact.
+
 On Linux, use the packaged executable with the native desktop smoke check. This mode starts with
 a clean profile and sends one synthetic translation request to the endpoint compiled into the app.
 

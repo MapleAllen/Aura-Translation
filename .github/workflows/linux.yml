@@ -7,6 +7,11 @@ on:
       - codex/**
   pull_request:
   workflow_dispatch:
+    inputs:
+      guest_release_candidate:
+        description: Build a guest-enabled release candidate and send one synthetic trial request
+        type: boolean
+        default: false
 
 jobs:
   linux:
@@ -14,6 +19,16 @@ jobs:
     timeout-minutes: 30
 
     steps:
+      - name: Require a guest endpoint for the release candidate
+        if: ${{ inputs.guest_release_candidate }}
+        env:
+          AURA_GUEST_TRIAL_URL: ${{ vars.AURA_GUEST_TRIAL_URL }}
+        run: |
+          if [[ -z "${AURA_GUEST_TRIAL_URL:-}" ]]; then
+            echo "::error::Set the repository variable AURA_GUEST_TRIAL_URL before building a guest release candidate."
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -51,6 +66,7 @@ jobs:
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Build Debian package
+        if: ${{ !inputs.guest_release_candidate }}
         env:
           AURA_GUEST_TRIAL_URL: ${{ vars.AURA_GUEST_TRIAL_URL }}
           TAURI_LINUX_AYATANA_APPINDICATOR: 'true'
@@ -58,6 +74,7 @@ jobs:
         run: npm run tauri build -- --debug -- --locked
 
       - name: Start the packaged app on X11
+        if: ${{ !inputs.guest_release_candidate }}
         env:
           AURA_GUEST_TRIAL_URL: ${{ vars.AURA_GUEST_TRIAL_URL }}
         run: |
@@ -90,3 +107,54 @@ jobs:
             cat "$log"
             exit 1
           fi
+
+      - name: Build guest-enabled release package
+        if: ${{ inputs.guest_release_candidate }}
+        env:
+          AURA_GUEST_TRIAL_URL: ${{ vars.AURA_GUEST_TRIAL_URL }}
+          TAURI_LINUX_AYATANA_APPINDICATOR: 'true'
+        run: npm run tauri build -- --bundles deb -- --locked
+
+      - name: Install native WebDriver tools
+        if: ${{ inputs.guest_release_candidate }}
+        run: |
+          sudo apt-get install -y webkit2gtk-driver xclip
+          cargo install tauri-driver --version 2.0.5 --locked
+
+      - name: Verify and stage the guest release candidate
+        if: ${{ inputs.guest_release_candidate }}
+        env:
+          GDK_BACKEND: x11
+          XDG_SESSION_TYPE: x11
+        shell: bash
+        run: |
+          shopt -s nullglob
+          packages=(src-tauri/target/release/bundle/deb/*.deb)
+          if [[ ${#packages[@]} -ne 1 ]]; then
+            echo "::error::Expected exactly one release Debian package."
+            exit 1
+          fi
+
+          smoke_dir="$(mktemp -d)"
+          export XDG_RUNTIME_DIR="$smoke_dir/runtime"
+          install -d -m 700 "$XDG_RUNTIME_DIR"
+          dpkg-deb -x "${packages[0]}" "$smoke_dir"
+
+          output="$PWD/artifacts/linux-guest-candidate"
+          mkdir -p "$output/smoke"
+          timeout --kill-after=5s 90s dbus-run-session -- xvfb-run -a \
+            python3 scripts/release/smoke-guest-desktop.py --bundled-trial \
+            --binary "$smoke_dir/usr/bin/aura-translation" --artifacts "$output/smoke" \
+            --clipboard-reader xclip \
+            | tee "$output/smoke/summary.log"
+
+          cp -- "${packages[0]}" "$output/"
+          (cd "$output" && sha256sum -- ./*.deb > SHA256SUMS)
+
+      - name: Upload verified guest release candidate
+        if: ${{ inputs.guest_release_candidate }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-guest-candidate-${{ github.sha }}
+          path: artifacts/linux-guest-candidate/
+          if-no-files-found: error
