@@ -80,7 +80,6 @@ describe('component styling', () => {
     'SettingsPanel.svelte',
     'TranslationPopup.svelte',
     'NotificationCenter.svelte',
-    'SetupStatusCard.svelte',
     'ProfileManager.svelte',
     'HistoryList.svelte',
     'TranslationWindowView.svelte',

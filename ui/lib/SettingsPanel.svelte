@@ -1,10 +1,8 @@
 <script lang="ts">
-  import { Spring } from 'svelte/motion';
   import { invoke } from '@tauri-apps/api/core';
   import HistoryList from './HistoryList.svelte';
   import LanguageSelector from './LanguageSelector.svelte';
   import ProfileManager from './ProfileManager.svelte';
-  import SetupStatusCard from './SetupStatusCard.svelte';
   import type { AppConfig, Provider } from './appConfig';
   import { cloneAppConfig, createDefaultAppConfig } from './appConfig';
   import {
@@ -17,9 +15,9 @@
   import type { SystemCapabilities } from './capabilities';
 
   const PROVIDER_OPTIONS: { value: Provider; label: string }[] = [
-    { value: 'deepseek', label: 'DeepSeek (api.deepseek.com)' },
-    { value: 'openrouter', label: 'OpenRouter (openrouter.ai)' },
-    { value: 'ollama', label: 'Ollama（本地，无需认证）' },
+    { value: 'deepseek', label: 'DeepSeek' },
+    { value: 'openrouter', label: 'OpenRouter' },
+    { value: 'ollama', label: 'Ollama（本地）' },
   ];
 
   type ProviderDefaults = {
@@ -29,21 +27,11 @@
 
   type SettingsSection = 'general' | 'provider' | 'profiles' | 'history';
 
-  const SETTINGS_SECTIONS: Array<{ id: SettingsSection; label: string; hint: string }> = [
-    { id: 'general', label: '通用', hint: '语言、快捷键与窗口' },
-    { id: 'provider', label: '翻译服务', hint: '服务商、模型与凭据' },
-    { id: 'profiles', label: '配置方案', hint: '工作流切换' },
-    { id: 'history', label: '历史记录', hint: '最近请求日志' },
-  ];
-
-  // Three everyday sections, with the specialised ones grouped under an explicit advanced
-  // heading. Profiles, custom endpoints, and model lists are not part of a first run.
-  const SETTINGS_GROUPS: Array<{
-    label: string;
-    sections: SettingsSection[];
-  }> = [
-    { label: '常用', sections: ['general', 'provider', 'history'] },
-    { label: '高级', sections: ['profiles'] },
+  const SETTINGS_SECTIONS: Array<{ id: SettingsSection; label: string }> = [
+    { id: 'general', label: '通用' },
+    { id: 'provider', label: '翻译服务' },
+    { id: 'profiles', label: '配置方案' },
+    { id: 'history', label: '历史记录' },
   ];
 
   type Props = {
@@ -57,7 +45,13 @@
 
   let config: AppConfig = $state(createDefaultAppConfig());
   let activeSection = $state<SettingsSection>('general');
+  let sectionChosen = false;
+  let configLoaded = $state(false);
+  let guestAvailable = $state(false);
+  let scrollArea = $state<HTMLElement | null>(null);
   let showApiKey = $state(false);
+  let changingProvider = $state(false);
+  let providerChangeId = 0;
   let saving = $state(false);
   let testingProvider = $state(false);
   let saveMessage = $state('');
@@ -77,36 +71,16 @@
   let probeResult = $state<ProviderProbeResult | null>(null);
   let savedConfigSnapshot = $state('');
 
-  // First-run onboarding. `showOnboardingPanel` lets the user reopen the wizard on demand; it is
-  // reset whenever the panel reloads so a completed setup does not resurface it uninvited.
-  let showOnboardingPanel = $state(false);
-  let onboardingTrialRunning = $state(false);
-  let onboardingTrialDone = $state(false);
-  let onboardingTrialMessage = $state('');
+  let trialRunning = $state(false);
+  let trialFeedback = $state<{ ok: boolean; message: string } | null>(null);
 
-  const saveScale = new Spring(1, { stiffness: 0.4, damping: 0.5 });
-
-  const activeSectionMeta = $derived(
-    SETTINGS_SECTIONS.find((section) => section.id === activeSection) ?? SETTINGS_SECTIONS[0],
-  );
-
-  /** Step 1 is satisfied once an endpoint and a model are present for the chosen service. */
-  const onboardingServiceChosen = $derived(
-    config.api_base_url.trim().length > 0 && config.model.trim().length > 0,
-  );
-
-  /** Step 2 is satisfied for Ollama by definition, and by a stored credential otherwise. */
-  const onboardingCredentialPresent = $derived(
-    config.provider === 'ollama' || config.api_key.trim().length > 0,
-  );
-
-  const showsOnboarding = $derived(!config.setup_completed || showOnboardingPanel);
+  const showGuestEntry = $derived(guestAvailable && runtimeStatus?.can_translate_now === false);
+  const showManualEntry = $derived(capabilities.manual_translation_in_settings && !!runtimeStatus?.can_translate_now);
+  const needsProviderSetup = $derived(!config.setup_completed || runtimeStatus?.can_translate_now === false);
   const globalShortcutReady = $derived(capabilities.global_shortcut === 'ready');
-
-  const activeProfileName = $derived(getActiveProfileName(profileStore) || 'Default');
-
-  const currentLanguageSummary = $derived(
-    `${languageLabel(config.source_lang) || '自动'} → ${languageLabel(config.target_lang) || '目标语言'}`,
+  const providerCanTest = $derived(
+    !changingProvider && !!config.api_base_url.trim() && !!config.model.trim() &&
+      (config.provider === 'ollama' || !!config.api_key.trim()),
   );
 
   const hasUnsavedChanges = $derived.by(() => {
@@ -117,9 +91,8 @@
   const saveStatusLabel = $derived.by(() => {
     if (saving) return '正在保存到本地配置...';
     if (saveErrorMessage) return saveErrorMessage;
-    if (saveMessage) return saveMessage;
     if (hasUnsavedChanges) return '有未保存的更改';
-    return '当前配置已同步';
+    return saveMessage;
   });
 
   $effect(() => {
@@ -129,41 +102,59 @@
   });
 
   async function loadConfig() {
+    configLoaded = false;
+    guestAvailable = false;
+    sectionChosen = false;
+    changingProvider = false;
+    providerChangeId += 1;
     panelErrorMessage = '';
     hotkeyInputMessage = '';
     saveMessage = '';
     saveErrorMessage = '';
     probeResult = null;
-    // A reopened panel should follow the persisted setup state, not a previous manual reopen.
-    showOnboardingPanel = false;
-    onboardingTrialDone = false;
-    onboardingTrialMessage = '';
+    showApiKey = false;
+    trialFeedback = null;
 
     try {
-      const [loaded, nextCapabilities, nextRuntimeStatus, nextHistoryEntries, nextProfileStore] = await Promise.all([
+      const [loaded, nextCapabilities, nextRuntimeStatus, nextHistoryEntries, nextProfileStore, guestStatus] = await Promise.all([
         invoke<AppConfig>('get_config'),
         invoke<SystemCapabilities>('get_system_capabilities'),
         invoke<RuntimeStatus>('get_runtime_status'),
         invoke<TranslationHistoryEntry[]>('get_translation_history'),
         invoke<TranslationProfilesStore>('get_translation_profiles'),
+        invoke<{ available: boolean }>('get_guest_trial_status').catch(() => null),
       ]);
       capabilities = nextCapabilities;
-      config = cloneAppConfig(loaded);
-      if (capabilities.aura_mode !== 'ready') {
-        config.aura_mode_enabled = false;
-      }
-      if (config.api_key_storage === 'legacy_plaintext') {
-        config.api_key_storage = 'plaintext_fallback';
-      }
-      savedConfigSnapshot = snapshotConfig(config);
+      applyLoadedConfig(loaded);
       runtimeStatus = nextRuntimeStatus;
       historyEntries = nextHistoryEntries;
       profileStore = nextProfileStore;
       profileDraftName = getActiveProfileName(nextProfileStore);
+      guestAvailable = guestStatus?.available === true;
+      if (!sectionChosen) {
+        activeSection = loaded.setup_completed && nextRuntimeStatus.can_translate_now ? 'general' : 'provider';
+      }
+      configLoaded = true;
     } catch (e) {
       panelErrorMessage = '无法从桌面后端加载设置、配置方案或翻译历史。';
       console.error('Failed to load config:', { error: e });
     }
+  }
+
+  function selectSection(section: SettingsSection) {
+    sectionChosen = true;
+    activeSection = section;
+    panelErrorMessage = '';
+    showApiKey = false;
+    if (scrollArea) scrollArea.scrollTop = 0;
+  }
+
+  function applyLoadedConfig(value: AppConfig) {
+    config = configForCurrentPlatform(value);
+    if (config.api_key_storage === 'legacy_plaintext') {
+      config.api_key_storage = 'plaintext_fallback';
+    }
+    savedConfigSnapshot = snapshotConfig(config);
   }
 
   function getActiveProfileName(store: TranslationProfilesStore | null): string {
@@ -172,28 +163,6 @@
     }
 
     return store.profiles.find((profile) => profile.id === store.active_profile_id)?.name ?? '';
-  }
-
-  function providerLabel(provider: Provider): string {
-    switch (provider) {
-      case 'deepseek':
-        return 'DeepSeek';
-      case 'openrouter':
-        return 'OpenRouter';
-      case 'ollama':
-        return 'Ollama';
-    }
-  }
-
-  function languageLabel(code: string): string {
-    if (code === 'auto') {
-      return '自动';
-    }
-    return code;
-  }
-
-  function sectionMeta(sectionId: SettingsSection) {
-    return SETTINGS_SECTIONS.find((section) => section.id === sectionId) ?? SETTINGS_SECTIONS[0];
   }
 
   function configForCurrentPlatform(value: AppConfig): AppConfig {
@@ -230,40 +199,46 @@
   }
 
   async function handleProviderChange(newProvider: Provider) {
+    const requestId = ++providerChangeId;
+    const previousModel = config.model;
+    const profileId = config.active_profile_id;
+    changingProvider = true;
     config.provider = newProvider;
     config.api_key = '';
+    config.api_base_url = '';
+    config.available_models = [];
+    config.model = '';
+    showApiKey = false;
     panelErrorMessage = '';
     saveErrorMessage = '';
     probeResult = null;
+    trialFeedback = null;
     try {
       const defaults = await invoke<ProviderDefaults>('get_provider_defaults', { provider: newProvider });
-      if (config.provider !== newProvider) return;
+      if (requestId !== providerChangeId) return;
       config.api_base_url = defaults.base_url;
       config.available_models = defaults.models;
-      if (!defaults.models.includes(config.model)) {
-        config.model = defaults.models[0];
-      }
-    } catch (e) {
-      if (config.provider !== newProvider) return;
-      panelErrorMessage = '无法从桌面后端加载该服务商的默认配置。';
-      console.error('Failed to fetch provider defaults:', e);
-      return;
-    }
+      config.model = defaults.models.includes(previousModel) ? previousModel : defaults.models[0] ?? '';
 
-    if (newProvider === 'ollama' || config.api_key_storage !== 'system') return;
-    const profileId = config.active_profile_id;
-    try {
-      const storedApiKey = await invoke<string>('load_provider_api_key', { provider: newProvider, profileId });
-      if (
-        config.provider === newProvider && config.active_profile_id === profileId &&
-        config.api_key_storage === 'system' && !config.api_key
-      ) {
-        config.api_key = storedApiKey;
+      if (newProvider !== 'ollama' && config.api_key_storage === 'system') {
+        try {
+          const storedApiKey = await invoke<string>('load_provider_api_key', { provider: newProvider, profileId });
+          if (requestId === providerChangeId && config.api_key_storage === 'system' && !config.api_key) {
+            config.api_key = storedApiKey;
+          }
+        } catch (e) {
+          if (requestId === providerChangeId) {
+            panelErrorMessage = credentialError(e) ?? '无法读取该服务商的系统凭据。';
+          }
+        }
       }
     } catch (e) {
-      if (config.provider === newProvider && config.active_profile_id === profileId) {
-        panelErrorMessage = credentialError(e) ?? '无法读取该服务商的系统凭据。';
+      if (requestId === providerChangeId) {
+        panelErrorMessage = '无法加载服务商配置，请重新选择服务商。';
+        console.error('Failed to fetch provider defaults:', e);
       }
+    } finally {
+      if (requestId === providerChangeId) changingProvider = false;
     }
   }
 
@@ -330,9 +305,7 @@
         config: cloneAppConfig(config),
         name: profileDraftName.trim(),
       });
-      const refreshedConfig = await invoke<AppConfig>('get_config');
-      config = cloneAppConfig(refreshedConfig);
-      profileDraftName = getActiveProfileName(profileStore);
+      await reloadSelectedProfileConfig();
     } catch (e) {
       panelErrorMessage = '无法创建翻译配置方案。';
       console.error('Failed to create profile:', { error: e });
@@ -362,9 +335,7 @@
       profileStore = await invoke<TranslationProfilesStore>('activate_translation_profile', {
         profileId,
       });
-      const refreshedConfig = await invoke<AppConfig>('get_config');
-      config = cloneAppConfig(refreshedConfig);
-      profileDraftName = getActiveProfileName(profileStore);
+      await reloadSelectedProfileConfig();
     } catch (e) {
       panelErrorMessage = '无法启用选中的翻译配置方案。';
       console.error('Failed to activate profile:', { error: e });
@@ -376,18 +347,35 @@
       profileStore = await invoke<TranslationProfilesStore>('delete_translation_profile', {
         profileId,
       });
-      const refreshedConfig = await invoke<AppConfig>('get_config');
-      config = cloneAppConfig(refreshedConfig);
-      profileDraftName = getActiveProfileName(profileStore);
+      await reloadSelectedProfileConfig();
     } catch (e) {
       panelErrorMessage = '无法删除选中的翻译配置方案。';
       console.error('Failed to delete profile:', { error: e });
     }
   }
 
+  async function reloadSelectedProfileConfig() {
+    providerChangeId += 1;
+    changingProvider = false;
+    applyLoadedConfig(await invoke<AppConfig>('get_config'));
+    profileDraftName = getActiveProfileName(profileStore);
+    showApiKey = false;
+    probeResult = null;
+    trialFeedback = null;
+    saveMessage = '';
+    saveErrorMessage = '';
+    await refreshRuntimeStatus();
+  }
+
   function handleHotkeyKeydown(e: KeyboardEvent) {
+    if (e.key === 'Tab') return;
     e.preventDefault();
     e.stopImmediatePropagation();
+
+    if (e.key === 'Escape') {
+      (e.currentTarget as HTMLInputElement).blur();
+      return;
+    }
 
     if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
 
@@ -424,20 +412,22 @@
   async function handleProviderProbe() {
     testingProvider = true;
     probeResult = null;
+    const testedConfig = cloneAppConfig(config);
+    const testedSettings = snapshotConfig(testedConfig);
 
     try {
-      probeResult = await invoke<ProviderProbeResult>('probe_provider', {
-        config: cloneAppConfig(config),
+      const result = await invoke<ProviderProbeResult>('probe_provider', {
+        config: testedConfig,
       });
+      if (testedSettings === snapshotConfig(config)) probeResult = result;
     } catch (e) {
-      probeResult = {
-        ok: false,
-        message: credentialError(e) ?? '无法从桌面后端运行服务商测试。',
-      };
+      if (testedSettings === snapshotConfig(config)) {
+        probeResult = { ok: false, message: credentialError(e) ?? '无法从桌面后端运行服务商测试。' };
+      }
       console.error('Failed to probe provider:', { error: e });
+    } finally {
+      testingProvider = false;
     }
-
-    testingProvider = false;
   }
 
   type TrialTranslationResult = {
@@ -446,54 +436,45 @@
     translated_text: string | null;
   };
 
-  /**
-   * Step 3: issue one real translation.
-   *
-   * Settings are persisted first so the trial exercises exactly what a normal hotkey press will
-   * use, and only a successful result marks setup complete. A failure leaves onboarding open with
-   * the message intact.
-   */
   async function handleTrialTranslation() {
-    onboardingTrialRunning = true;
-    onboardingTrialMessage = '';
+    trialRunning = true;
+    trialFeedback = null;
     panelErrorMessage = '';
+    saveErrorMessage = '';
 
     try {
       const nextConfig = configForCurrentPlatform(config);
-      config = cloneAppConfig(nextConfig);
       await invoke('save_config', { config: nextConfig });
-      savedConfigSnapshot = snapshotConfig(config);
+      savedConfigSnapshot = snapshotConfig(nextConfig);
+      await refreshRuntimeStatus();
 
       const result = await invoke<TrialTranslationResult>('trial_translate', {
         text: null,
-        sourceLang: config.source_lang,
-        targetLang: config.target_lang,
-        apiKey: config.api_key,
-        model: config.model,
-        apiBaseUrl: config.api_base_url,
-        provider: config.provider,
+        sourceLang: nextConfig.source_lang,
+        targetLang: nextConfig.target_lang,
+        apiKey: nextConfig.api_key,
+        model: nextConfig.model,
+        apiBaseUrl: nextConfig.api_base_url,
+        provider: nextConfig.provider,
       });
 
       if (result.ok) {
-        onboardingTrialDone = true;
-        onboardingTrialMessage = result.translated_text
-          ? `试译成功：${result.translated_text}`
-          : result.message;
         await invoke('complete_setup');
         config.setup_completed = true;
-        showOnboardingPanel = false;
-        await refreshRuntimeStatus();
+        trialFeedback = { ok: true, message: result.translated_text || result.message };
+        onsaved?.({ ...nextConfig, setup_completed: true });
       } else {
-        onboardingTrialDone = false;
-        onboardingTrialMessage = result.message;
+        trialFeedback = { ok: false, message: result.message };
       }
     } catch (e) {
-      onboardingTrialDone = false;
-      onboardingTrialMessage = credentialError(e) ?? '试译失败，请检查服务地址、模型和凭据后重试。';
+      trialFeedback = {
+        ok: false,
+        message: credentialError(e) ?? '试译失败，请检查服务地址、模型和凭据后重试。',
+      };
       console.error('Failed to run the trial translation:', { error: e });
+    } finally {
+      trialRunning = false;
     }
-
-    onboardingTrialRunning = false;
   }
 
   async function saveConfig() {
@@ -501,596 +482,694 @@
     saveMessage = '';
     saveErrorMessage = '';
     panelErrorMessage = '';
-    saveScale.target = 0.97;
 
     try {
       const nextConfig = configForCurrentPlatform(config);
-      config = cloneAppConfig(nextConfig);
       await invoke('save_config', { config: nextConfig });
       await refreshRuntimeStatus();
-      savedConfigSnapshot = snapshotConfig(config);
+      savedConfigSnapshot = snapshotConfig(nextConfig);
       saveMessage = '设置已保存';
-      onsaved?.(cloneAppConfig(config));
+      onsaved?.(nextConfig);
       hotkeyInputMessage = '';
-      probeResult = null;
-      saveScale.target = 1.05;
-      setTimeout(() => {
-        saveScale.target = 1;
-        saveMessage = '';
-      }, 1200);
     } catch (e) {
       const message = String(e ?? '');
       saveErrorMessage = message.startsWith('Hotkey save rejected:')
         ? '无法保存设置，请修正快捷键后重试。'
         : credentialError(e) ?? '无法保存到本地 Aura 配置。';
-      saveScale.target = 1;
       console.error('Failed to save config:', { error: e });
+    } finally {
+      saving = false;
     }
-
-    saving = false;
   }
 </script>
 
-{#if visible}
-  <div
-    class="aura-glass-panel z-50 flex min-h-0 flex-col"
-    style="animation: fade-in-up 0.25s ease-out both;"
+{#snippet settingSwitch(label: string, checked: boolean, toggle: () => void, disabled = false, testId?: string)}
+  <button
+    class="aura-console-switch"
+    class:is-on={checked}
+    role="switch"
+    aria-checked={checked}
+    aria-label={label}
+    type="button"
+    {disabled}
+    data-testid={testId}
+    onclick={toggle}
   >
-    <div class="flex items-start justify-between border-b border-aura-border bg-aura-glass px-5 py-3.5">
-      <div class="flex-1 pr-4" data-tauri-drag-region>
-        <h2 class="text-base font-display font-semibold text-aura-text" data-tauri-drag-region>
-          设置操作台
-        </h2>
-        <p class="mt-1 text-xs leading-relaxed text-aura-text-dim" data-tauri-drag-region>
-          查看 Aura 是否可用，并快速进入常用配置。
-        </p>
+    <span class="aura-console-switch-thumb"></span>
+  </button>
+{/snippet}
+
+{#if visible}
+  <div class="aura-glass-panel settings-shell">
+    <header class="settings-header">
+      <div class="settings-title" data-tauri-drag-region title="拖动窗口">
+        <h1 data-tauri-drag-region>设置</h1>
       </div>
-      {#if capabilities.manual_translation_in_settings}
-        <button
-          class="aura-console-button ml-auto shrink-0 rounded-md"
-          type="button"
-          disabled={!runtimeStatus?.can_translate_now}
-          onclick={openTranslationEditor}
-        >
-          打开翻译
+      {#if showGuestEntry || showManualEntry}
+        <button class="aura-console-button window-action" type="button" onclick={openTranslationEditor}>
+          {showGuestEntry ? '返回在线试译' : '打开翻译'}
         </button>
       {/if}
-      <button
-        class="aura-console-icon-button"
-        onclick={onclose}
-        aria-label="关闭设置"
-        type="button"
-      >
-        <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+      <button class="close-button" type="button" aria-label="关闭设置" onclick={onclose}>
+        <svg aria-hidden="true" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+          <path stroke-linecap="round" d="m6 6 12 12M18 6 6 18" />
         </svg>
       </button>
-    </div>
+    </header>
 
-    <div class="min-h-0 flex-1 px-4 py-3.5">
-      <div
-        class="flex h-full min-h-0 overflow-hidden border-y border-aura-border bg-aura-glass"
-        data-testid="settings-workspace"
-      >
-        <aside
-          class="w-[206px] shrink-0 border-r border-aura-border bg-aura-surface-soft/70 p-2.5"
-          data-testid="settings-nav"
+    <nav class="settings-nav" aria-label="设置类别" data-testid="settings-nav">
+      {#each SETTINGS_SECTIONS as section (section.id)}
+        <button
+          type="button"
+          data-testid={`settings-nav-${section.id}`}
+          aria-pressed={activeSection === section.id}
+          onclick={() => selectSection(section.id)}
         >
-          <div class="space-y-3">
-            {#each SETTINGS_GROUPS as group}
-              <div class="space-y-0.5">
-                <p class="px-2.5 pb-1 text-xs font-display font-semibold uppercase tracking-[0.12em] text-aura-text-muted">
-                  {group.label}
-                </p>
-                {#each group.sections as sectionId}
-                  {@const section = sectionMeta(sectionId)}
+          {section.label}
+        </button>
+      {/each}
+    </nav>
+
+    <main class="settings-content" bind:this={scrollArea} data-testid="settings-workspace">
+      {#if panelErrorMessage}
+        <p class="message error-message" role="alert" data-testid="settings-panel-error">{panelErrorMessage}</p>
+      {/if}
+      {#if !configLoaded}
+        {#if !panelErrorMessage}
+          <p class="description" role="status">正在加载设置…</p>
+        {/if}
+      {:else if activeSection === 'provider'}
+        <section class="provider-section" aria-labelledby="connection-heading">
+          <div class="section-intro">
+            <h2 id="connection-heading">连接设置</h2>
+            {#if needsProviderSetup}
+              <p class="description">
+                {config.provider === 'ollama' ? '启动本地 Ollama 并选择已安装的模型。' : '选择服务商并填写 API Key，即可测试连接。'}
+              </p>
+            {/if}
+          </div>
+
+          <div class="provider-fields">
+            <label class="field">
+              <span>服务商</span>
+              <select
+                value={config.provider}
+                onchange={(event) => handleProviderChange(event.currentTarget.value as Provider)}
+                disabled={trialRunning}
+                class="aura-console-select"
+              >
+                {#each PROVIDER_OPTIONS as option (option.value)}
+                  <option value={option.value}>{option.label}</option>
+                {/each}
+              </select>
+            </label>
+            <label class="field">
+              <span>模型</span>
+              <select
+                bind:value={config.model}
+                onchange={() => { probeResult = null; trialFeedback = null; }}
+                disabled={changingProvider || trialRunning}
+                class="aura-console-select"
+              >
+                {#each config.available_models as model (model)}
+                  <option value={model}>{model}</option>
+                {/each}
+              </select>
+            </label>
+
+            {#if config.provider !== 'ollama'}
+              <div class="field credential-field">
+                <label for="api-key">API Key</label>
+                <div class="credential-input">
+                  <input
+                    id="api-key"
+                    type={showApiKey ? 'text' : 'password'}
+                    bind:value={config.api_key}
+                    oninput={() => { probeResult = null; trialFeedback = null; }}
+                    placeholder="sk-..."
+                    autocomplete="off"
+                    spellcheck="false"
+                    disabled={trialRunning}
+                    class="aura-console-input"
+                  />
                   <button
-                    class={`flex w-full items-center gap-2 border-l-2 px-2.5 py-2 text-left text-[12px] font-medium leading-none transition-colors duration-150 focus-visible:outline-none focus-visible:border-aura-border-accent focus-visible:shadow-[0_0_0_3px_var(--color-aura-focus-ring)] ${
-                      activeSection === section.id
-                        ? 'border-l-aura-accent bg-aura-glass text-aura-text'
-                        : 'border-l-transparent text-aura-text-dim hover:bg-aura-glass-hover hover:text-aura-text'
-                    }`}
                     type="button"
-                    data-testid={`settings-nav-${section.id}`}
-                    aria-pressed={activeSection === section.id}
-                    onclick={() => (activeSection = section.id)}
+                    class="reveal-button"
+                    aria-controls="api-key"
+                    aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}
+                    onclick={() => (showApiKey = !showApiKey)}
                   >
-                    <svg
-                      class="h-4 w-4 shrink-0"
-                      aria-hidden="true"
-                      focusable="false"
-                      fill="none"
-                      viewBox="0 0 24 24"
-                      stroke="currentColor"
-                      stroke-width="1.8"
-                    >
-                      {#if section.id === 'general'}
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M10.4 4.4 11 3h2l.6 1.4a7.6 7.6 0 0 1 1.7.7l1.4-.6 1.4 1.4-.6 1.4c.3.5.5 1.1.7 1.7l1.4.6v2l-1.4.6a7.6 7.6 0 0 1-.7 1.7l.6 1.4-1.4 1.4-1.4-.6a7.6 7.6 0 0 1-1.7.7L13 21h-2l-.6-1.4a7.6 7.6 0 0 1-1.7-.7l-1.4.6-1.4-1.4.6-1.4a7.6 7.6 0 0 1-.7-1.7L4.4 14v-2l1.4-.6c.2-.6.4-1.2.7-1.7l-.6-1.4 1.4-1.4 1.4.6c.5-.3 1.1-.5 1.7-.7Z" />
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M9.4 12a2.6 2.6 0 1 0 5.2 0 2.6 2.6 0 0 0-5.2 0Z" />
-                  {:else if section.id === 'provider'}
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v3.5A1.5 1.5 0 0 1 19 12H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5Z" />
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14a1.5 1.5 0 0 1 1.5 1.5V17A1.5 1.5 0 0 1 19 18.5H5A1.5 1.5 0 0 1 3.5 17v-3.5A1.5 1.5 0 0 1 5 12Z" />
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.8h.01M7.5 15.3h.01" />
-                  {:else if section.id === 'profiles'}
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M5.5 6.5h4l1.8 2h7.2A1.5 1.5 0 0 1 20 10v6.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 16.5V8a1.5 1.5 0 0 1 1.5-1.5Z" />
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M8 13h8" />
-                  {:else}
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 7v5l3 1.8" />
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L5 8.4" />
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M4.8 5.4V9h3.6" />
+                    <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                      {#if showApiKey}
+                        <path stroke-linecap="round" d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M6.1 6.1A12.7 12.7 0 0 0 3 12s3.4 6 9 6c1.3 0 2.5-.3 3.6-.8M10 6.2a9 9 0 0 1 2-.2c5.6 0 9 6 9 6a12.8 12.8 0 0 1-2.1 2.6" />
+                      {:else}
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M3 12s3.4-6 9-6 9 6 9 6-3.4 6-9 6-9-6-9-6Z" />
+                        <circle cx="12" cy="12" r="2.5" />
                       {/if}
                     </svg>
-                    <span class="min-w-0 truncate">{section.label}</span>
                   </button>
-                {/each}
-              </div>
-            {/each}
-          </div>
-        </aside>
-
-        <div class="min-w-0 flex flex-1 min-h-0 flex-col">
-          <div class="border-b border-aura-border bg-aura-surface-soft/35 px-5 py-4">
-            <p class="aura-section-title" data-testid="settings-active-section">{activeSectionMeta.label}</p>
-            <p class="mt-1 text-xs leading-relaxed text-aura-text-dim">{activeSectionMeta.hint}</p>
-          </div>
-
-          <div class="min-h-0 flex-1 overflow-y-auto px-6 py-6">
-            {#if panelErrorMessage}
-              <div class="mb-5 rounded-lg border border-aura-error/25 bg-aura-danger-surface px-4 py-3 text-sm leading-relaxed text-aura-error">
-                {panelErrorMessage}
+                </div>
               </div>
             {/if}
+          </div>
 
-            {#if showsOnboarding}
-              <div class="space-y-5" data-testid="settings-onboarding">
-                <SetupStatusCard
-                  status={runtimeStatus}
-                  testing={testingProvider}
-                  {probeResult}
-                  ontest={handleProviderProbe}
-                  onboarding={true}
-                  serviceChosen={onboardingServiceChosen}
-                  credentialPresent={onboardingCredentialPresent}
-                  trialDone={onboardingTrialDone}
-                  trialRunning={onboardingTrialRunning}
-                  trialMessage={onboardingTrialMessage}
-                  hotkeyLabel={globalShortcutReady ? config.hotkey : null}
-                  ontrial={handleTrialTranslation}
-                  ongoadvanced={() => (activeSection = 'provider')}
-                />
-              </div>
-            {/if}
-            {#if activeSection === 'general'}
-              <div class="space-y-5">
-                <section class="space-y-4">
-                  <div>
-                    <p class="aura-section-title">翻译语言</p>
-                    <p class="mt-1 text-xs leading-relaxed text-aura-text-dim">
-                      设置每次翻译请求默认使用的语言方向。
-                    </p>
-                  </div>
-                  <LanguageSelector
-                    sourceLang={config.source_lang}
-                    targetLang={config.target_lang}
-                    onchange={(source, target) => {
-                      config.source_lang = source;
-                      config.target_lang = target;
-                    }}
-                  />
-                </section>
-
-                <section class="space-y-3 rounded-lg border border-aura-border bg-aura-surface-soft/70 px-4 py-4">
-                  <div class="grid gap-3 lg:grid-cols-[220px_minmax(0,1fr)]">
-                    <div>
-                      <label class="aura-section-title" for="hotkey-capture">快捷键</label>
-                      <p class="mt-1 text-xs leading-relaxed text-aura-text-dim">
-                        {#if globalShortcutReady}
-                          使用快捷键翻译剪贴板文字。再按一次可收起或召回同一段译文。
-                        {:else}
-                          当前桌面会话未启用全局快捷键。通过「打开翻译」粘贴或输入原文。
-                        {/if}
-                      </p>
-                    </div>
-                    <div class="space-y-3">
-                      <div class="relative">
-                        <input
-                          id="hotkey-capture"
-                          type="text"
-                          value={config.hotkey}
-                          placeholder="按下快捷键组合"
-                          readonly
-                          onfocus={() => (isCapturingHotkey = true)}
-                          onblur={() => (isCapturingHotkey = false)}
-                          onkeydown={handleHotkeyKeydown}
-                          disabled={!globalShortcutReady}
-                          class={`aura-console-input cursor-pointer select-none pr-24 font-medium ${
-                            isCapturingHotkey ? 'border-aura-accent shadow-[0_0_0_3px_var(--color-aura-focus-ring)]' : ''
-                          }`}
-                        />
-                        <span class={`absolute right-3 top-1/2 -translate-y-1/2 text-xs font-medium ${
-                          isCapturingHotkey ? 'text-aura-accent' : 'text-aura-text-muted'
-                        }`}>
-                          {globalShortcutReady ? (isCapturingHotkey ? '记录中...' : '点击编辑') : '当前不可用'}
-                        </span>
-                      </div>
-
-                      {#if globalShortcutReady}
-                        <p class="text-xs text-aura-text-muted">
-                          快捷键必须包含至少一个修饰键，并搭配一个字母或数字键。
-                        </p>
-                      {/if}
-
-                      {#if hotkeyInputMessage}
-                        <p class="text-xs text-aura-warning" data-testid="hotkey-input-message">
-                          {hotkeyInputMessage}
-                        </p>
-                      {/if}
-
-                      {#if hotkeyConflictMessage}
-                        <div
-                          class="rounded-lg border border-aura-warning-border bg-aura-warning-surface px-4 py-3 text-xs leading-relaxed text-aura-warning"
-                          data-testid="hotkey-conflict-inline"
-                        >
-                          {hotkeyConflictMessage}
-                        </div>
-                      {/if}
-                    </div>
-                  </div>
-                </section>
-
-                {#if !showsOnboarding}
-                  <section class="space-y-4">
-                    <div
-                      class="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-aura-border bg-aura-surface-soft px-4 py-3.5"
-                      data-testid="runtime-status-card"
-                    >
-                      <div class="min-w-0">
-                        <p class="text-sm font-medium text-aura-text">
-                          {runtimeStatus?.level === 'ready' ? '已就绪' : '需要完成配置'}
-                        </p>
-                        <p class="mt-1 text-xs leading-relaxed text-aura-text-dim">
-                          {runtimeStatus?.summary ?? '正在检查 Aura 是否已准备好翻译...'}
-                        </p>
-                      </div>
-                      <button
-                        class="aura-console-button rounded-md"
-                        type="button"
-                        data-testid="restart-onboarding-button"
-                        onclick={() => (showOnboardingPanel = true)}
-                      >
-                        查看设置向导
-                      </button>
-                    </div>
-                  </section>
-                {/if}
-                <section class="space-y-2">
-                  <div class="grid gap-3 rounded-lg border border-aura-border bg-aura-glass-hover px-4 py-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center">
-                    <div>
-                      <p class="text-sm font-medium text-aura-text">Aura 模式</p>
-                      <p class="mt-1 text-xs leading-relaxed text-aura-text-dim">
-                        剪贴板文本变化后自动发起翻译。
-                      </p>
-                    </div>
-                    <button
-                      class={`aura-console-switch ${config.aura_mode_enabled ? 'is-on' : ''}`}
-                      role="switch"
-                      aria-checked={config.aura_mode_enabled}
-                      aria-label="Aura 模式"
-                      type="button"
-                      disabled={capabilities.aura_mode !== 'ready'}
-                      title={capabilities.aura_mode === 'ready' ? 'Aura 模式' : '当前平台不支持自动剪贴板翻译。'}
-                      onclick={() => {
-                        if (capabilities.aura_mode === 'ready') {
-                          config.aura_mode_enabled = !config.aura_mode_enabled;
-                        }
-                      }}
-                    >
-                      <span class="aura-console-switch-thumb"></span>
-                    </button>
-                  </div>
-                  {#if capabilities.aura_mode !== 'ready'}
-                    <p
-                      class="text-xs leading-relaxed text-aura-text-dim"
-                      data-testid="aura-mode-platform-note"
-                    >
-                      当前桌面会话不支持自动剪贴板翻译。
-                    </p>
-                  {/if}
-                </section>
-
-                <section class="space-y-2">
-                  <div class="grid gap-3 rounded-lg border border-aura-border bg-aura-glass-hover px-4 py-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center">
-                    <div>
-                      <p class="text-sm font-medium text-aura-text">敏感剪贴板保护</p>
-                      <p class="mt-1 text-xs leading-relaxed text-aura-text-dim">
-                        Aura 模式发送内容前，会跳过疑似密码、令牌和长凭据字符串。
-                      </p>
-                    </div>
-                    <button
-                      class={`aura-console-switch ${config.aura_guard_enabled ? 'is-on' : ''}`}
-                      role="switch"
-                      aria-checked={config.aura_guard_enabled}
-                      aria-label="敏感剪贴板保护"
-                      type="button"
-                      onclick={() => (config.aura_guard_enabled = !config.aura_guard_enabled)}
-                    >
-                      <span class="aura-console-switch-thumb"></span>
-                    </button>
-                  </div>
-                  <p class="text-xs leading-relaxed text-aura-text-dim">
-                        这项保护只在 Aura 模式自动发起翻译时生效。
-                  </p>
-                </section>
-
-                <section class="space-y-2">
-                  <div class="grid gap-3 rounded-lg border border-aura-border bg-aura-glass-hover px-4 py-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center">
-                    <div>
-                      <p class="text-sm font-medium text-aura-text">固定窗口</p>
-                      <p class="mt-1 text-xs leading-relaxed text-aura-text-dim">
-                        需要翻译窗保持可见、可移动并置顶时，可以固定它。
-                      </p>
-                    </div>
-                    <button
-                      class={`aura-console-switch ${config.window_pinned ? 'is-on' : ''}`}
-                      role="switch"
-                      aria-checked={config.window_pinned}
-                      aria-label="固定窗口"
-                      type="button"
-                      onclick={() => (config.window_pinned = !config.window_pinned)}
-                    >
-                      <span class="aura-console-switch-thumb"></span>
-                    </button>
-                  </div>
-                  <div class="grid gap-2 text-xs text-aura-text-dim sm:grid-cols-2">
-                    <div class="rounded-md border border-aura-border bg-aura-surface-soft px-3 py-3">
-                      未固定：在光标附近唤起，失焦后自动隐藏。
-                    </div>
-                    <div class="rounded-md border border-aura-border bg-aura-surface-soft px-3 py-3">
-                      已固定：记住上次拖动后的位置和大小。
-                    </div>
-                  </div>
-                </section>
-
-                <section class="space-y-2">
-                  <div class="grid gap-3 rounded-lg border border-aura-border bg-aura-glass-hover px-4 py-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center">
-                    <div>
-                      <p class="text-sm font-medium text-aura-text">后台翻译通知</p>
-                      <p class="mt-1 text-xs leading-relaxed text-aura-text-dim">
-                        翻译窗隐藏时，用系统通知提示完成、重试和失败。
-                      </p>
-                    </div>
-                    <button
-                      class={`aura-console-switch ${config.notifications_enabled ? 'is-on' : ''}`}
-                      role="switch"
-                      aria-checked={config.notifications_enabled}
-                      aria-label="后台翻译通知"
-                      data-testid="notifications-toggle"
-                      type="button"
-                      onclick={() => (config.notifications_enabled = !config.notifications_enabled)}
-                    >
-                      <span class="aura-console-switch-thumb"></span>
-                    </button>
-                  </div>
-                  <p class="text-xs leading-relaxed text-aura-text-dim">
-                    关闭后，读文章时不会被后台翻译打断；配置读取失败等关键问题仍会提示。
-                  </p>
-                </section>
-              </div>
-            {:else if activeSection === 'provider'}
-              <div class="space-y-5">
-                <section class="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-aura-border bg-aura-surface-soft px-4 py-3.5">
-                  <div class="min-w-0">
-                    <p class="text-sm font-medium text-aura-text">连接测试</p>
-                    <p class="mt-1 text-xs leading-relaxed text-aura-text-dim">
-                      使用当前未保存的服务商、模型和密钥发起一次轻量请求。
-                    </p>
-                    {#if probeResult}
-                      <p
-                        class={`mt-2 text-xs leading-relaxed ${probeResult.ok ? 'text-aura-success' : 'text-aura-error'}`}
-                        data-testid="provider-probe-message"
-                      >
-                        {probeResult.message}
-                      </p>
-                    {/if}
-                  </div>
-
-                  <button
-                    class="aura-console-button"
-                    onclick={handleProviderProbe}
-                    disabled={testingProvider}
-                    data-testid="probe-provider-button"
-                    type="button"
-                  >
-                    {testingProvider ? '测试中...' : '测试服务商'}
-                  </button>
-                </section>
-
-                <section class="space-y-5 rounded-lg border border-aura-border bg-aura-glass-hover px-4 py-4">
-                  <div>
-                    <p class="aura-section-title">连接配置</p>
-                    <p class="mt-1 text-xs leading-relaxed text-aura-text-dim">
-                      按服务商、密钥、模型的顺序配置；完成后在上方测试连接。
-                    </p>
-                  </div>
-
-                  <div class="grid gap-3 border-t border-aura-border pt-4 lg:grid-cols-[220px_minmax(0,1fr)]">
-                    <div>
-                      <label class="aura-section-title" for="provider">服务商</label>
-                      <p class="mt-1 text-xs leading-relaxed text-aura-text-dim">
-                        Aura 可使用任意 OpenAI 兼容接口，也支持本地 Ollama。
-                      </p>
-                    </div>
-                    <select
-                      id="provider"
-                      value={config.provider}
-                      onchange={(e) => handleProviderChange((e.currentTarget as HTMLSelectElement).value as Provider)}
-                      class="aura-console-select"
-                    >
-                      {#each PROVIDER_OPTIONS as opt}
-                        <option value={opt.value}>{opt.label}</option>
-                      {/each}
-                    </select>
-                  </div>
-
-                  {#if config.provider !== 'ollama'}
-                    <div class="grid gap-3 border-t border-aura-border pt-4 lg:grid-cols-[220px_minmax(0,1fr)]">
-                      <div>
-                        <label class="aura-section-title" for="api-key-storage">API Key 存储</label>
-                        <p class="mt-1 text-xs leading-relaxed text-aura-text-dim">
-                          选择将服务商密钥存入系统凭据库，或作为明文备用写入 `config.json`。
-                        </p>
-                      </div>
-                      <div class="space-y-3">
-                        <select
-                          id="api-key-storage"
-                          bind:value={config.api_key_storage}
-                          class="aura-console-select"
-                        >
-                          <option value="system">系统凭据存储（推荐）</option>
-                          <option value="plaintext_fallback">明文配置备用</option>
-                        </select>
-
-                        {#if shouldShowPlaintextApiKeyWarning(config.provider, config.api_key_storage)}
-                          <div
-                            class="rounded-lg border border-aura-warning-border bg-aura-warning-surface px-4 py-3 text-xs leading-relaxed text-aura-warning"
-                            data-testid="plaintext-api-key-warning"
-                          >
-                            明文备用模式会把 API Key 写入本机 Aura 配置。尽量使用试用或低权限密钥。
-                          </div>
-                        {:else if usesSystemCredentialStorage(config.api_key_storage)}
-                          <div
-                            class="rounded-lg border border-aura-border bg-aura-surface-soft px-4 py-3 text-xs leading-relaxed text-aura-text-dim"
-                            data-testid="system-api-key-storage-note"
-                          >
-                            系统模式会把 API Key 存入操作系统凭据库，而不是 `config.json`。
-                          </div>
-                        {/if}
-                      </div>
-                    </div>
-
-                    <div class="grid gap-3 border-t border-aura-border pt-4 lg:grid-cols-[220px_minmax(0,1fr)]">
-                      <div>
-                        <label class="aura-section-title" for="api-key">API Key</label>
-                        <p class="mt-1 text-xs leading-relaxed text-aura-text-dim">
-                          {#if usesSystemCredentialStorage(config.api_key_storage)}
-                            当前服务商密钥会保存在系统凭据库中。
-                          {:else}
-                            当前服务商密钥会保存在本地 Aura 配置中。
-                          {/if}
-                        </p>
-                      </div>
-                      <div class="relative">
-                        <input
-                          id="api-key"
-                          type={showApiKey ? 'text' : 'password'}
-                          bind:value={config.api_key}
-                          placeholder="sk-..."
-                          class="aura-console-input pr-12"
-                        />
-                        <button
-                          class="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center text-aura-text-muted transition-colors hover:text-aura-accent"
-                          onclick={() => (showApiKey = !showApiKey)}
-                          type="button"
-                          aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}
-                        >
-                          <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
-                            {#if showApiKey}
-                              <path stroke-linecap="round" stroke-linejoin="round" d="M3.98 8.223A10.477 10.477 0 0 1.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.45 10.45 0 0 1 12 4.5c4.756 0 8.773 3.162 10.065 7.498a10.523 10.523 0 0 1-4.293 5.774M6.228 6.228 3 3m3.228 3.228 3.65 3.65m7.894 7.894L21 21m-3.228-3.228-3.65-3.65m0 0a3 3 0 1 0-4.243-4.243m4.242 4.242L9.88 9.88" />
-                            {:else}
-                              <path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 0 1 0-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z" />
-                              <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" />
-                            {/if}
-                          </svg>
-                        </button>
-                      </div>
-                    </div>
-                  {/if}
-
-                  <div class="grid gap-3 border-t border-aura-border pt-4 lg:grid-cols-[220px_minmax(0,1fr)]">
-                    <div>
-                      <label class="aura-section-title" for="model">模型</label>
-                      <p class="mt-1 text-xs leading-relaxed text-aura-text-dim">
-                        切换服务商后，模型列表会自动更新。
-                      </p>
-                    </div>
-                    <select
-                      id="model"
-                      bind:value={config.model}
-                      class="aura-console-select"
-                    >
-                      {#each config.available_models as m}
-                        <option value={m}>{m}</option>
-                      {/each}
-                    </select>
-                  </div>
-                </section>
-              </div>
-
-            {:else if activeSection === 'profiles'}
-              <ProfileManager
-                store={profileStore}
-                draftName={profileDraftName}
-                ondraftnamechange={(value) => {
-                  profileDraftName = value;
-                }}
-                oncreate={createProfile}
-                onrename={renameActiveProfile}
-                onactivate={activateProfile}
-                ondelete={deleteProfile}
-              />
-            {:else}
-              <HistoryList
-                entries={historyEntries}
-                oncopy={copyHistoryResult}
-                onretry={retryHistoryEntry}
-                ondelete={deleteHistoryEntry}
-                onclear={clearHistoryEntries}
-              />
+          <div class="provider-actions">
+            <button
+              class="aura-console-button"
+              type="button"
+              disabled={!providerCanTest || testingProvider || trialRunning}
+              data-testid="probe-provider-button"
+              onclick={handleProviderProbe}
+            >
+              {testingProvider ? '测试中…' : '测试连接'}
+            </button>
+            {#if needsProviderSetup || trialRunning || trialFeedback}
+              <button
+                class="aura-console-button"
+                type="button"
+                disabled={!providerCanTest || trialRunning || saving || testingProvider}
+                data-testid="onboarding-trial-button"
+                onclick={handleTrialTranslation}
+              >
+                {trialRunning ? '试译中…' : '保存并试译示例'}
+              </button>
             {/if}
           </div>
-        </div>
-      </div>
-    </div>
 
-    <div class="border-t border-aura-border bg-aura-glass px-4 py-3">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex min-h-[1.25rem] items-center gap-2 text-sm">
-          <span class={`h-2 w-2 rounded-full ${
-            saveErrorMessage
-              ? 'bg-aura-error'
-              : saveMessage || !hasUnsavedChanges
-                ? 'bg-aura-success'
-                : 'bg-aura-warning'
-          }`}></span>
-          <p
-            class={`${
-              saveErrorMessage
-                ? 'text-aura-error'
-                : saveMessage || !hasUnsavedChanges
-                  ? 'text-aura-success'
-                  : 'text-aura-warning'
-            }`}
-            data-testid={saveErrorMessage ? 'save-error-message' : undefined}
-          >
-            {saveStatusLabel}
-          </p>
-        </div>
-
-        <button
-          class="aura-console-button min-w-[150px]"
-          data-variant="primary"
-          style:transform="scale({saveScale.current})"
-          onclick={saveConfig}
-          disabled={saving}
-          type="button"
-        >
-          {#if saving}
-            保存中...
-          {:else}
-            保存设置
+          {#if probeResult}
+            <p
+              class="message"
+              class:success-message={probeResult.ok}
+              class:error-message={!probeResult.ok}
+              role="status"
+              data-testid="provider-probe-message"
+            >
+              {probeResult.message}
+            </p>
           {/if}
-        </button>
-      </div>
-    </div>
+          {#if trialFeedback}
+            <p
+              class="message"
+              class:success-message={trialFeedback.ok}
+              class:error-message={!trialFeedback.ok}
+              role="status"
+              data-testid={trialFeedback.ok ? 'onboarding-success' : 'onboarding-trial-message'}
+            >
+              <strong>{trialFeedback.ok ? '示例试译成功' : '示例试译失败'}</strong>
+              <span>{trialFeedback.message}</span>
+            </p>
+          {/if}
+
+          {#if config.provider !== 'ollama'}
+            <section class="storage-section" aria-labelledby="storage-heading">
+              <h3 id="storage-heading"><label for="api-key-storage">API Key 存储</label></h3>
+              <select
+                id="api-key-storage"
+                bind:value={config.api_key_storage}
+                disabled={trialRunning}
+                class="aura-console-select"
+              >
+                <option value="system">系统凭据库（推荐）</option>
+                <option value="plaintext_fallback">本机配置文件（明文）</option>
+              </select>
+              {#if shouldShowPlaintextApiKeyWarning(config.provider, config.api_key_storage)}
+                <p class="message warning-message" data-testid="plaintext-api-key-warning">
+                  明文模式会把 API Key 写入本机 Aura 配置。请使用低权限密钥。
+                </p>
+              {:else if usesSystemCredentialStorage(config.api_key_storage)}
+                <p class="description" data-testid="system-api-key-storage-note">API Key 将存入操作系统的凭据库。</p>
+              {/if}
+            </section>
+          {/if}
+        </section>
+      {:else if activeSection === 'general'}
+        <section class="general-section" aria-labelledby="language-heading">
+          <h2 id="language-heading">默认翻译语言</h2>
+          <div class="settings-languages">
+            <LanguageSelector
+              sourceLang={config.source_lang}
+              targetLang={config.target_lang}
+              onchange={(source, target) => {
+                config.source_lang = source;
+                config.target_lang = target;
+              }}
+            />
+          </div>
+        </section>
+
+        <section class="general-section" aria-labelledby="actions-heading">
+          <h2 id="actions-heading">触发方式</h2>
+          <div class="hotkey-field">
+            <label for="hotkey-capture">快捷键</label>
+            <div class="hotkey-control">
+              <input
+                id="hotkey-capture"
+                class="aura-console-input"
+                type="text"
+                value={config.hotkey}
+                readonly
+                disabled={!globalShortcutReady}
+                aria-describedby="hotkey-instructions"
+                onfocus={() => (isCapturingHotkey = true)}
+                onblur={() => (isCapturingHotkey = false)}
+                onkeydown={handleHotkeyKeydown}
+              />
+              <span aria-hidden="true">
+                {globalShortcutReady ? (isCapturingHotkey ? '请按下组合键' : '点击修改') : '当前不可用'}
+              </span>
+            </div>
+            <p class="description" id="hotkey-instructions">
+              {#if globalShortcutReady}
+                翻译剪贴板文字，再按一次收起或召回译文。
+              {:else}
+                当前桌面会话不支持全局快捷键。可在翻译窗口粘贴或输入原文。
+              {/if}
+            </p>
+            {#if hotkeyInputMessage}
+              <p class="message warning-message" role="status" data-testid="hotkey-input-message">{hotkeyInputMessage}</p>
+            {/if}
+            {#if hotkeyConflictMessage}
+              <p class="message warning-message" role="status" data-testid="hotkey-conflict-inline">{hotkeyConflictMessage}</p>
+            {/if}
+          </div>
+
+          <div class="preference-row">
+            <div>
+              <p class="preference-label">Aura 模式</p>
+              {#if capabilities.aura_mode === 'ready'}
+                <p class="description">复制文字后自动翻译。</p>
+              {:else}
+                <p class="description" data-testid="aura-mode-platform-note">当前桌面会话不支持自动剪贴板翻译。</p>
+              {/if}
+            </div>
+            {@render settingSwitch('Aura 模式', config.aura_mode_enabled, () => {
+              if (capabilities.aura_mode === 'ready') config.aura_mode_enabled = !config.aura_mode_enabled;
+            }, capabilities.aura_mode !== 'ready')}
+          </div>
+          <div class="preference-row">
+            <div>
+              <p class="preference-label">敏感剪贴板保护</p>
+              <p class="description">Aura 模式会跳过疑似密码、令牌和长凭据。</p>
+            </div>
+            {@render settingSwitch('敏感剪贴板保护', config.aura_guard_enabled, () => {
+              config.aura_guard_enabled = !config.aura_guard_enabled;
+            })}
+          </div>
+        </section>
+
+        <section class="general-section" aria-labelledby="window-heading">
+          <h2 id="window-heading">窗口与通知</h2>
+          <div class="preference-row">
+            <div>
+              <p class="preference-label">固定窗口</p>
+              <p class="description">保持译文窗口可见并置顶，记住位置与大小。</p>
+            </div>
+            {@render settingSwitch('固定窗口', config.window_pinned, () => {
+              config.window_pinned = !config.window_pinned;
+            })}
+          </div>
+          <div class="preference-row">
+            <div>
+              <p class="preference-label">后台翻译通知</p>
+              <p class="description">翻译窗隐藏时通知结果。关闭后仍会提示关键错误。</p>
+            </div>
+            {@render settingSwitch('后台翻译通知', config.notifications_enabled, () => {
+              config.notifications_enabled = !config.notifications_enabled;
+            }, false, 'notifications-toggle')}
+          </div>
+        </section>
+      {:else if activeSection === 'profiles'}
+        <ProfileManager
+          store={profileStore}
+          draftName={profileDraftName}
+          ondraftnamechange={(value) => (profileDraftName = value)}
+          oncreate={createProfile}
+          onrename={renameActiveProfile}
+          onactivate={activateProfile}
+          ondelete={deleteProfile}
+        />
+      {:else}
+        <HistoryList
+          entries={historyEntries}
+          oncopy={copyHistoryResult}
+          onretry={retryHistoryEntry}
+          ondelete={deleteHistoryEntry}
+          onclear={clearHistoryEntries}
+        />
+      {/if}
+    </main>
+
+    <footer class="settings-footer">
+      <p
+        class="save-status"
+        class:error-text={!!saveErrorMessage}
+        class:changed-text={!saveErrorMessage && hasUnsavedChanges}
+        data-testid={saveErrorMessage ? 'save-error-message' : undefined}
+        role="status"
+      >{saveStatusLabel}</p>
+      <button
+        class="aura-console-button"
+        data-variant="primary"
+        type="button"
+        disabled={!configLoaded || changingProvider || saving || trialRunning}
+        onclick={saveConfig}
+      >
+        {saving ? '正在保存…' : '保存设置'}
+      </button>
+    </footer>
   </div>
 {/if}
+
+<style>
+  .settings-shell {
+    --settings-gutter: clamp(1.125rem, 4.8vw, 1.75rem);
+    color-scheme: light dark;
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    background: var(--color-aura-glass);
+    font-size: 0.875rem;
+  }
+
+  .settings-header {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-height: 3.75rem;
+    padding: 0.45rem var(--settings-gutter);
+  }
+
+  .settings-title {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    align-self: stretch;
+  }
+
+  .settings-title h1 {
+    font-size: 1.0625rem;
+    font-weight: 640;
+    line-height: 1.25;
+  }
+
+  .window-action {
+    min-height: 2rem;
+    white-space: nowrap;
+  }
+
+  .close-button, .reveal-button {
+    display: grid;
+    width: 2rem;
+    height: 2rem;
+    flex: 0 0 auto;
+    place-items: center;
+    border-radius: 0.375rem;
+    color: var(--color-aura-text-dim);
+  }
+
+  .close-button:hover, .reveal-button:hover {
+    background: var(--color-aura-surface-soft);
+    color: var(--color-aura-text);
+  }
+
+  .settings-nav {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.25rem;
+    padding: 0 var(--settings-gutter);
+    border-bottom: 1px solid var(--color-aura-border);
+  }
+
+  .settings-nav button {
+    position: relative;
+    min-height: 2.5rem;
+    padding: 0.375rem 0.125rem;
+    border-radius: 0.375rem 0.375rem 0 0;
+    color: var(--color-aura-text-dim);
+    white-space: nowrap;
+  }
+
+  .settings-nav button:hover {
+    background: var(--color-aura-surface-soft);
+    color: var(--color-aura-text);
+  }
+
+  .settings-nav button[aria-pressed='true'] {
+    color: var(--color-aura-text);
+    font-weight: 640;
+  }
+
+  .settings-nav button[aria-pressed='true']::after {
+    position: absolute;
+    right: 14%;
+    bottom: -1px;
+    left: 14%;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--color-aura-accent);
+    content: '';
+  }
+
+  .settings-nav button:focus-visible, .close-button:focus-visible, .reveal-button:focus-visible,
+  .preference-row :global(.aura-console-switch:focus-visible) {
+    outline: 2px solid var(--color-aura-accent);
+    outline-offset: -2px;
+  }
+
+  .settings-content {
+    min-width: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 1.125rem var(--settings-gutter) 1.5rem;
+    scrollbar-color: var(--color-aura-border-accent) transparent;
+    scrollbar-width: thin;
+  }
+
+  .settings-content h2, .settings-content h3 {
+    color: var(--color-aura-text);
+    font-family: var(--font-display);
+    font-weight: 640;
+  }
+
+  .settings-content h2 {
+    font-size: 1.0625rem;
+    line-height: 1.4;
+  }
+
+  .settings-content h3 {
+    font-size: 0.9375rem;
+    line-height: 1.4;
+  }
+
+  .section-intro {
+    display: grid;
+    gap: 0.375rem;
+    margin-bottom: 1rem;
+  }
+
+  .description {
+    color: var(--color-aura-text-dim);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+  }
+
+  .provider-fields {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    gap: 0.875rem;
+  }
+
+  .field {
+    display: grid;
+    min-width: 0;
+    gap: 0.3rem;
+    font-size: 0.8125rem;
+    font-weight: 590;
+  }
+
+  .field :is(input, select) {
+    min-width: 0;
+    font-weight: 450;
+  }
+
+  .credential-field {
+    grid-column: 1 / -1;
+  }
+
+  .credential-input, .hotkey-control {
+    position: relative;
+  }
+
+  .credential-input input {
+    padding-right: 2.65rem;
+  }
+
+  .reveal-button, .hotkey-control span {
+    position: absolute;
+    top: 50%;
+    right: 0.25rem;
+    transform: translateY(-50%);
+  }
+
+  .provider-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.875rem;
+  }
+
+  .storage-section {
+    display: grid;
+    gap: 0.625rem;
+    margin-top: 1.5rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--color-aura-border);
+  }
+
+  .general-section + .general-section {
+    margin-top: 1.125rem;
+  }
+
+  .general-section h2 {
+    margin-bottom: 0.625rem;
+  }
+
+  .settings-languages > :global(div) {
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: end;
+  }
+
+  .settings-languages :global(.aura-console-icon-button) {
+    align-self: end;
+    width: 2.1rem;
+    height: 2.6rem;
+  }
+
+  .settings-languages :global(.aura-section-title) {
+    color: var(--color-aura-text);
+    font-family: inherit;
+    font-size: 0.8125rem;
+    font-weight: 590;
+    letter-spacing: normal;
+  }
+
+  .hotkey-field {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(11.75rem, 53%);
+    align-items: center;
+    gap: 0.4rem 0.75rem;
+    padding-bottom: 0.75rem;
+  }
+
+  .hotkey-field label, .preference-label {
+    color: var(--color-aura-text);
+    font-weight: 590;
+  }
+
+  .preference-row .description {
+    margin-top: 0.2rem;
+  }
+
+  .hotkey-field .description, .hotkey-field .message {
+    grid-column: 1 / -1;
+  }
+
+  .hotkey-control input {
+    padding-right: 6.5rem;
+  }
+
+  .hotkey-control span {
+    right: 0.75rem;
+    color: var(--color-aura-text-dim);
+    font-size: 0.75rem;
+    pointer-events: none;
+  }
+
+  .hotkey-control:focus-within span {
+    color: var(--color-aura-text);
+  }
+
+  .preference-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 1rem;
+    min-height: 3.35rem;
+    padding: 0.45rem 0;
+    border-top: 1px solid var(--color-aura-border);
+  }
+
+  .preference-row :global(.aura-console-switch:not(.is-on)) {
+    background: var(--color-aura-surface-soft);
+    border-color: var(--color-aura-border-accent);
+  }
+
+  .preference-row :global(.aura-console-switch:not(.is-on) .aura-console-switch-thumb) {
+    background: var(--color-aura-text-muted);
+  }
+
+  .preference-row :global(.aura-console-switch:disabled) {
+    opacity: 0.55;
+  }
+
+  .message {
+    display: grid;
+    gap: 0.25rem;
+    margin: 0.625rem 0;
+    padding: 0.5rem 0.625rem;
+    border: 1px solid var(--color-aura-border);
+    border-radius: 0.375rem;
+    background: var(--color-aura-surface-soft);
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+
+  .settings-content > .message:first-child, .storage-section .message {
+    margin-top: 0;
+  }
+
+  .error-message {
+    color: var(--color-aura-text);
+    background: var(--color-aura-danger-surface);
+  }
+
+  .warning-message {
+    color: var(--color-aura-warning);
+    border-color: var(--color-aura-warning-border);
+    background: var(--color-aura-warning-surface);
+  }
+
+  .success-message {
+    color: var(--color-aura-text);
+    border-color: var(--color-aura-success);
+  }
+
+  .settings-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    min-height: 3.625rem;
+    padding: 0.55rem var(--settings-gutter);
+    border-top: 1px solid var(--color-aura-border);
+    background: var(--color-aura-surface-soft);
+  }
+
+  .settings-footer button {
+    flex: 0 0 auto;
+  }
+
+  .save-status {
+    color: var(--color-aura-text-dim);
+    font-size: 0.8125rem;
+  }
+
+  .save-status.changed-text {
+    color: var(--color-aura-warning);
+  }
+
+  .save-status.error-text {
+    color: var(--color-aura-text);
+    font-weight: 640;
+  }
+</style>

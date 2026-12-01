@@ -1609,7 +1609,12 @@ async fn show_guest_trial_window(app: AppHandle) {
     }
 
     if let Err(err) = show_and_focus_translation_window(&window) {
-        emit_daemon_error(&app, "translation-window-show-failed", err.to_string(), true);
+        emit_daemon_error(
+            &app,
+            "translation-window-show-failed",
+            err.to_string(),
+            true,
+        );
         return;
     }
     trace_ui_event(&app, "window-show:guest-trial");
@@ -1620,7 +1625,10 @@ async fn show_guest_trial_window(app: AppHandle) {
         emit_daemon_error(&app, "translation-window-ui-timeout", err, true);
         return;
     }
-    let _ = window.emit("show-guest-trial", app.state::<guest_trial::GuestTrial>().status());
+    let _ = window.emit(
+        "show-guest-trial",
+        app.state::<guest_trial::GuestTrial>().status(),
+    );
 }
 
 async fn show_settings_window(app: AppHandle) {

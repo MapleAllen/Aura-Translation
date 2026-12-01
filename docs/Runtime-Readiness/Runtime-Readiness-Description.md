@@ -6,7 +6,7 @@ Runtime Readiness
 
 ## Purpose
 
-Runtime Readiness evaluates whether Aura has enough configuration to translate and communicates that status to both the daemon and the frontend. It produces a structured checklist that the Settings panel renders to guide the user through first-time setup, and it provides a live provider probe command so users can verify their API key and endpoint before relying on Aura for real work.
+Runtime Readiness evaluates whether Aura has enough configuration to translate and communicates that status to both the daemon and the frontend. Settings uses the saved readiness state to open the appropriate category and show the available translation action. The provider probe lets users test their current API key, model, and endpoint before saving.
 
 ## Current Implementation
 
@@ -16,10 +16,14 @@ Runtime Readiness evaluates whether Aura has enough configuration to translate a
 
 `is_translation_ready` has two consumers:
 
-- `handle_tray_primary_action()` routes a menu-bar "open translation" action to Settings when Aura still needs setup, instead of opening an empty translation window.
+- `handle_tray_primary_action()` opens the online guest editor when the provider needs setup and the
+  guest service is configured. It opens Settings when the provider needs setup and guest trial is
+  unavailable.
 - `interaction::is_ready()` wraps it as the hotkey readiness gate, so an incomplete configuration routes to setup rather than failing a request.
 
-Automatic startup opening of Settings is no longer driven by readiness. It keys on the explicit `setup_completed` flag, because readiness alone could not distinguish "never configured" from "configured then deliberately cleared the key", and window placement could not distinguish "finished setup" from "moved the window and quit".
+At startup, an unready configuration opens the online guest editor when the guest service is
+configured. Otherwise macOS and Linux use the explicit `setup_completed` flag to decide whether
+to open Settings. Linux also opens Settings when the tray is unavailable.
 
 `build_runtime_status(config)` constructs a `RuntimeStatus` value containing:
 - `level`: `Ready` or `NeedsSetup`
@@ -34,16 +38,15 @@ Automatic startup opening of Settings is no longer driven by readiness. It keys 
 **Readiness inspection (synchronous)**
 - `is_translation_ready(config)`: checks base URL, model, and API key
 - `should_prompt_for_setup(config)`: inverse of `is_translation_ready`
-- `build_runtime_status(config)`: full structured status with checklist for the Settings UI
+- `build_runtime_status(config)`: structured status with readiness, a summary, and a checklist
   - Checklist codes: `"provider"`, `"base_url"`, `"model"`, `"api_key"`
   - Checklist labels are in Chinese and reflect the active provider's name and the Ollama no-key exception
 
-**Consumers in the M1 interaction contract**
+**Desktop consumers**
 - `interaction::is_ready()` exposes `is_translation_ready` as the hotkey readiness gate
-- `complete_setup` persists the onboarding flag but does not itself check readiness; the trial
-  translation is what proves the configuration works
-- The first-run wizard reuses `probe_provider` for credential verification rather than adding a
-  second connectivity check
+- Settings calls `complete_setup` after a successful example translation to persist the setup flag.
+- The connection test runs `probe_provider` with the draft configuration. Saving and translating an
+  example verifies the provider settings that subsequent translations will use.
 
 **Provider probe (async)**
 - `probe_provider(client, config)`: sends a minimal non-streaming completion request
@@ -54,7 +57,9 @@ Automatic startup opening of Settings is no longer driven by readiness. It keys 
 
 ## Architecture
 
-Stateless utility module. All functions are pure (except `probe_provider`'s HTTP call). No managed state. Called from `lib.rs` Tauri commands (`get_runtime_status`, `probe_provider_connection`) and from the startup readiness check.
+Stateless utility module. All functions are pure except the provider probe. The `lib.rs`
+commands `get_runtime_status` and `probe_provider` expose readiness and connection testing to
+the frontend.
 
 ### Rust Backend (`src-tauri/src/`)
 
@@ -78,16 +83,15 @@ Stateless utility module. All functions are pure (except `probe_provider`'s HTTP
   - `probe_provider()`: hydrates the current API key, checks `ReadinessState`, and only calls `readiness::probe_provider` when the cached result is absent or stale
   - `ReadinessState`: stores the last probe fingerprint, timestamp, and `ProviderProbeResult`; invalidated after successful config persistence
   - Tray setup and config-save flow: call `readiness::build_runtime_status(config)` to keep the tray tooltip summary aligned with the current readiness state
-  - Startup: calls `readiness::should_prompt_for_setup(config)` to decide whether to open the settings window on first launch
-
-- `ui/lib/SetupStatusCard.svelte`
-  - Displays the `RuntimeStatus` checklist with OK/fail indicators per item
-  - Reads `level` to decide whether to show the setup prompt or the ready badge
+  - Startup: uses `readiness::should_prompt_for_setup(config)` and guest availability to decide
+    whether to open the online trial editor
 
 - `ui/lib/SettingsPanel.svelte`
-  - Calls `invoke('get_runtime_status')` on mount and after settings save
-  - Calls `invoke('probe_provider_connection')` when the user clicks the "Test connection" button
-  - Passes `RuntimeStatus` to `SetupStatusCard`
+  - Reads `get_runtime_status` on open and refreshes it after saving or switching profiles
+  - Uses `get_guest_trial_status` with saved readiness to expose the guest editor while the service
+    is unconfigured
+  - Calls `probe_provider` with the current form when the user clicks the connection test
+  - Persists the provider settings before the example translation and calls `complete_setup` on success
 
 ## Current Limitations
 

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import SettingsPanel from './SettingsPanel.svelte';
 
@@ -32,6 +32,12 @@ const desktopCapabilities = {
   aura_mode: 'ready',
   global_shortcut: 'ready',
   manual_translation_in_settings: false,
+};
+
+const waylandCapabilities = {
+  aura_mode: 'unsupported',
+  global_shortcut: 'unsupported',
+  manual_translation_in_settings: true,
 };
 
 const readyStatus = {
@@ -111,7 +117,7 @@ async function openSection(section: 'general' | 'provider' | 'profiles' | 'histo
   await fireEvent.click(await screen.findByTestId(`settings-nav-${section}`));
 }
 
-describe('SettingsPanel operator console layout', () => {
+describe('SettingsPanel', () => {
   beforeEach(() => {
     invokeMock.mockReset();
     invokeMock.mockImplementation((command: string, payload?: { provider?: string; config?: typeof baseConfig; name?: string }) => {
@@ -122,6 +128,8 @@ describe('SettingsPanel operator console layout', () => {
           return Promise.resolve(desktopCapabilities);
         case 'get_runtime_status':
           return Promise.resolve(readyStatus);
+        case 'get_guest_trial_status':
+          return Promise.resolve({ available: false, max_characters: 500 });
         case 'get_translation_history':
           return Promise.resolve(baseHistoryEntries);
         case 'get_translation_profiles':
@@ -165,24 +173,20 @@ describe('SettingsPanel operator console layout', () => {
     });
   });
 
-  it('loads the operator console shell with section navigation', async () => {
+  it('loads the four permanent settings categories', async () => {
     renderPanel({
       hotkeyConflictMessage: '无法注册 "Alt+Shift+T"：已被占用。',
     });
 
-    expect(await screen.findByTestId('settings-nav')).toBeInTheDocument();
-    // Three everyday sections plus an advanced one: the previous six-tab layout is gone.
+    const nav = await screen.findByRole('navigation', { name: '设置类别' });
+    expect(within(nav).getAllByRole('button').map((button) => button.textContent?.trim())).toEqual([
+      '通用', '翻译服务', '配置方案', '历史记录',
+    ]);
     expect(screen.getByTestId('settings-nav-general')).toHaveAttribute('aria-pressed', 'true');
-    for (const section of ['general', 'provider', 'profiles', 'history']) {
-      expect(screen.getByTestId(`settings-nav-${section}`).querySelector('svg[aria-hidden="true"]')).not.toBeNull();
-    }
-    expect(screen.queryByTestId('settings-nav-overview')).toBeNull();
-    expect(screen.queryByTestId('settings-nav-behavior')).toBeNull();
-    await waitFor(() => {
-      expect(screen.getByTestId('runtime-status-card')).toHaveTextContent('Aura 已准备好');
-    });
+    expect(await screen.findByRole('heading', { name: '默认翻译语言' })).toBeInTheDocument();
     expect(invokeMock).toHaveBeenCalledWith('get_config');
     expect(invokeMock).toHaveBeenCalledWith('get_runtime_status');
+    expect(invokeMock).toHaveBeenCalledWith('get_guest_trial_status');
     expect(invokeMock).toHaveBeenCalledWith('get_translation_history');
     expect(invokeMock).toHaveBeenCalledWith('get_translation_profiles');
 
@@ -260,7 +264,7 @@ describe('SettingsPanel operator console layout', () => {
     renderPanel();
     await openSection('provider');
 
-    const storageSelect = await screen.findByLabelText(/API Key 存储/);
+    const storageSelect = await screen.findByRole('combobox', { name: 'API Key 存储' });
     await fireEvent.change(storageSelect, { target: { value: 'plaintext_fallback' } });
 
     expect(screen.getByTestId('plaintext-api-key-warning')).toHaveTextContent('写入本机 Aura 配置');
@@ -298,6 +302,7 @@ describe('SettingsPanel operator console layout', () => {
     await fireEvent.focus(input);
     await fireEvent.keyDown(input, { key: 't' });
     await fireEvent.keyDown(input, { key: 'k', ctrlKey: true });
+    expect(await fireEvent.keyDown(input, { key: 'Tab' })).toBe(true);
 
     expect(screen.queryByTestId('hotkey-input-message')).not.toBeInTheDocument();
     expect(input).toHaveValue('CmdOrCtrl+K');
@@ -330,11 +335,7 @@ describe('SettingsPanel operator console layout', () => {
             aura_mode_enabled: true,
           });
         case 'get_system_capabilities':
-          return Promise.resolve({
-            aura_mode: 'unsupported',
-            global_shortcut: 'unsupported',
-            manual_translation_in_settings: true,
-          });
+          return Promise.resolve(waylandCapabilities);
         case 'get_runtime_status':
           return Promise.resolve(readyStatus);
         case 'get_translation_history':
@@ -411,21 +412,21 @@ describe('SettingsPanel operator console layout', () => {
     });
   });
 
-  it('shows setup guidance when the saved config is not ready', async () => {
+  it('opens connection settings for an unconfigured build without a guest service', async () => {
     invokeMock.mockImplementation((command: string) => {
       switch (command) {
         case 'get_config':
           return Promise.resolve({
             ...baseConfig,
             api_key: '',
-            // A credential-less install that never finished onboarding: this is the state in
-            // which the three-step wizard is the right surface.
             setup_completed: false,
           });
         case 'get_system_capabilities':
           return Promise.resolve(desktopCapabilities);
         case 'get_runtime_status':
           return Promise.resolve(needsSetupStatus);
+        case 'get_guest_trial_status':
+          return Promise.resolve({ available: false, max_characters: 500 });
         case 'get_translation_history':
           return Promise.resolve(baseHistoryEntries);
         case 'get_translation_profiles':
@@ -437,17 +438,35 @@ describe('SettingsPanel operator console layout', () => {
 
     renderPanel();
 
-    // Without a credential and without a completed setup, the wizard is shown instead of the
-    // old readiness dashboard.
-    expect(await screen.findByTestId('onboarding-steps')).toBeInTheDocument();
-    expect(screen.getByTestId('runtime-status-card')).toHaveTextContent('三步即可完成设置');
-    expect(screen.getByTestId('onboarding-step-service')).toHaveAttribute('data-state', 'done');
-    expect(screen.getByTestId('onboarding-step-credential')).toHaveAttribute('data-state', 'active');
-    expect(screen.getByTestId('onboarding-step-trial')).toHaveAttribute('data-state', 'todo');
-
-    // The trial stays unavailable until a credential exists, so a failed attempt cannot be
-    // mistaken for a completed setup.
+    expect(await screen.findByRole('heading', { name: '连接设置' })).toBeInTheDocument();
+    expect(screen.getByTestId('settings-nav-provider')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('API Key', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '返回在线试译' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('probe-provider-button')).toBeDisabled();
     expect(screen.getByTestId('onboarding-trial-button')).toBeDisabled();
+  });
+
+  it.each([
+    ['Wayland', waylandCapabilities],
+    ['a desktop with global shortcuts', desktopCapabilities],
+  ])('lets an unconfigured user return to guest trial on %s', async (_platform, capabilities) => {
+    const responses: Record<string, unknown> = {
+      get_config: { ...baseConfig, api_key: '', setup_completed: false },
+      get_system_capabilities: capabilities,
+      get_runtime_status: needsSetupStatus,
+      get_guest_trial_status: { available: true, max_characters: 500 },
+      get_translation_history: baseHistoryEntries,
+      get_translation_profiles: baseProfileStore,
+    };
+    invokeMock.mockImplementation((command: string) => Promise.resolve(responses[command]));
+
+    renderPanel();
+    const guestEntry = await screen.findByRole('button', { name: '返回在线试译' });
+    expect(guestEntry).toBeEnabled();
+    expect(guestEntry.closest('[data-tauri-drag-region]')).toBeNull();
+    await fireEvent.click(guestEntry);
+    expect(invokeMock).toHaveBeenCalledWith('open_translation_editor');
+    expect(invokeMock).not.toHaveBeenCalledWith('save_config', expect.anything());
   });
 
   it('runs a provider test using the current unsaved settings', async () => {
@@ -465,6 +484,7 @@ describe('SettingsPanel operator console layout', () => {
         config: expect.objectContaining({ api_key: 'sk-updated' }),
       }),
     );
+    expect(invokeMock).not.toHaveBeenCalledWith('save_config', expect.anything());
     expect(await screen.findByTestId('provider-probe-message')).toHaveTextContent('服务商测试成功');
   });
 
@@ -472,7 +492,7 @@ describe('SettingsPanel operator console layout', () => {
     renderPanel();
     await openSection('provider');
 
-    const providerSelect = await screen.findByDisplayValue('DeepSeek (api.deepseek.com)');
+    const providerSelect = await screen.findByRole('combobox', { name: '服务商' });
     await fireEvent.change(providerSelect, { target: { value: 'openrouter' } });
 
     expect(invokeMock).toHaveBeenCalledWith('load_provider_api_key', {
@@ -613,6 +633,7 @@ describe('SettingsPanel operator console layout', () => {
     expect(trialButton).not.toBeDisabled();
     await fireEvent.click(trialButton);
 
+    expect(await screen.findByTestId('onboarding-success')).toBeInTheDocument();
     expect(trialCalls).toBe(1);
     // Settings are persisted first so the trial exercises exactly what the hotkey will use.
     expect(invokeMock).toHaveBeenCalledWith('save_config', expect.anything());
@@ -621,9 +642,6 @@ describe('SettingsPanel operator console layout', () => {
       expect.objectContaining({ model: 'deepseek-chat', provider: 'deepseek' }),
     );
     expect(invokeMock).toHaveBeenCalledWith('complete_setup');
-    await waitFor(() => {
-      expect(screen.getByTestId('onboarding-success')).toBeInTheDocument();
-    });
   });
 
   it('keeps setup incomplete when the trial translation fails', async () => {
@@ -655,8 +673,8 @@ describe('SettingsPanel operator console layout', () => {
 
     expect(invokeMock).not.toHaveBeenCalledWith('complete_setup');
     expect(await screen.findByTestId('onboarding-trial-message')).toHaveTextContent('401');
-    // The wizard stays open so the user can correct the credential and retry.
-    expect(screen.getByTestId('onboarding-steps')).toBeInTheDocument();
+    expect(screen.getByLabelText('API Key', { exact: true })).toBeInTheDocument();
+    expect(screen.getByTestId('onboarding-trial-button')).toBeEnabled();
     expect(screen.queryByTestId('onboarding-success')).toBeNull();
   });
 
@@ -684,9 +702,7 @@ describe('SettingsPanel operator console layout', () => {
     renderPanel();
 
     const toggle = await screen.findByTestId('notifications-toggle');
-    await waitFor(() => {
-      expect(screen.getByText('当前配置已同步')).toBeInTheDocument();
-    });
+    expect(screen.queryByText('有未保存的更改')).not.toBeInTheDocument();
 
     await fireEvent.click(toggle);
     await waitFor(() => {

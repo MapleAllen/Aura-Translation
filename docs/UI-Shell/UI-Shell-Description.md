@@ -53,11 +53,14 @@ Tauri creates the hidden translation window during startup and lazily creates th
 - First open defaults to the bottom-right of the current work area.
 - Later opens restore the last saved position and size, clamped back into a visible monitor region if display layout changes.
 - Settings are loaded on open and saved through `save_config`.
-- When `setup_completed` is false, the General section presents a three-step wizard: choose a
-  service, enter and verify a credential, then run one real trial translation. Only a successful
-  trial calls `complete_setup`, which is what persists the flag.
+- Incomplete setups open directly to Translation service. The provider, model, and credential
+  fields sit next to the connection test, which uses the current draft settings. Saving and
+  translating the example calls `complete_setup` after a successful translation.
+- When a provider is unconfigured and online guest trial is enabled, the header offers a return to
+  the guest editor. Opening or switching windows leaves the draft available without submitting it.
 - Settings also calls `get_system_capabilities` so features can be disabled or configured based on system/permission capabilities before the user saves preferences.
-- Aura mode and global shortcut settings are disabled on Wayland. The Settings header exposes the translation window for manual paste or input.
+- Aura mode and global shortcut settings are disabled on Wayland. Once a provider is configured,
+  the Settings header opens the translation window for manual paste or input on Wayland.
 
 ## Architecture
 
@@ -95,20 +98,15 @@ Tauri creates the hidden translation window during startup and lazily creates th
   - honours `prefers-reduced-motion` by removing looping and entrance animations
 
 - `ui/lib/SettingsPanel.svelte`
-  - renders the dedicated settings form
-  - navigation is three everyday sections (General, Translation service, History) plus an advanced
-    group holding named translation profiles; the previous six-tab layout was collapsed in M1
+  - renders a category bar and a scrollable settings form with a fixed save action
+  - exposes four categories (General, Translation service, Profiles, and History)
   - General holds the language pair, the hotkey capture, Aura mode, Aura Guard, window pinning, and
     the background-notification toggle
-  - translation service holds the provider, model, base URL, API key storage, and the connection probe
+  - Translation service holds the provider, model, API key, credential storage, the connection
+    test, and a sample translation action for incomplete setups
   - calls `get_system_capabilities`, disables Aura mode on platforms where it is unsupported, and saves a platform-normalized config
-  - while `setup_completed` is false it renders the three-step first-run wizard instead of the
-    readiness dashboard, and can be reopened on demand
-
-- `ui/lib/SetupStatusCard.svelte`
-  - renders the first-run wizard: choose a service, verify a credential, run a trial translation
-  - each step reports its own state, and the success panel names the real hotkey and the menu-bar entry
-  - also renders the readiness checklist and the connection probe outside onboarding
+  - uses `get_runtime_status` and `get_guest_trial_status` to choose the first-run tools and the
+    translation action in the header
 
 - `ui/lib/ProfileManager.svelte`
   - renders profile create, rename, activate, and delete controls inside Settings
@@ -139,6 +137,10 @@ Tauri creates the hidden translation window during startup and lazily creates th
 
 - `invoke('get_config')`
 - `invoke('get_system_capabilities')`
+- `invoke('get_runtime_status')`
+- `invoke('get_guest_trial_status')`
+- `invoke('probe_provider', { config })`
+- `invoke('open_translation_editor')`
 - `invoke('save_config', { config })`
 - `invoke('save_window_placement', { kind, placement })`
 - `invoke('realign_translation_window')`
