@@ -72,14 +72,14 @@ jobs:
           export AURA_TRACE=1
           log="$smoke_dir/startup.log"
           expected="ui-ready:settings"
-          if [[ -n "$AURA_GUEST_TRIAL_URL" ]]; then expected="ui-ready:translation"; fi
+          if [[ -n "${AURA_GUEST_TRIAL_URL:-}" ]]; then expected="ui-ready:translation"; fi
 
           if ! timeout --kill-after=5s 45s dbus-run-session -- xvfb-run -a bash -euc '
             "$1" >"$2" 2>&1 &
             app_pid=$!
             trap "kill $app_pid 2>/dev/null || true" EXIT
             for attempt in {1..120}; do
-              if rg -q "$3" "$2"; then
+              if grep -Fq -- "$3" "$2"; then
                 exit 0
               fi
               kill -0 "$app_pid"
