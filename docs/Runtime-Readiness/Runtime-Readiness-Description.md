@@ -31,7 +31,7 @@ to open Settings. Linux also opens Settings when the tray is unavailable.
 - `can_translate_now`: boolean shorthand for `level == Ready`
 - `checklist`: four `RuntimeChecklistItem` records (provider, base_url, model, api_key), each with a `code`, a localised `label`, and an `ok` boolean
 
-`probe_provider(client, config)` sends a minimal, non-streaming POST to `{api_base_url}/chat/completions` with `max_tokens: 4` and a `"ping"` message. It returns a `ProviderProbeResult` (`{ ok: bool, message: String }`). The function validates preconditions before making the network request: missing base URL, model, or API key all return `ok: false` without a network call. On HTTP errors, it maps 401→auth failure, 403→permission denied, 429→rate limit, and any other status to a raw body preview (truncated at 160 chars, multibyte-safe).
+`probe_provider(client, config)` sends a minimal non-streaming POST to `{api_base_url}/chat/completions` with `max_tokens: 4` and a `"ping"` message. It returns `ok: false` before making a request if the base URL, model, or required API key is missing. A successful HTTP status must include a JSON chat completion with a message object and no provider error. The body limit is 256 KiB for successful HTTP responses. For HTTP errors, 401 reports an authentication failure, 403 reports a permissions issue, 429 reports a rate limit, and other statuses show up to 160 characters of the response body when available.
 
 ### Capabilities
 
@@ -72,7 +72,7 @@ the frontend.
   - `should_prompt_for_setup(config: &AppConfig) -> bool`
   - `build_runtime_status(config: &AppConfig) -> RuntimeStatus`
   - `probe_provider(client: &Client, config: &AppConfig) -> ProviderProbeResult` (async)
-  - `build_chat_completions_url(api_base_url)`: appends `/chat/completions` to the base URL after trimming trailing slashes
+  - `Provider::chat_completions_url(api_base_url)`: resolves the provider's versioned base URL and appends `/chat/completions`
   - `provider_headers(provider, api_key)`: returns `Authorization: Bearer {key}` for DeepSeek; adds `HTTP-Referer` and `X-Title` for OpenRouter; empty for Ollama
   - `preview_body(body, max_chars)`: multibyte-safe truncation via `chars().take(max_chars)`
 

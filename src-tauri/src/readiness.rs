@@ -1,9 +1,12 @@
 use crate::config::{AppConfig, Provider};
 use reqwest::{
     header::{HeaderName, HeaderValue},
-    Client, StatusCode,
+    Client, Response, StatusCode,
 };
 use serde::Serialize;
+use serde_json::Value;
+
+const MAX_PROBE_RESPONSE_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -152,13 +155,27 @@ pub async fn probe_provider(client: &Client, config: &AppConfig) -> ProviderProb
     };
 
     if response.status().is_success() {
-        return ProviderProbeResult {
-            ok: true,
-            message: format!(
-                "{} 的服务商测试成功，使用模型 {}。",
-                provider_label(&config.provider),
-                config.model
-            ),
+        return match has_probe_completion(response).await {
+            Ok(true) => ProviderProbeResult {
+                ok: true,
+                message: format!(
+                    "{} 的服务商测试成功，使用模型 {}。",
+                    provider_label(&config.provider),
+                    config.model
+                ),
+            },
+            Ok(false) => ProviderProbeResult {
+                ok: false,
+                message: "服务商未返回有效的对话结果。请检查 API 地址后重试。".to_string(),
+            },
+            Err(error) => ProviderProbeResult {
+                ok: false,
+                message: if error.is_timeout() {
+                    "读取服务商响应超时。请稍后重试。".to_string()
+                } else {
+                    "无法读取服务商响应。请检查网络连接后重试。".to_string()
+                },
+            },
         };
     }
 
@@ -192,6 +209,38 @@ pub async fn probe_provider(client: &Client, config: &AppConfig) -> ProviderProb
             }
         },
     }
+}
+
+async fn has_probe_completion(mut response: Response) -> Result<bool, reqwest::Error> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_PROBE_RESPONSE_BYTES as u64)
+    {
+        return Ok(false);
+    }
+
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > MAX_PROBE_RESPONSE_BYTES - bytes.len() {
+            return Ok(false);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+
+    let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
+        return Ok(false);
+    };
+    // This is a non-streaming connection check with a tiny token budget. A valid
+    // message may have no text, especially when a reasoning model uses up the budget.
+    Ok(body.get("error").is_none_or(Value::is_null)
+        && body
+            .get("choices")
+            .and_then(Value::as_array)
+            .is_some_and(|choices| {
+                choices
+                    .iter()
+                    .any(|choice| choice.get("message").is_some_and(Value::is_object))
+            }))
 }
 
 fn requires_api_key(provider: &Provider) -> bool {
@@ -276,6 +325,9 @@ mod tests {
     use super::*;
     use crate::config::ApiKeyStorage;
     use crate::hotkey;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, TcpStream};
     use wiremock::{
         matchers::{method, path},
         Mock, MockServer, ResponseTemplate,
@@ -361,5 +413,176 @@ mod tests {
         assert!(!result.ok);
         assert!(result.message.contains("HTTP 500"));
         assert!(result.message.ends_with("..."));
+    }
+
+    #[tokio::test]
+    async fn provider_probe_rejects_success_status_without_chat_completion() {
+        let server = MockServer::start().await;
+        let client = Client::new();
+        let mut config = deepseek_config();
+        let responses = [
+            ("html", 200, "text/html", "<html>Sign in</html>"),
+            ("empty", 204, "text/plain", ""),
+            ("text", 200, "text/plain", "proxy health OK"),
+            ("bad-json", 200, "application/json", "{"),
+            (
+                "empty-choices",
+                200,
+                "application/json",
+                r#"{"choices":[]}"#,
+            ),
+            (
+                "wrong-shape",
+                200,
+                "application/json",
+                r#"{"choices":[{"message":"OK"}]}"#,
+            ),
+            (
+                "error",
+                200,
+                "application/json",
+                r#"{"error":{"message":"unknown model"}}"#,
+            ),
+            (
+                "completion-with-error",
+                200,
+                "application/json",
+                r#"{"error":{"message":"unknown model"},"choices":[{"message":{"content":"OK"}}]}"#,
+            ),
+        ];
+        for (name, status, mime, body) in responses {
+            Mock::given(method("POST"))
+                .and(path(format!("/{name}/chat/completions")))
+                .respond_with(ResponseTemplate::new(status).set_body_raw(body.as_bytes(), mime))
+                .mount(&server)
+                .await;
+            config.api_base_url = format!("{}/{name}", server.uri());
+
+            let result = probe_provider(&client, &config).await;
+
+            assert!(!result.ok, "unexpected probe success for {name}");
+            assert!(result.message.contains("请检查 API 地址"));
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_probe_accepts_chat_message_without_fixed_text_or_content_type() {
+        let server = MockServer::start().await;
+        let client = Client::new();
+        let mut config = deepseek_config();
+        let responses = [
+            (
+                "plain-mime",
+                "text/plain",
+                r#"{"choices":[{"message":{"content":"Connected"}}]}"#,
+            ),
+            (
+                "reasoning",
+                "application/json",
+                r#"{"error":null,"choices":[{"message":{"role":"assistant","content":null,"reasoning_content":"Thinking"},"finish_reason":"length"}]}"#,
+            ),
+        ];
+        for (name, mime, body) in responses {
+            Mock::given(method("POST"))
+                .and(path(format!("/{name}/chat/completions")))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(body.as_bytes(), mime))
+                .mount(&server)
+                .await;
+            config.api_base_url = format!("{}/{name}", server.uri());
+
+            let result = probe_provider(&client, &config).await;
+
+            assert!(result.ok, "{name}: {}", result.message);
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_probe_rejects_an_oversized_chunked_completion() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = deepseek_config();
+        config.api_base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut socket = accept_probe_request(listener).await;
+            let mut response = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+            let completion = br#"{"choices":[{"message":{"content":"OK"}}]}"#;
+            let whitespace = vec![b' '; MAX_PROBE_RESPONSE_BYTES / 2];
+            // The JSON stays valid if read to EOF. Only the accumulated size should reject it.
+            for chunk in [
+                completion.as_slice(),
+                whitespace.as_slice(),
+                whitespace.as_slice(),
+            ] {
+                response.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+                response.extend_from_slice(chunk);
+                response.extend_from_slice(b"\r\n");
+            }
+            response.extend_from_slice(b"0\r\n\r\n");
+            let _ = socket.write_all(&response).await;
+        });
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+
+        let result = probe_provider(&client, &config).await;
+
+        assert!(!result.ok);
+        assert!(result.message.contains("请检查 API 地址"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn provider_probe_applies_the_client_deadline_to_the_response_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = deepseek_config();
+        config.api_base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut socket = accept_probe_request(listener).await;
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n{")
+                .await
+                .unwrap();
+            std::future::pending::<()>().await;
+        });
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(500))
+            .build()
+            .unwrap();
+
+        let result = probe_provider(&client, &config).await;
+
+        server.abort();
+        assert!(!result.ok);
+        assert!(
+            result.message.contains("读取服务商响应超时"),
+            "{}",
+            result.message
+        );
+    }
+
+    async fn accept_probe_request(listener: TcpListener) -> BufReader<TcpStream> {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        let mut content_length = 0;
+        let mut header = String::new();
+        loop {
+            assert!(socket.read_line(&mut header).await.unwrap() > 0);
+            if header == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    content_length = value.trim().parse().unwrap();
+                }
+            }
+            header.clear();
+        }
+        socket
+            .read_exact(&mut vec![0; content_length])
+            .await
+            .unwrap();
+        socket
     }
 }
