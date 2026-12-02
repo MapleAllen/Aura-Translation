@@ -21,14 +21,8 @@ pub type CancellationRegistry = Arc<Mutex<HashMap<u64, oneshot::Sender<()>>>>;
 /// How long to wait for the TCP/TLS connection to a provider.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long a single read may stall before the request is treated as failed.
-///
-/// The managed client applies this with `Client::builder().timeout(..)`. For a streaming body
-/// that is an idle timeout per read rather than a cap on total duration, so a healthy stream of
-/// any length keeps running while a silently dropped connection surfaces as an error that the
-/// existing retry path already classifies as retryable. Non-streaming callers such as the
-/// readiness probe get an overall request budget from the same value.
-pub const READ_TIMEOUT: Duration = Duration::from_secs(45);
+/// Total deadline for one HTTP attempt, including the response body.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Builds the shared HTTP client with explicit timeouts.
 ///
@@ -37,7 +31,7 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(45);
 pub fn build_http_client() -> Client {
     Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(READ_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
         .build()
         .unwrap_or_else(|_| Client::new())
 }
@@ -516,12 +510,10 @@ async fn translate_stream_with_sink<S: TranslationEventSink>(
                         let chunk = match chunk_result {
                             Ok(chunk) => chunk,
                             Err(err) => {
-                                // A stalled stream is reported in the user's terms rather than as
-                                // a raw transport error, so the retry prompt is understandable.
                                 let msg = if err.is_timeout() {
                                     format!(
-                                        "Stream stalled: no data for {}s",
-                                        READ_TIMEOUT.as_secs()
+                                        "Provider request timed out after {}s",
+                                        REQUEST_TIMEOUT.as_secs()
                                     )
                                 } else {
                                     format!("Stream error: {}", err)
@@ -730,6 +722,11 @@ fn is_retryable_transport_error(err: &reqwest::Error) -> bool {
 /// a comprehensible message for the offline, timeout, and stall cases, so the cause chain is
 /// appended and de-duplicated.
 fn describe_transport_error(err: &reqwest::Error) -> String {
+    let category = if err.is_timeout() {
+        "Provider request timed out"
+    } else {
+        "Network error"
+    };
     let mut parts = vec![err.to_string()];
     let mut source = std::error::Error::source(err);
     while let Some(cause) = source {
@@ -739,7 +736,7 @@ fn describe_transport_error(err: &reqwest::Error) -> String {
         }
         source = cause.source();
     }
-    format!("Network error: {}", parts.join(": "))
+    format!("{category}: {}", parts.join(": "))
 }
 
 fn parse_sse_line(line: &str) -> Result<SseLine, String> {
@@ -882,8 +879,7 @@ pub async fn trial_translate(
         text: String::new(),
         error: None,
     };
-    // The trial is cancelled through the frontend's own timeout rather than a user cancel button,
-    // so the receiver is simply dropped when the request finishes.
+    // The setup trial relies on the managed HTTP deadline and has no user cancel button.
     let (_cancel_tx, cancel_rx) = oneshot::channel::<()>();
 
     let completion = translate_stream_with_sink(
@@ -1385,7 +1381,7 @@ mod tests {
         // Regression guard for the previous `Client::new()`, which configured no timeout at all
         // and let a stalled provider leave the UI waiting on a request that never resolved.
         assert!(CONNECT_TIMEOUT > Duration::ZERO);
-        assert!(READ_TIMEOUT > CONNECT_TIMEOUT);
+        assert!(REQUEST_TIMEOUT > CONNECT_TIMEOUT);
         // Builds cleanly, and the fallback constructor is only a safety net.
         let _ = build_http_client();
     }

@@ -34,7 +34,6 @@
   let errorMessage = $state('');
   let notifications = $state<AppNotification[]>([]);
   let currentRequestId = $state(0);
-  let loadingTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let placementSaveTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let autoSizeTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let visible = $state(false);
@@ -95,6 +94,12 @@
   let retryAttempt = $state<number | null>(null);
   let translationUsage = $state<TranslationUsage | null>(null);
   let draftSourceText = $state('');
+  let translatedTextTriggerText = $state('');
+  let previousTranslation = $state<{ source: string; text: string; usage: TranslationUsage | null } | null>(null);
+  const previousTranslatedText = $derived.by(() =>
+    appState === 'loading' || appState === 'error' ? previousTranslation?.text ?? '' : '',
+  );
+  const previousSourceText = $derived(previousTranslation?.source ?? translatedTextTriggerText);
 
   function pushNotification(notification: AppNotification) {
     notifications = [notification, ...notifications.filter((item) => item.scope !== notification.scope)]
@@ -138,29 +143,12 @@
     }
   }
 
-  function startLoadingTimeout() {
-    clearLoadingTimeout();
-    loadingTimeoutId = setTimeout(() => {
-      if (appState === 'loading') {
-        showTranslationFailure('No response from API (timeout)');
-      }
-    }, 20_000);
-  }
-
-  function clearLoadingTimeout() {
-    if (loadingTimeoutId !== null) {
-      clearTimeout(loadingTimeoutId);
-      loadingTimeoutId = null;
-    }
-  }
-
   function isCurrentRequest(requestId: number) {
     return requestId === currentRequestId;
   }
 
   function showTranslationFailure(rawMessage: unknown) {
     const message = formatTranslationError(rawMessage);
-    clearLoadingTimeout();
     retryAttempt = null;
     translationUsage = null;
     appState = 'error';
@@ -183,10 +171,46 @@
     }
   }
 
+  function rememberPreviousTranslation() {
+    if (appState === 'result' && translatedText) {
+      previousTranslation = {
+        source: translatedTextTriggerText,
+        text: translatedText,
+        usage: translationUsage,
+      };
+    }
+  }
+
+  function showCompletedTranslation() {
+    const requestId = currentRequestId;
+    const restoreFocus = editorOpen && popupElement?.querySelector('textarea') === document.activeElement;
+    previousTranslation = null;
+    editorOpen = false;
+    appState = 'result';
+    if (restoreFocus) {
+      void tick().then(() => {
+        if (visible && isCurrentRequest(requestId) && !editorOpen) {
+          popupElement?.querySelector<HTMLElement>('[data-translation-result-focus]')?.focus();
+        }
+      });
+    }
+  }
+
+  function finishInterruptedTranslation() {
+    if (previousTranslation) {
+      translatedTextTriggerText = previousTranslation.source;
+      translatedText = previousTranslation.text;
+      translationUsage = previousTranslation.usage;
+      previousTranslation = null;
+    }
+    appState = translatedText ? 'result' : 'idle';
+  }
+
   async function submitGuestTrial() {
     const text = draftSourceText.trim();
     if (!guestAvailable || appState === 'loading' || !text || Array.from(text).length > guestMaxCharacters) return;
 
+    rememberPreviousTranslation();
     const requestId = ++currentRequestId;
     translatedText = '';
     errorMessage = '';
@@ -200,8 +224,7 @@
       if (!isCurrentRequest(requestId)) return;
       translatedTextTriggerText = text;
       translatedText = result.translated_text;
-      editorOpen = false;
-      appState = 'result';
+      showCompletedTranslation();
     } catch (error) {
       if (!isCurrentRequest(requestId)) return;
       errorMessage = guestError(error);
@@ -224,6 +247,7 @@
     translatedTextTriggerText = '';
     draftSourceText = asGuest ? guestTrialExample : '';
     translatedText = '';
+    previousTranslation = null;
     translationUsage = null;
     retryAttempt = null;
     errorMessage = '';
@@ -253,7 +277,7 @@
       if (comparisonOpen) {
         const restoreSize = compactSize;
         resetComparison();
-        editorOpen = false;
+        if (appState === 'result') editorOpen = false;
         requestedHeight = null;
         if (restoreSize) await resizePopup(restoreSize);
         scheduleAutoSize();
@@ -305,7 +329,6 @@
   }
 
   async function cancelCurrentTranslation() {
-    clearLoadingTimeout();
     if (!guestMode && currentRequestId > 0) {
       try {
         await invoke('cancel_translate', { requestId: currentRequestId });
@@ -313,6 +336,17 @@
         console.error('Failed to cancel translation:', e);
       }
     }
+  }
+
+  function showPendingTranslation(text: string) {
+    translatedTextTriggerText = text;
+    draftSourceText = text;
+    translatedText = '';
+    translationUsage = null;
+    errorMessage = '';
+    retryAttempt = null;
+    appState = 'loading';
+    scheduleAutoSize();
   }
 
   async function startTranslation(
@@ -332,18 +366,8 @@
     }
 
     lastRequestConfig = cloneAppConfig(requestConfig);
-    currentRequestId += 1;
-    const requestId = currentRequestId;
-    translatedTextTriggerText = requestText;
-    draftSourceText = requestText;
-    translatedText = '';
-    translationUsage = null;
-    errorMessage = '';
-    retryAttempt = null;
-    appState = 'loading';
-
-    startLoadingTimeout();
-    scheduleAutoSize();
+    const requestId = ++currentRequestId;
+    showPendingTranslation(requestText);
 
     try {
       await invoke('translate_text', {
@@ -364,14 +388,12 @@
     }
   }
 
-  let translatedTextTriggerText = $state('');
-
   function handleCancel() {
     void cancelCurrentTranslation();
     currentRequestId += 1;
     retryAttempt = null;
     translationUsage = null;
-    appState = translatedText ? 'result' : 'idle';
+    finishInterruptedTranslation();
     scheduleAutoSize();
   }
 
@@ -383,13 +405,14 @@
     }
     if (appState === 'loading' || appState === 'streaming') return;
 
+    rememberPreviousTranslation();
     void cancelCurrentTranslation();
     showBubble();
     await startTranslation(cloneAppConfig(lastRequestConfig ?? config), draftSourceText);
   }
 
   function resetDraftSource() {
-    draftSourceText = translatedTextTriggerText;
+    draftSourceText = previousSourceText;
   }
 
   async function pasteDraftSource() {
@@ -441,9 +464,10 @@
   }
 
   async function copyResult() {
-    if (!translatedText) return false;
+    const text = appState === 'result' ? translatedText : previousTranslatedText;
+    if (!text) return false;
     try {
-      await invoke('copy_result_to_clipboard', { text: translatedText });
+      await invoke('copy_result_to_clipboard', { text });
       return true;
     } catch (e) {
       console.error('Failed to copy:', e);
@@ -479,7 +503,7 @@
       void cancelCurrentTranslation();
       currentRequestId += 1;
       if (appState === 'streaming' || appState === 'loading') {
-        appState = translatedText ? 'result' : 'idle';
+        finishInterruptedTranslation();
       }
     }
     await hideWindow();
@@ -609,19 +633,23 @@
           const requestId = ++currentRequestId;
           guestMode = false;
           editorOpen = false;
+          previousTranslation = null;
           if (!config.window_pinned) resetComparison();
 
           // New text: auto-fit may size the window for this content again.
           userResizedHeight = null;
           requestedHeight = null;
-          translatedTextTriggerText = text;
-          draftSourceText = text;
+          showPendingTranslation(text);
           showBubble();
           const loadedConfig = await loadConfig();
           if (!loadedConfig || !isCurrentRequest(requestId)) {
             // The backend reserved this request before emitting it. Abandoning the dispatch here
             // must release that reservation.
-            await releaseReservation(text);
+            void releaseReservation(text);
+            if (isCurrentRequest(requestId)) {
+              editorOpen = true;
+              showTranslationFailure('无法加载本次翻译的配置。');
+            }
             return;
           }
           lastRequestConfig = cloneAppConfig(loadedConfig);
@@ -638,6 +666,7 @@
           currentRequestId += 1;
           guestMode = false;
           editorOpen = false;
+          previousTranslation = null;
           if (!config.window_pinned) resetComparison();
           userResizedHeight = null;
           requestedHeight = null;
@@ -690,7 +719,6 @@
 
           if (appState === 'loading') {
             appState = 'streaming';
-            clearLoadingTimeout();
           }
           retryAttempt = null;
           if (appState === 'streaming') {
@@ -704,11 +732,10 @@
         await listen<TranslationDonePayload>('translation-done', (event) => {
           if (!isCurrentRequest(event.payload.request_id)) return;
 
-          clearLoadingTimeout();
           retryAttempt = null;
           if (appState === 'loading' || appState === 'streaming') {
-            appState = translatedText ? 'result' : 'idle';
-            if (translatedText) editorOpen = false;
+            if (translatedText) showCompletedTranslation();
+            else finishInterruptedTranslation();
             scheduleAutoSize();
           }
         }),
@@ -800,7 +827,6 @@
       });
 
     return () => {
-      clearLoadingTimeout();
       if (placementSaveTimeoutId !== null) clearTimeout(placementSaveTimeoutId);
       if (autoSizeTimeoutId !== null) clearTimeout(autoSizeTimeoutId);
       for (const unlisten of unlisteners) {
@@ -845,10 +871,11 @@
         modelLabel={lastRequestConfig?.model ?? ''}
         {retryAttempt}
         {translatedText}
+        {previousTranslatedText}
         {errorMessage}
         showComposer={editorOpen}
         {comparisonOpen}
-        hasDraftChanges={draftSourceText.trim() !== translatedTextTriggerText.trim()}
+        hasDraftChanges={draftSourceText.trim() !== previousSourceText.trim()}
         usage={translationUsage}
         windowPinned={config.window_pinned}
         guest={guestMode}

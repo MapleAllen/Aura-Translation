@@ -176,6 +176,62 @@ describe('TranslationPopup', () => {
     expect(screen.getByText('正在输出')).toBeInTheDocument();
   });
 
+  it('keeps the previous translation and its actions available while retrying and after an error', async () => {
+    const oncopy = vi.fn();
+    const { rerender } = renderPopup({
+      viewState: 'loading',
+      sourceText: 'Previous source',
+      draftSourceText: 'Replacement source',
+      previousTranslatedText: '已经完成的译文',
+      guest: true,
+      showComposer: true,
+      oncopy,
+      ontogglecomparison: vi.fn(),
+    });
+
+    expect(screen.getByTestId('popup-loading-state')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '上次译文' })).toBeInTheDocument();
+    expect(screen.getByTestId('previous-translation-output')).toHaveTextContent('已经完成的译文');
+    expect(screen.getByRole('button', { name: '展开对照' })).toBeEnabled();
+
+    await rerender({ viewState: 'error', errorMessage: '试译超时' });
+    expect(screen.getByRole('alert')).toHaveTextContent('试译超时');
+    expect(screen.getByRole('textbox', { name: '原文' })).toHaveValue('Replacement source');
+    await fireEvent.click(screen.getByRole('button', { name: '复制上次译文' }));
+    expect(oncopy).toHaveBeenCalledOnce();
+    expect(await screen.findByText('上次译文已复制到剪贴板')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '复制上次译文' })).toBeInTheDocument();
+
+    await rerender({ viewState: 'result', translatedText: '已经完成的译文', previousTranslatedText: '' });
+    expect(screen.queryByTestId('previous-translation-output')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '复制译文' })).toBeInTheDocument();
+  });
+
+  it('exposes the keyboard scroll target for compact, wide, and stacked results', async () => {
+    vi.stubGlobal('innerWidth', 672);
+    try {
+      const { rerender } = renderPopup({ viewState: 'result', translatedText: '可用键盘阅读的译文' });
+      const outerScroll = screen.getByTestId('popup-main-surface');
+      expect(outerScroll).toHaveAttribute('data-translation-result-focus');
+      expect(outerScroll).toHaveAccessibleName('译文');
+      expect(outerScroll).toHaveAttribute('tabindex', '0');
+
+      await rerender({ comparisonOpen: true });
+      expect(outerScroll).not.toHaveAttribute('data-translation-result-focus');
+      const resultPane = screen.getByRole('region', { name: '译文' });
+      expect(resultPane).toHaveAttribute('data-translation-result-focus');
+      expect(resultPane).toHaveAttribute('tabindex', '0');
+
+      vi.stubGlobal('innerWidth', 520);
+      await fireEvent.resize(window);
+      expect(resultPane).not.toHaveAttribute('data-translation-result-focus');
+      expect(outerScroll).toHaveAttribute('data-translation-result-focus');
+      expect(outerScroll).toHaveAccessibleName('原文和译文');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('shows a pinned draft composer with translate and reset actions', async () => {
     const ondraftsourcechange = vi.fn();
     const ontranslatedraft = vi.fn();

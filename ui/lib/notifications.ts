@@ -85,8 +85,8 @@ export function formatTranslationError(input: unknown): string {
     return '尚未配置 API Key。请从托盘打开设置，并为当前服务商保存密钥。';
   }
 
-  if (message.startsWith('No response from API (timeout)')) {
-    return '服务商在 20 秒内没有返回首个 token。请重试，或切换服务商/模型。';
+  if (message.startsWith('Provider request timed out')) {
+    return '服务商请求超时。请重试，或切换服务商或模型。';
   }
 
   if (message.includes('API error (401')) {

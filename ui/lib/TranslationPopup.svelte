@@ -12,6 +12,7 @@
     modelLabel: string;
     retryAttempt: number | null;
     translatedText: string;
+    previousTranslatedText?: string;
     errorMessage: string;
     showComposer: boolean;
     comparisonOpen?: boolean;
@@ -37,35 +38,46 @@
 
   let {
     viewState, sourceText, draftSourceText, sourceLangLabel, targetLangLabel, providerLabel,
-    modelLabel, retryAttempt, translatedText, errorMessage, showComposer, comparisonOpen = false, hasDraftChanges, usage,
+    modelLabel, retryAttempt, translatedText, previousTranslatedText = '', errorMessage, showComposer,
+    comparisonOpen = false, hasDraftChanges, usage,
     windowPinned, guest = false, maxCharacters = 500, canSubmit = true, ondraftsourcechange,
     onpastesource, ontranslatedraft, onresetdraft, onopeneditor, ontogglecomparison, onopensettings, onTogglePinned,
     onretry, oncancel, ondismiss, oncopy,
   }: Props = $props();
 
   let detailsExpanded = $state(false);
-  let copiedText = $state('');
+  let copiedResult = $state<{ text: string; previous: boolean } | null>(null);
+  let viewportWidth = $state(0);
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
   const busy = $derived(viewState === 'loading' || viewState === 'streaming');
   const count = $derived(guest && showComposer ? Array.from(draftSourceText.trim()).length : 0);
   const canTranslate = $derived(canSubmit && !busy && Boolean(draftSourceText.trim()) && (!guest || count <= maxCharacters));
   const hasResult = $derived(Boolean(translatedText) && (viewState === 'result' || viewState === 'streaming'));
+  const showingPrevious = $derived(Boolean(previousTranslatedText));
+  const copyableText = $derived(previousTranslatedText || (viewState === 'result' ? translatedText : ''));
+  const hasReadableTranslation = $derived(showingPrevious || hasResult);
+  const wideComparison = $derived(comparisonOpen && viewportWidth >= 600);
+  const outerResultFocus = $derived(hasReadableTranslation && !wideComparison);
+  const paneResultFocus = $derived(hasReadableTranslation && wideComparison);
+  const resultLabel = $derived(showingPrevious ? '上次译文' : '译文');
+  const outerResultLabel = $derived(comparisonOpen || showComposer ? `原文和${resultLabel}` : resultLabel);
   const hasDetails = $derived(Boolean(providerLabel || modelLabel || usage));
   const direction = $derived(
     sourceLangLabel || targetLangLabel
       ? `${sourceLangLabel || '自动检测'} → ${targetLangLabel || '目标语言'}`
       : '翻译',
   );
-  const isGuestIntro = $derived(guest && showComposer && !comparisonOpen);
-  const copied = $derived(Boolean(copiedText && copiedText === translatedText));
+  const isGuestIntro = $derived(guest && showComposer && !comparisonOpen && !showingPrevious);
+  const copied = $derived(copiedResult?.text === copyableText && copiedResult?.previous === showingPrevious);
 
   async function copy() {
-    const text = translatedText;
-    if (!oncopy || await oncopy() === false || text !== translatedText) return;
-    copiedText = text;
+    const result = { text: copyableText, previous: showingPrevious };
+    if (!result.text || !oncopy || await oncopy() === false) return;
+    if (result.text !== copyableText || result.previous !== showingPrevious) return;
+    copiedResult = result;
     clearTimeout(copyTimer);
-    copyTimer = setTimeout(() => { copiedText = ''; }, 1800);
+    copyTimer = setTimeout(() => { copiedResult = null; }, 1800);
   }
 
   onDestroy(() => clearTimeout(copyTimer));
@@ -75,6 +87,8 @@
     detailsExpanded = false;
   });
 </script>
+
+<svelte:window bind:innerWidth={viewportWidth} />
 
 {#snippet sourceEditor()}
   <div class="composer">
@@ -144,6 +158,12 @@
           onclick={onretry} disabled={!draftSourceText.trim()}>重试</button>
       {/if}
     </div>
+  {/if}
+  {#if showingPrevious}
+    <div class="previous-result">
+      <h3>{resultLabel}</h3>
+      <p class="translation-output" data-testid="previous-translation-output" dir="auto">{previousTranslatedText}</p>
+    </div>
   {:else if hasResult}
     <p class="translation-output" data-testid="translation-output" dir="auto">{translatedText}</p>
     {#if detailsExpanded}
@@ -151,7 +171,7 @@
         {direction}{providerLabel ? ` · ${providerLabel}` : ''}{modelLabel ? ` · ${modelLabel}` : ''}{usage ? ` · ${usage.total_tokens.toLocaleString()} token` : ''}
       </p>
     {/if}
-  {:else if !showComposer && !comparisonOpen}
+  {:else if viewState === 'idle' && !showComposer && !comparisonOpen}
     <p class="state-row" data-testid="popup-empty-state">输入或粘贴要翻译的文字。</p>
   {/if}
 {/snippet}
@@ -180,7 +200,11 @@
     </div>
   </header>
 
-  <div class="translation-scroll" data-translation-scroll data-testid="popup-main-surface">
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex (A long translation needs a keyboard scroll target.) -->
+  <div class="translation-scroll" data-translation-scroll data-testid="popup-main-surface"
+    data-translation-result-focus={outerResultFocus ? '' : undefined}
+    tabindex={outerResultFocus ? 0 : undefined} role={outerResultFocus ? 'region' : undefined}
+    aria-label={outerResultFocus ? outerResultLabel : undefined}>
     <div class="translation-content" data-translation-content>
       {#if comparisonOpen}
         <div class="comparison" id="translation-comparison" data-testid="translation-comparison">
@@ -201,8 +225,11 @@
               {/if}
             </div>
           </section>
-          <section class="comparison-pane" aria-labelledby="comparison-result-heading">
-            <div class="pane-scroll">
+          <section class="comparison-pane" aria-labelledby={paneResultFocus ? undefined : 'comparison-result-heading'}>
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex (The wide result pane scrolls independently.) -->
+            <div class="pane-scroll" data-translation-result-focus={paneResultFocus ? '' : undefined}
+              tabindex={paneResultFocus ? 0 : undefined} role={paneResultFocus ? 'region' : undefined}
+              aria-label={paneResultFocus ? resultLabel : undefined}>
               <div class="pane-heading"><h2 id="comparison-result-heading">译文</h2></div>
               {@render resultContent()}
             </div>
@@ -215,7 +242,7 @@
     </div>
   </div>
 
-  {#if comparisonOpen || (viewState === 'result' && translatedText)}
+  {#if comparisonOpen || copyableText}
     <footer class="translation-footer" data-testid="popup-result-actions">
       <div class="secondary-actions">
         {#if ontogglecomparison}
@@ -225,7 +252,7 @@
             {comparisonOpen ? '收起对照' : '展开对照'}
           </button>
         {/if}
-        {#if hasDetails}
+        {#if hasDetails && !showingPrevious}
           <button class="text-button" type="button" data-testid="details-toggle-button"
             aria-expanded={detailsExpanded} onclick={() => (detailsExpanded = !detailsExpanded)}>详情</button>
         {/if}
@@ -233,18 +260,20 @@
           <button class="text-button" type="button" onclick={onopensettings}>服务设置</button>
         {/if}
       </div>
-      {#if viewState === 'result' && translatedText}
-        <button class="action-button copy-action" type="button" data-testid="copy-translation" onclick={copy}>
-          {copied ? '已复制' : '复制译文'}
+      {#if copyableText}
+        <button class="action-button copy-action" type="button" data-testid="copy-translation"
+          aria-label={showingPrevious ? '复制上次译文' : undefined} onclick={copy}>
+          {copied ? '已复制' : `复制${resultLabel}`}
         </button>
       {/if}
-      <span class="sr-only" role="status">{copied ? '译文已复制到剪贴板' : ''}</span>
+      <span class="sr-only" role="status">{copied ? `${resultLabel}已复制到剪贴板` : ''}</span>
     </footer>
   {:else if isGuestIntro && onopensettings}
     <footer class="translation-footer trial-footer">
       <button class="text-button" type="button" onclick={onopensettings}>使用自己的翻译服务</button>
     </footer>
   {/if}
+  <span class="sr-only" role="status">{viewState === 'result' && translatedText ? '翻译完成' : ''}</span>
 </section>
 
 <style>
@@ -304,6 +333,10 @@
     overflow: auto;
     scrollbar-width: thin;
     scrollbar-color: var(--color-aura-border-accent) transparent;
+  }
+  [data-translation-result-focus]:focus {
+    outline: 2px solid var(--color-aura-accent);
+    outline-offset: -2px;
   }
   .translation-content {
     display: grid;
@@ -383,6 +416,16 @@
   }
   .translation-output::selection, textarea::selection {
     background: var(--color-aura-accent-soft);
+  }
+  .previous-result h3 {
+    margin-bottom: 5px;
+    color: var(--color-aura-text-dim);
+    font-size: 13px;
+    line-height: 1.4;
+    font-weight: 650;
+  }
+  .pane-scroll .previous-result {
+    margin-top: 12px;
   }
   .source-detail {
     padding-top: 9px;

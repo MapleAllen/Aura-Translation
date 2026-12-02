@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import TranslationWindowView from './TranslationWindowView.svelte';
 
@@ -193,6 +194,43 @@ describe('translation window empty entry', () => {
     expect(invokeMock).not.toHaveBeenCalledWith('translate_text', expect.anything());
   });
 
+  it('clears the previous clipboard result while preparing a new source and configuration', async () => {
+    const delayedConfig: { release?: () => void } = {};
+    let holdConfig = false;
+    let requestId = 0;
+    invokeMock.mockImplementation((command: string, args?: { requestId: number }) => {
+      if (command === 'get_config') {
+        if (holdConfig) {
+          return new Promise<typeof baseConfig>((resolve) => {
+            delayedConfig.release = () => resolve(baseConfig);
+          });
+        }
+        return Promise.resolve(baseConfig);
+      }
+      if (command === 'translate_text' && args) requestId = args.requestId;
+      return Promise.resolve(undefined);
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    emit('trigger-translate', 'Old source.');
+    await vi.waitFor(() => expect(requestId).toBeGreaterThan(0));
+    emit('translation-chunk', { request_id: requestId, content: '旧译文。' });
+    emit('translation-done', { request_id: requestId });
+    expect(await screen.findByRole('button', { name: '复制译文' })).toBeInTheDocument();
+
+    holdConfig = true;
+    emit('trigger-translate', 'A different clipboard source.');
+    expect(await screen.findByTestId('popup-loading-state')).toBeInTheDocument();
+    expect(screen.queryByText('旧译文。')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '复制译文' })).not.toBeInTheDocument();
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'translate_text')).toHaveLength(1);
+
+    delayedConfig.release?.();
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith(
+      'translate_text', expect.objectContaining({ text: 'A different clipboard source.' }),
+    ));
+  });
+
   it('marks the UI ready only after every listener is registered', async () => {
     // Reporting readiness while listeners were still attaching let the backend emit a trigger into
     // a window with no listener yet, which left that request's reservation pending forever.
@@ -230,6 +268,96 @@ describe('translation window empty entry', () => {
     await vi.waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready');
     });
+  });
+
+  it('keeps a provider request active after twenty seconds and displays its eventual result', async () => {
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'get_config') return baseConfig;
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    emit('show-empty-translation');
+    const editor = await screen.findByRole('textbox', { name: '原文' });
+    await fireEvent.input(editor, { target: { value: 'Wait for the response.' } });
+
+    vi.useFakeTimers();
+    try {
+      await fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+      const request = invokeMock.mock.calls.find(([command]) => command === 'translate_text')?.[1];
+      expect(request?.text).toBe('Wait for the response.');
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(screen.getByTestId('popup-loading-state')).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+      emit('translation-chunk', { request_id: request.requestId, content: '请等待回复。' });
+      emit('translation-done', { request_id: request.requestId });
+      await tick();
+      expect(screen.getByTestId('translation-output')).toHaveTextContent('请等待回复。');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['guest', 'provider'])('preserves the last complete %s result and draft after a failed correction', async (mode) => {
+    const pending: {
+      resolve?: (result: { translated_text: string }) => void;
+      reject?: (error: { code: string }) => void;
+    } = {};
+    let requestId = 0;
+    invokeMock.mockImplementation((command: string, args?: { requestId: number }) => {
+      if (command === 'get_config') return Promise.resolve(baseConfig);
+      if (command === 'guest_trial_translate') {
+        return new Promise<{ translated_text: string }>((resolve, reject) => {
+          pending.resolve = resolve;
+          pending.reject = reject;
+        });
+      }
+      if (command === 'translate_text' && args) requestId = args.requestId;
+      return Promise.resolve(undefined);
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    if (mode === 'guest') emit('show-guest-trial', { available: true, max_characters: 500 });
+    else emit('show-empty-translation');
+
+    const firstEditor = await screen.findByRole('textbox', { name: '原文' });
+    await fireEvent.input(firstEditor, { target: { value: 'The first draft.' } });
+    await fireEvent.keyDown(firstEditor, { key: 'Enter', ctrlKey: true });
+    function complete(text: string) {
+      if (mode === 'guest') pending.resolve?.({ translated_text: text });
+      else {
+        emit('translation-chunk', { request_id: requestId, content: text });
+        emit('translation-done', { request_id: requestId });
+      }
+    }
+    complete('第一份草稿。');
+    expect(await screen.findByText('第一份草稿。')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: '展开对照' }));
+    await fireEvent.click(screen.getByRole('button', { name: '编辑原文' }));
+
+    const correctedEditor = await screen.findByRole('textbox', { name: '原文' });
+    await fireEvent.input(correctedEditor, { target: { value: 'The corrected draft.' } });
+    await fireEvent.keyDown(correctedEditor, { key: 'Enter', ctrlKey: true });
+    expect(screen.getByTestId('popup-loading-state')).toBeInTheDocument();
+    expect(screen.getByText('第一份草稿。')).toBeInTheDocument();
+
+    if (mode === 'guest') pending.reject?.({ code: 'rate_limited' });
+    else emit('translation-error', { request_id: requestId, message: 'Network failure' });
+    await screen.findByRole('button', { name: '复制上次译文' });
+    await fireEvent.click(screen.getByRole('button', { name: '收起对照' }));
+
+    const compactEditor = await screen.findByRole('textbox', { name: '原文' });
+    expect(compactEditor).toHaveValue('The corrected draft.');
+    expect(screen.queryByTestId('translation-comparison')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: '复制上次译文' }));
+    expect(invokeMock).toHaveBeenCalledWith('copy_result_to_clipboard', { text: '第一份草稿。' });
+
+    await fireEvent.keyDown(compactEditor, { key: 'Enter', ctrlKey: true });
+    complete('修正后的草稿。');
+    expect(await screen.findByText('修正后的草稿。')).toBeInTheDocument();
+    expect(screen.queryByText('第一份草稿。')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: '原文' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '复制译文' })).toBeInTheDocument();
   });
 
   it('starts a guest request only on submit, preserves a failed draft and copies from a compact result', async () => {

@@ -24,7 +24,10 @@ Transient network errors (connection failures, timeouts, HTTP 5xx) are retried w
 
 The shared client is built by `build_http_client()` with an explicit `connect_timeout` (10 s) and `timeout` (45 s). `reqwest::Client::new()`, used previously, applied no timeout at all, so a provider that accepted a request and then went silent left the UI waiting indefinitely.
 
-For a streaming body the `timeout` behaves as an idle budget per read rather than a cap on total duration, so a healthy stream of any length keeps running while a dropped connection surfaces as an error. `is_retryable_transport_error()` already classifies timeouts as retryable, so a stalled provider follows the existing retry path.
+Each HTTP attempt has a total deadline that includes the response body. A timeout before the
+response follows the existing retry policy. A timeout while reading the stream ends the request
+with a visible error. The desktop popup waits for the translation engine to report completion or
+failure, and the user can cancel while waiting.
 
 Transport failures are rendered by `describe_transport_error()`, which appends the underlying cause chain. `reqwest::Error`'s own `Display` stops at "error sending request for url (...)", which hid whether the request timed out, the connection was refused, or DNS failed.
 

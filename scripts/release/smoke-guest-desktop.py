@@ -106,6 +106,14 @@ class Driver:
             ],
         }]})
 
+    def page_down(self):
+        self.call("POST", "/actions", {"actions": [{
+            "type": "key", "id": "keyboard", "actions": [
+                {"type": "keyDown", "value": "\ue00f"},
+                {"type": "keyUp", "value": "\ue00f"},
+            ],
+        }]})
+
     def screenshot(self, destination):
         destination.write_bytes(base64.b64decode(self.call("GET", "/screenshot")))
 
@@ -396,8 +404,12 @@ def run_guest_flow(driver, args, received):
     assert geometry and not geometry["overflowX"] and geometry["copyVisible"], geometry
     assert geometry["resultScrolls"], "A long result should have an independent scroll area"
     driver.screenshot(args.artifacts / "guest-compact-result.png")
-    scrolled = result_geometry(driver, scroll=True)
-    assert scrolled["scrollTop"] > 0 and scrolled["copyVisible"], scrolled
+    wait_for(lambda: driver.script("""
+        return document.activeElement?.hasAttribute('data-translation-result-focus');
+    """), "keyboard focus to move to the compact translation")
+    driver.page_down()
+    wait_for(lambda: result_geometry(driver)["scrollTop"] > 0, "Page Down to scroll the compact translation")
+    assert result_geometry(driver)["copyVisible"], "Keyboard scrolling hid the copy action"
 
     copy_translation(driver, args.clipboard_reader, RESULT.strip())
 
