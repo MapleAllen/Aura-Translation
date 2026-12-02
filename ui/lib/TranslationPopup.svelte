@@ -63,6 +63,7 @@
   const requestErrorMessage = $derived(errorMessage || '翻译失败，请重试。');
   const count = $derived(guest && showComposer ? Array.from(draftSourceText.trim()).length : 0);
   const canTranslate = $derived(canSubmit && !busy && Boolean(draftSourceText.trim()) && (!guest || count <= maxCharacters));
+  const showRecovery = $derived(!guest && viewState === 'error' && !showComposer && canTranslate);
   const hasResult = $derived(Boolean(translatedText) && (viewState === 'result' || viewState === 'streaming'));
   const showingPrevious = $derived(Boolean(previousTranslatedText));
   const copyableText = $derived(previousTranslatedText || (viewState === 'result' ? translatedText : ''));
@@ -156,7 +157,7 @@
 {#snippet requestError()}
   <div class="error-state" role="alert" data-testid={guest ? 'guest-trial-error' : undefined}>
     <p>{requestErrorMessage}</p>
-    {#if !showComposer}
+    {#if guest && !showComposer}
       <button class="text-button" type="button" data-testid="try-again-button"
         onclick={onretry} disabled={!draftSourceText.trim()}>重试</button>
     {/if}
@@ -189,7 +190,7 @@
 {/snippet}
 
 <section class="translation-panel" class:comparison-open={comparisonOpen}
-  class:constrained-editor={editingPersonal && keepWindowHeight}
+  class:constrained-height={keepWindowHeight && (editingPersonal || showRecovery)}
   data-translation-frame aria-label={guest ? 'Aura 在线试译' : 'Aura 翻译'}>
   <header class="translation-header" class:has-error={errorInHeader} data-testid="popup-status-bar">
     <div class="translation-heading" data-tauri-drag-region data-testid="window-drag-handle"
@@ -263,11 +264,14 @@
     <div class="editor-error">{@render requestError()}</div>
   {/if}
 
-  {#if hasResultActions || canCancel || showDraftSubmit}
+  {#if hasResultActions || canCancel || showDraftSubmit || showRecovery}
     <footer class="translation-footer" data-testid="popup-result-actions">
       <div class="secondary-actions">
         {#if canCancel}
           <button class="text-button" type="button" data-translation-cancel onclick={oncancel}>取消翻译</button>
+        {/if}
+        {#if showRecovery && !comparisonOpen && onopeneditor}
+          <button class="text-button" type="button" onclick={onopeneditor}>编辑原文</button>
         {/if}
         {#if onstartnew}
           <button class="text-button" type="button" aria-keyshortcuts="Control+N Meta+N"
@@ -291,10 +295,10 @@
           <span class="auxiliary">Cmd/Ctrl+Enter</span>
         {/if}
       </div>
-      {#if copyableText || showDraftSubmit}
+      {#if copyableText || showDraftSubmit || showRecovery}
         <div class="primary-actions">
           {#if copyableText}
-            <button class="copy-action" class:action-button={!showDraftSubmit} class:text-button={showDraftSubmit}
+            <button class="copy-action" class:action-button={!showDraftSubmit && !showRecovery} class:text-button={showDraftSubmit || showRecovery}
               type="button" data-testid="copy-translation"
               aria-label={showingPrevious ? '复制上次译文' : undefined} onclick={copy}>
               {copied ? '已复制' : `复制${resultLabel}`}
@@ -305,6 +309,8 @@
               title="Cmd/Ctrl+Enter" onclick={ontranslatedraft} disabled={!canTranslate}>
               {sourceText ? '重新翻译全文' : '翻译全文'}
             </button>
+          {:else if showRecovery}
+            <button class="action-button" type="button" data-testid="try-again-button" onclick={onretry}>重试</button>
           {/if}
         </div>
       {/if}
@@ -628,19 +634,19 @@
     overflow: auto;
   }
   @media (max-height: 220px) {
-    .constrained-editor .translation-header,
-    .constrained-editor .translation-footer,
-    .constrained-editor .editor-error .error-state {
+    .constrained-height .translation-header,
+    .constrained-height .translation-footer,
+    .constrained-height .error-state {
       padding-block: 4px;
     }
-    .constrained-editor:not(.comparison-open) .translation-content,
-    .constrained-editor .pane-scroll {
+    .constrained-height:not(.comparison-open) .translation-content,
+    .constrained-height .pane-scroll {
       padding-block: 6px;
     }
-    .constrained-editor .composer {
+    .constrained-height .composer {
       gap: 4px;
     }
-    .constrained-editor textarea {
+    .constrained-height textarea {
       height: 3.5rem;
       min-height: 3.5rem;
       padding: 6px 8px;

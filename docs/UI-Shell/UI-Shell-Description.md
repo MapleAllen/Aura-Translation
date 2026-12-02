@@ -48,6 +48,7 @@ Tauri creates the hidden translation window during startup and lazily creates th
   window survives losing focus. The source editor keeps its submit action visible in the footer
   at any supported height. `Cmd/Ctrl+Enter` submits from the keyboard.
 - Translation failures appear beside the current task and clear when the next request starts.
+  A failed request in the compact window offers **编辑原文** and **重试** in the footer.
   In a short fixed-height editor, the title bar shows the failure and leaves space for the source.
   System notifications for background requests still follow the notification setting.
 - After the user drags the window to a size they chose, auto-fitting stops until new text arrives,

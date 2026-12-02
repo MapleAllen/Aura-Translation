@@ -154,6 +154,7 @@
 
   function showTranslationFailure(rawMessage: unknown) {
     retryAttempt = null;
+    translatedText = '';
     translationUsage = null;
     appState = 'error';
     errorMessage = formatTranslationError(rawMessage);

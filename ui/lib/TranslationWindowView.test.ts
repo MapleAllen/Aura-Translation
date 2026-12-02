@@ -443,6 +443,46 @@ describe('translation window empty entry', () => {
     expect(screen.queryByRole('button', { name: '复制译文' })).not.toBeInTheDocument();
   });
 
+  it('lets a failed clipboard request be edited before retrying an incomplete translation', async () => {
+    const requests: Array<{ text: string; requestId: number }> = [];
+    invokeMock.mockImplementation(async (command: string, request?: (typeof requests)[number]) => {
+      if (command === 'get_config') return baseConfig;
+      if (command === 'translate_text' && request) requests.push(request);
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    const source = 'This draft is longer than the shorter text we will submit next.';
+    emit('trigger-translate', source);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+
+    const requestId = requests[0].requestId;
+    emit('translation-chunk', { request_id: requestId, content: '未完成的译文' });
+    expect(await screen.findByTestId('translation-output')).toHaveTextContent('未完成的译文');
+    emit('translation-error', {
+      request_id: requestId,
+      message: '服务商达到了输出长度上限，译文未完成。请缩短原文后重试。',
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent('请缩短原文后重试');
+    expect(screen.queryByText('未完成的译文')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('copy-translation')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重试' })).toBeEnabled();
+
+    await fireEvent.click(screen.getByRole('button', { name: '编辑原文' }));
+    const editor = screen.getByRole('textbox', { name: '原文' });
+    expect(editor).toHaveValue(source);
+    expect(editor).toHaveFocus();
+    expect(requests).toHaveLength(1);
+    await fireEvent.input(editor, { target: { value: 'A shorter draft.' } });
+    await fireEvent.click(screen.getByRole('button', { name: '重新翻译全文' }));
+
+    expect(requests.map(({ text }) => text)).toEqual([source, 'A shorter draft.']);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    emit('translation-chunk', { request_id: requests[1].requestId, content: '完整译文。' });
+    emit('translation-done', { request_id: requests[1].requestId });
+    await fireEvent.click(await screen.findByRole('button', { name: '复制译文' }));
+    expect(invokeMock).toHaveBeenCalledWith('copy_result_to_clipboard', { text: '完整译文。' });
+  });
+
   it.each(['guest', 'provider'])('preserves the last complete %s result and draft after a failed correction', async (mode) => {
     const pending: {
       resolve?: (result: { translated_text: string }) => void;
