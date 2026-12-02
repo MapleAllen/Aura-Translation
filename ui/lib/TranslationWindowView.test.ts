@@ -18,14 +18,16 @@ vi.mock('@tauri-apps/api/core', () => ({
 /**
  * Delivers a payload to a registered listener.
  *
- * The listener callbacks take a Tauri event envelope and read `event.payload`, so the value has to
- * be wrapped. Passing it raw made every handler bail at its own `payload?.trim()` guard, so these
- * tests passed without exercising anything past that line.
+ * The listener callbacks read `event.payload` from the Tauri event envelope.
  */
 function emit(event: string, payload?: unknown) {
   for (const entry of registered) {
     if (entry.event === event) entry.handler({ payload });
   }
+}
+
+function triggerClipboardTranslation(text: string, dispatchId: number) {
+  emit('trigger-translate', { text, dispatch_id: dispatchId });
 }
 
 vi.mock('@tauri-apps/api/event', () => ({
@@ -184,11 +186,11 @@ describe('translation window empty entry', () => {
       return Promise.resolve(undefined);
     });
 
-    emit('trigger-translate', 'Hello world');
+    triggerClipboardTranslation('Hello world', 1);
 
     await vi.waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith('release_request_reservation', {
-        text: 'Hello world',
+        dispatchId: 1,
       });
     });
 
@@ -214,14 +216,14 @@ describe('translation window empty entry', () => {
     });
     render(TranslationWindowView);
     await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
-    emit('trigger-translate', 'Old source.');
+    triggerClipboardTranslation('Old source.', 1);
     await vi.waitFor(() => expect(requestId).toBeGreaterThan(0));
     emit('translation-chunk', { request_id: requestId, content: '旧译文。' });
     emit('translation-done', { request_id: requestId });
     expect(await screen.findByRole('button', { name: '复制译文' })).toBeInTheDocument();
 
     holdConfig = true;
-    emit('trigger-translate', 'A different clipboard source.');
+    triggerClipboardTranslation('A different clipboard source.', 2);
     expect(await screen.findByTestId('popup-loading-state')).toBeInTheDocument();
     expect(screen.queryByText('旧译文。')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '复制译文' })).not.toBeInTheDocument();
@@ -229,8 +231,65 @@ describe('translation window empty entry', () => {
 
     delayedConfig.release?.();
     await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith(
-      'translate_text', expect.objectContaining({ text: 'A different clipboard source.' }),
+      'translate_text', expect.objectContaining({ text: 'A different clipboard source.', dispatchId: 2 }),
     ));
+  });
+
+  it('releases only the superseded dispatches when the same clipboard text returns', async () => {
+    const resolveConfig: Array<(config: typeof baseConfig) => void> = [];
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    invokeMock.mockImplementation((command: string) => {
+      if (command !== 'get_config') return Promise.resolve(undefined);
+      return new Promise<typeof baseConfig>((resolve) => {
+        resolveConfig.push(resolve);
+      });
+    });
+
+    triggerClipboardTranslation('First source.', 1);
+    triggerClipboardTranslation('Different source.', 2);
+    triggerClipboardTranslation('First source.', 3);
+    expect(resolveConfig).toHaveLength(3);
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'release_request_reservation')).toEqual([
+      ['release_request_reservation', { dispatchId: 1 }],
+      ['release_request_reservation', { dispatchId: 2 }],
+    ]);
+
+    resolveConfig[2](baseConfig);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith(
+      'translate_text', expect.objectContaining({ text: 'First source.', dispatchId: 3 }),
+    ));
+    resolveConfig[0]({ ...baseConfig, window_pinned: true });
+    resolveConfig[1]({ ...baseConfig, window_pinned: true });
+    await tick();
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'translate_text')).toHaveLength(1);
+    expect(invokeMock).not.toHaveBeenCalledWith('release_request_reservation', { dispatchId: 3 });
+    expect(screen.getByRole('button', { name: '固定' })).toBeInTheDocument();
+  });
+
+  it('releases an awaiting clipboard dispatch as soon as the window closes', async () => {
+    let releaseConfig: ((config: typeof baseConfig) => void) | undefined;
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    invokeMock.mockImplementation((command: string) => {
+      if (command !== 'get_config') return Promise.resolve(undefined);
+      return new Promise<typeof baseConfig>((resolve) => {
+        releaseConfig = resolve;
+      });
+    });
+
+    triggerClipboardTranslation('Source still waiting for its configuration.', 3);
+    expect(await screen.findByTestId('popup-loading-state')).toBeInTheDocument();
+    await closeRequestedMock.mock.calls[0][0]({ preventDefault: vi.fn() });
+    expect(invokeMock).toHaveBeenCalledWith('release_request_reservation', { dispatchId: 3 });
+    expect(invokeMock).toHaveBeenCalledWith('dismiss_translation_window');
+
+    releaseConfig?.(baseConfig);
+    emit('show-existing-translation');
+    expect(await screen.findByRole('textbox', { name: '原文' })).toHaveValue(
+      'Source still waiting for its configuration.',
+    );
+    expect(invokeMock).not.toHaveBeenCalledWith('translate_text', expect.anything());
   });
 
   it('starts a blank personal translation from a result by button or shortcut and preserves unsent edits', async () => {
@@ -363,7 +422,7 @@ describe('translation window empty entry', () => {
     render(TranslationWindowView);
     await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
     const source = 'Keep this whole sentence.';
-    emit('trigger-translate', source);
+    triggerClipboardTranslation(source, 1);
     await vi.waitFor(() => expect(requests).toHaveLength(1));
     const cancelledId = requests[0].requestId;
     const cancel = screen.getByRole('button', { name: '取消翻译' });
@@ -434,7 +493,7 @@ describe('translation window empty entry', () => {
     });
     render(TranslationWindowView);
     await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
-    emit('trigger-translate', 'Empty stream response.');
+    triggerClipboardTranslation('Empty stream response.', 1);
     await vi.waitFor(() => expect(requestId).toBeGreaterThan(0));
     emit('translation-done', { request_id: requestId });
 
@@ -452,7 +511,7 @@ describe('translation window empty entry', () => {
     render(TranslationWindowView);
     await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
     const source = 'This draft is longer than the shorter text we will submit next.';
-    emit('trigger-translate', source);
+    triggerClipboardTranslation(source, 1);
     await vi.waitFor(() => expect(requests).toHaveLength(1));
 
     const requestId = requests[0].requestId;

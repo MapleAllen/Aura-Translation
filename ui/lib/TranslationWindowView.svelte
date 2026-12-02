@@ -33,6 +33,7 @@
   let errorMessage = $state('');
   let notifications = $state<AppNotification[]>([]);
   let currentRequestId = $state(0);
+  let preparingDispatchId: number | undefined;
   let placementSaveTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let autoSizeTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let visible = $state(false);
@@ -86,6 +87,11 @@
     usage: TranslationUsage;
   };
 
+  type TranslationDispatchPayload = {
+    text: string;
+    dispatch_id: number;
+  };
+
   type HistoryReplayPayload = {
     text: string;
     config: AppConfig;
@@ -130,9 +136,13 @@
     }
   }
 
-  async function loadConfig({ notifyOnFailure = true } = {}) {
+  async function loadConfig({ notifyOnFailure = true, dispatchId }: {
+    notifyOnFailure?: boolean;
+    dispatchId?: number;
+  } = {}) {
     try {
       const loaded = await invoke<AppConfig>('get_config');
+      if (dispatchId !== undefined && preparingDispatchId !== dispatchId) return null;
       config = cloneAppConfig(loaded);
       return config;
     } catch (e) {
@@ -348,15 +358,21 @@
    * `translate_text` runs. A failure before that point must hand the reservation back, or the next
    * press for this text collapses instead of translating.
    */
-  async function releaseReservation(text: string) {
+  async function releaseReservation(dispatchId: number) {
     try {
-      await invoke('release_request_reservation', { text });
+      await invoke('release_request_reservation', { dispatchId });
     } catch (e) {
       console.error('Failed to release the request reservation:', e);
     }
   }
 
   async function cancelCurrentTranslation() {
+    if (preparingDispatchId !== undefined) {
+      const dispatchId = preparingDispatchId;
+      preparingDispatchId = undefined;
+      await releaseReservation(dispatchId);
+      return;
+    }
     if (!guestMode && currentRequestId > 0) {
       try {
         await invoke('cancel_translate', { requestId: currentRequestId });
@@ -380,15 +396,18 @@
   async function startTranslation(
     requestConfig: AppConfig | null = lastRequestConfig ?? config,
     textOverride?: string,
+    dispatchId?: number,
   ) {
     const requestText = (textOverride ?? draftSourceText ?? translatedTextTriggerText).trim();
 
     if (!requestConfig || !requestText) {
+      if (dispatchId !== undefined) void releaseReservation(dispatchId);
       showTranslationFailure('还没有可重试的翻译请求。');
       return;
     }
 
     if (requestConfig.provider !== 'ollama' && !requestConfig.api_key) {
+      if (dispatchId !== undefined) void releaseReservation(dispatchId);
       showTranslationFailure('No API key configured. Right-click the tray icon -> Settings.');
       return;
     }
@@ -408,8 +427,10 @@
         apiBaseUrl: requestConfig.api_base_url,
         provider: requestConfig.provider,
         profileId: requestConfig.active_profile_id,
+        dispatchId,
       });
     } catch (e) {
+      if (dispatchId !== undefined) void releaseReservation(dispatchId);
       if (isCurrentRequest(requestId) && errorMessage === '') {
         showTranslationFailure(e);
       }
@@ -655,10 +676,15 @@
 
     const register = async () => {
       unlisteners.push(
-        await listen<string>('trigger-translate', async (event) => {
-          const text = event.payload?.trim();
-          if (!text) return;
+        await listen<TranslationDispatchPayload>('trigger-translate', async ({ payload }) => {
+          const dispatchId = payload.dispatch_id;
+          const text = payload.text.trim();
+          if (!text) {
+            void releaseReservation(dispatchId);
+            return;
+          }
           void cancelCurrentTranslation();
+          preparingDispatchId = dispatchId;
           const requestId = ++currentRequestId;
           guestMode = false;
           useCursorAnchor = true;
@@ -671,11 +697,12 @@
           requestedHeight = null;
           showPendingTranslation(text);
           showBubble();
-          const loadedConfig = await loadConfig({ notifyOnFailure: false });
+          const loadedConfig = await loadConfig({ notifyOnFailure: false, dispatchId });
+          // The cancellation or newer trigger already released this reservation.
+          if (preparingDispatchId !== dispatchId) return;
+          preparingDispatchId = undefined;
           if (!loadedConfig || !isCurrentRequest(requestId)) {
-            // The backend reserved this request before emitting it. Abandoning the dispatch here
-            // must release that reservation.
-            void releaseReservation(text);
+            void releaseReservation(dispatchId);
             if (isCurrentRequest(requestId)) {
               editorOpen = true;
               showTranslationFailure('无法加载本次翻译的配置。');
@@ -683,14 +710,14 @@
             return;
           }
           lastRequestConfig = cloneAppConfig(loadedConfig);
-          await startTranslation(loadedConfig, text);
+          await startTranslation(loadedConfig, text, dispatchId);
         }),
       );
 
       unlisteners.push(
         await listen<HistoryReplayPayload>('trigger-translate-with-override', async (event) => {
           const text = event.payload.text?.trim();
-          if (!text) return;
+          if (!text || !event.payload.config) return;
 
           void cancelCurrentTranslation();
           currentRequestId += 1;
@@ -704,14 +731,7 @@
           translatedTextTriggerText = text;
           draftSourceText = text;
           showBubble();
-          const overrideConfig = event.payload.config
-            ? cloneAppConfig(event.payload.config)
-            : null;
-          if (!overrideConfig) {
-            await releaseReservation(text);
-            return;
-          }
-          await startTranslation(overrideConfig, text);
+          await startTranslation(cloneAppConfig(event.payload.config), text);
         }),
       );
 
@@ -858,13 +878,9 @@
     // while listeners were still being attached let a trigger be emitted into a window with no
     // listener yet, which also left that request's reservation pending.
     void register()
+      .then(() => invoke('mark_ui_ready'))
       .catch((e) => {
-        console.error('Failed to register translation window listeners:', e);
-      })
-      .finally(() => {
-        void invoke('mark_ui_ready').catch((e) => {
-          console.error('Failed to mark UI as ready:', e);
-        });
+        console.error('Failed to prepare translation window:', e);
       });
 
     return () => {

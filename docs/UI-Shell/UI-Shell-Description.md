@@ -20,7 +20,9 @@ The shell is a single SvelteKit route (`ui/routes/+page.svelte`) that branches b
 - `translation` renders `TranslationWindowView.svelte`
 - `settings` renders `SettingsWindowView.svelte`
 
-Tauri creates the hidden translation window during startup and lazily creates the settings window on demand. Both windows call `mark_ui_ready` after mount so the Rust backend can safely target them.
+Tauri creates both windows on demand. Each window calls `mark_ui_ready` after mounting its event
+listeners. The backend waits for that window instance before handing off a request. Closing it
+during initialization abandons the handoff and frees its reservation.
 
 ### Translation window behavior
 
@@ -159,7 +161,9 @@ Tauri creates the hidden translation window during startup and lazily creates th
 - `invoke('save_window_placement', { kind, placement })`
 - `invoke('realign_translation_window')`
 - `invoke('copy_result_to_clipboard', { text })`
-- `invoke('translate_text', { ... })`
+- `invoke('translate_text', { ..., dispatchId })` claims a reserved clipboard or current-settings
+  history dispatch. Manual edits and original-settings history replay omit the reservation ID.
+- `invoke('release_request_reservation', { dispatchId })` abandons a dispatch that never started.
 - `invoke('cancel_translate', { requestId })`
 - `invoke('get_translation_history')`
 - `invoke('delete_translation_history_entry', { entryId })`
@@ -171,7 +175,7 @@ Tauri creates the hidden translation window during startup and lazily creates th
 - `invoke('activate_translation_profile', { profileId })`
 - `invoke('delete_translation_profile', { profileId })`
 - `invoke('mark_ui_ready')`
-- `listen('trigger-translate')`
+- `listen('trigger-translate')` receives `{ text, dispatch_id }` after its window is ready.
 - `listen('show-existing-translation')`
 - `listen('translation-chunk')`
 - `listen('translation-done')`

@@ -18,8 +18,8 @@ use capabilities::get_system_capabilities;
 
 use config::{ApiKeyStorage, AppConfig, Provider, WindowPlacement};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tauri::{
@@ -28,7 +28,7 @@ use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, State,
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{oneshot, watch, Mutex};
 use translate::CancellationRegistry;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -58,7 +58,6 @@ pub type ConfigState = Arc<RwLock<AppConfig>>;
 type HistoryState = Arc<Mutex<history::TranslationHistoryStore>>;
 type ProfilesState = Arc<RwLock<profiles::TranslationProfilesStore>>;
 type ReadinessState = Arc<RwLock<ReadinessProbeCache>>;
-type UiReadyState = Arc<RwLock<HashSet<String>>>;
 type RuntimeState = Arc<Mutex<AppRuntimeState>>;
 
 const READINESS_PROBE_CACHE_TTL: Duration = Duration::from_secs(30);
@@ -102,6 +101,92 @@ struct ProcessStart(Instant);
 struct TranslationWindowGeneration(AtomicU32);
 
 #[derive(Default)]
+struct UiReadyState {
+    creation: Mutex<()>,
+    windows: RwLock<HashMap<String, watch::Sender<WindowReadiness>>>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct WindowReadiness {
+    ready: bool,
+    destroyed: bool,
+    dismissals: u64,
+}
+
+#[derive(Clone)]
+struct WindowLifetime {
+    readiness: watch::Receiver<WindowReadiness>,
+    dismissals: u64,
+}
+
+impl WindowLifetime {
+    fn new(readiness: watch::Receiver<WindowReadiness>) -> Self {
+        let dismissals = readiness.borrow().dismissals;
+        Self {
+            readiness,
+            dismissals,
+        }
+    }
+
+    fn accepts_handoff(&self) -> bool {
+        let state = self.readiness.borrow();
+        !state.destroyed && state.dismissals == self.dismissals
+    }
+
+    fn same_window(&self, other: &Self) -> bool {
+        self.readiness.same_channel(&other.readiness)
+    }
+
+    async fn wait_until_ready(&self) -> bool {
+        let mut readiness = self.readiness.clone();
+        loop {
+            let state = *readiness.borrow_and_update();
+            if state.destroyed || state.dismissals != self.dismissals {
+                return false;
+            }
+            if state.ready {
+                return true;
+            }
+            if readiness.changed().await.is_err() {
+                return false;
+            }
+        }
+    }
+}
+
+fn current_window_lifetime(window: &WebviewWindow) -> Option<WindowLifetime> {
+    let readiness = window
+        .app_handle()
+        .state::<UiReadyState>()
+        .windows
+        .read()
+        .unwrap()
+        .get(window.label())
+        .map(watch::Sender::subscribe)?;
+    // Looking up by label only could return a replacement's state for an old IPC sender.
+    // Query the sender's actual native dispatcher after taking the snapshot.
+    window.is_visible().ok()?;
+    Some(WindowLifetime::new(readiness))
+}
+
+struct WindowHandoff {
+    window: WebviewWindow,
+    lifetime: WindowLifetime,
+}
+
+#[derive(Clone)]
+struct DispatchTicket {
+    id: u32,
+    active: Arc<AtomicBool>,
+}
+
+struct PendingDispatch {
+    identity: interaction::RequestIdentity,
+    lifetime: WindowLifetime,
+    ticket: DispatchTicket,
+}
+
+#[derive(Default)]
 struct AppRuntimeState {
     clipboard: ClipboardWatcherState,
     translation: TranslationRuntimeState,
@@ -113,10 +198,11 @@ struct AppRuntimeState {
 /// to read "no match" in the same instant and both dispatch, issuing two paid requests for one
 /// press. With the reservation, the second caller sees the first caller's pending identity and
 /// treats the press as a collapse instead.
-pub async fn reserve_request_identity(
+async fn reserve_request_identity(
     app: &AppHandle,
     identity: interaction::RequestIdentity,
-) -> Result<interaction::ReservationOutcome, String> {
+    lifetime: &WindowLifetime,
+) -> Result<Option<DispatchTicket>, String> {
     let runtime = app
         .try_state::<RuntimeState>()
         .ok_or_else(|| "runtime state is unavailable".to_string())?
@@ -124,7 +210,12 @@ pub async fn reserve_request_identity(
         .clone();
 
     let mut state = runtime.lock().await;
-    Ok(state.translation.reserve(identity))
+    let text = identity.text.clone();
+    let ticket = state.translation.reserve(identity, lifetime);
+    if ticket.is_some() {
+        state.clipboard.last_dispatched_text = Some(text);
+    }
+    Ok(ticket)
 }
 
 /// Releases a reservation whose request was never handed to the translator.
@@ -132,16 +223,14 @@ pub async fn reserve_request_identity(
 /// `trigger_translation` can fail after reserving — an unavailable window or a frontend handshake
 /// timeout. Without this release, the next hotkey press would treat a request that never reached
 /// the provider as an existing result and collapse instead of translating.
-pub async fn clear_pending_request_identity(app: &AppHandle, identity: &interaction::RequestIdentity) {
+async fn clear_pending_dispatch(app: &AppHandle, dispatch_id: u32) {
     let Some(runtime) = app.try_state::<RuntimeState>() else {
         return;
     };
     let runtime = runtime.inner().clone();
 
     let mut state = runtime.lock().await;
-    if state.translation.pending_request_identity.as_ref() == Some(identity) {
-        state.translation.pending_request_identity = None;
-    }
+    state.translation.release(dispatch_id);
 }
 
 /// Records the identity of the request that is actually being dispatched.
@@ -151,24 +240,25 @@ pub async fn clear_pending_request_identity(app: &AppHandle, identity: &interact
 /// rather than at the hotkey or monitor entry means the stored identity always describes a request
 /// that was really sent.
 pub async fn record_request_identity(
-    app: &AppHandle,
+    window: &WebviewWindow,
     identity: interaction::RequestIdentity,
-) -> Result<(), String> {
-    let runtime = app
+    dispatch_id: Option<u32>,
+) -> Result<bool, String> {
+    if window.label() != TRANSLATION_WINDOW_LABEL {
+        return Ok(false);
+    }
+    let Some(lifetime) = current_window_lifetime(window) else {
+        return Ok(false);
+    };
+    let runtime = window
+        .app_handle()
         .try_state::<RuntimeState>()
         .ok_or_else(|| "runtime state is unavailable".to_string())?
         .inner()
         .clone();
 
     let mut state = runtime.lock().await;
-    // Only the reservation this call owns is released. Clearing the slot unconditionally let a
-    // request whose identity did not match delete a *different* request's reservation, after
-    // which that other request could be dispatched a second time.
-    if interaction::owns_reservation(state.translation.pending_request_identity.as_ref(), &identity) {
-        state.translation.pending_request_identity = None;
-    }
-    state.translation.last_request_identity = Some(identity);
-    Ok(())
+    Ok(state.translation.record(identity, dispatch_id, lifetime))
 }
 
 /// Releases a reservation whose request the frontend decided not to dispatch.
@@ -178,18 +268,8 @@ pub async fn record_request_identity(
 /// returns early if that fails. Without an explicit release the reservation would outlive the
 /// request it was guarding, and the next press for that text would collapse instead of translating.
 #[tauri::command]
-async fn release_request_reservation(app: AppHandle, text: String) -> Result<(), String> {
-    let runtime = app
-        .try_state::<RuntimeState>()
-        .ok_or_else(|| "runtime state is unavailable".to_string())?
-        .inner()
-        .clone();
-
-    let mut state = runtime.lock().await;
-    if interaction::reservation_matches_text(state.translation.pending_request_identity.as_ref(), &text) {
-        state.translation.pending_request_identity = None;
-    }
-    Ok(())
+async fn release_request_reservation(app: AppHandle, dispatch_id: u32) {
+    clear_pending_dispatch(&app, dispatch_id).await;
 }
 
 #[derive(Default)]
@@ -205,24 +285,88 @@ struct TranslationRuntimeState {
     /// Identity of the last request that really reached the translator. Reuse is only allowed on a
     /// full match, so a language, provider, model, base URL, or profile change always issues a
     /// fresh request.
-    last_request_identity: Option<interaction::RequestIdentity>,
+    last_request_identity: Option<(interaction::RequestIdentity, WindowLifetime)>,
     /// Identity reserved for a dispatch that is still being prepared. Keeping it separate from
     /// `last_request_identity` means a dispatch that never reaches the translator is not mistaken
     /// for an existing result.
-    pending_request_identity: Option<interaction::RequestIdentity>,
+    pending: Option<PendingDispatch>,
+    next_dispatch_id: u32,
 }
 
 impl TranslationRuntimeState {
-    fn reserve(&mut self, identity: interaction::RequestIdentity) -> interaction::ReservationOutcome {
-        let outcome = interaction::reserve_identity(
-            self.pending_request_identity.as_ref(),
-            self.last_request_identity.as_ref(),
+    fn reserve(
+        &mut self,
+        identity: interaction::RequestIdentity,
+        lifetime: &WindowLifetime,
+    ) -> Option<DispatchTicket> {
+        if interaction::reserve_identity(
+            self.pending
+                .as_ref()
+                .filter(|pending| {
+                    pending.lifetime.same_window(lifetime) && pending.lifetime.accepts_handoff()
+                })
+                .map(|pending| &pending.identity),
+            self.last_request_identity
+                .as_ref()
+                .filter(|(_, previous)| {
+                    previous.same_window(lifetime) && !previous.readiness.borrow().destroyed
+                })
+                .map(|(identity, _)| identity),
             &identity,
-        );
-        if outcome == interaction::ReservationOutcome::Reserved {
-            self.pending_request_identity = Some(identity);
+        ) == interaction::ReservationOutcome::AlreadyInFlight
+        {
+            return None;
         }
-        outcome
+        if let Some(pending) = self.pending.take() {
+            pending.ticket.active.store(false, Ordering::SeqCst);
+        }
+        self.next_dispatch_id += 1;
+        let ticket = DispatchTicket {
+            id: self.next_dispatch_id,
+            active: Arc::new(AtomicBool::new(true)),
+        };
+        self.pending = Some(PendingDispatch {
+            identity,
+            lifetime: lifetime.clone(),
+            ticket: ticket.clone(),
+        });
+        Some(ticket)
+    }
+
+    fn release(&mut self, dispatch_id: u32) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.ticket.id == dispatch_id)
+        {
+            if let Some(pending) = self.pending.take() {
+                pending.ticket.active.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+
+    fn record(
+        &mut self,
+        identity: interaction::RequestIdentity,
+        dispatch_id: Option<u32>,
+        lifetime: WindowLifetime,
+    ) -> bool {
+        if !lifetime.accepts_handoff() {
+            return false;
+        }
+        if let Some(dispatch_id) = dispatch_id {
+            let owns_live_reservation = self.pending.as_ref().is_some_and(|pending| {
+                pending.ticket.id == dispatch_id
+                    && pending.lifetime.accepts_handoff()
+                    && pending.lifetime.same_window(&lifetime)
+            });
+            if !owns_live_reservation {
+                return false;
+            }
+            self.release(dispatch_id);
+        }
+        self.last_request_identity = Some((identity, lifetime));
+        true
     }
 
     fn discard_displayed_request(&mut self) {
@@ -434,11 +578,11 @@ async fn replay_translation_history_entry(
             let config = config_state.read().unwrap().clone();
             interaction::RequestIdentity::from_config(&entry.source_text, &config)
         };
-        match reserve_request_identity(&app, identity.clone()).await {
-            Ok(interaction::ReservationOutcome::Reserved) => {
-                trigger_translation(app, entry.source_text, identity).await;
+        match prepare_reserved_translation(&app, identity).await {
+            Ok(Some((window, ticket))) => {
+                trigger_translation(app, window, entry.source_text, ticket).await;
             }
-            Ok(interaction::ReservationOutcome::AlreadyInFlight) => {
+            Ok(None) => {
                 // The same request is already on its way; surfacing the existing window is what
                 // the user means by pressing replay twice.
                 show_existing_translation_window(app).await;
@@ -530,10 +674,13 @@ async fn probe_provider(
 }
 
 #[tauri::command]
-fn mark_ui_ready(app: AppHandle, window: WebviewWindow, state: State<'_, UiReadyState>) {
-    let label = window.label().to_string();
-    trace_ui_event(&app, &format!("ui-ready:{}", label));
-    state.write().unwrap().insert(label);
+fn mark_ui_ready(window: WebviewWindow) {
+    let actual = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        if update_live_window(&actual, |state| state.ready = true) {
+            trace_ui_event(actual.app_handle(), &format!("ui-ready:{}", actual.label()));
+        }
+    });
 }
 
 #[tauri::command]
@@ -1002,9 +1149,21 @@ fn apply_translation_window_preferences(
         .map_err(|e| format!("Failed to apply translation pin state: {}", e))
 }
 
-fn ensure_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
+async fn ensure_window(app: &AppHandle, label: &str) -> Result<WindowHandoff, String> {
+    let state = app.state::<UiReadyState>();
+    let _creation = state.creation.lock().await;
     if let Some(window) = app.get_webview_window(label) {
-        return Ok(window);
+        let readiness = state
+            .windows
+            .read()
+            .unwrap()
+            .get(label)
+            .map(watch::Sender::subscribe)
+            .ok_or_else(|| format!("Window state is missing for '{label}'."))?;
+        return Ok(WindowHandoff {
+            window,
+            lifetime: WindowLifetime::new(readiness),
+        });
     }
 
     let config = app
@@ -1015,8 +1174,6 @@ fn ensure_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> 
         .find(|window| window.label == label)
         .ok_or_else(|| format!("Window config is missing for '{}'.", label))?;
 
-    app.state::<UiReadyState>().write().unwrap().remove(label);
-
     let builder = WebviewWindowBuilder::from_config(app, config)
         .map_err(|e| format!("Failed to prepare '{}' from config: {}", label, e))?;
     #[cfg(target_os = "linux")]
@@ -1025,15 +1182,32 @@ fn ensure_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> 
     } else {
         builder
     };
-    let window = builder
-        .build()
-        .map_err(|e| format!("Failed to build '{}': {}", label, e))?;
+    let (sender, readiness) = watch::channel(WindowReadiness::default());
+    state
+        .windows
+        .write()
+        .unwrap()
+        .insert(label.to_owned(), sender.clone());
+    let window = match builder.build() {
+        Ok(window) => window,
+        Err(error) => {
+            state.windows.write().unwrap().remove(label);
+            return Err(format!("Failed to build '{label}': {error}"));
+        }
+    };
 
-    attach_window_event_forwarders(app, &window);
-    Ok(window)
+    attach_window_event_forwarders(app, &window, sender);
+    Ok(WindowHandoff {
+        window,
+        lifetime: WindowLifetime::new(readiness),
+    })
 }
 
-fn attach_window_event_forwarders(app: &AppHandle, window: &WebviewWindow) {
+fn attach_window_event_forwarders(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    readiness: watch::Sender<WindowReadiness>,
+) {
     let label = window.label().to_string();
     let forwarded = window.clone();
     let app_handle = app.clone();
@@ -1057,11 +1231,15 @@ fn attach_window_event_forwarders(app: &AppHandle, window: &WebviewWindow) {
             }
         }
         WindowEvent::Destroyed => {
-            app_handle
-                .state::<UiReadyState>()
-                .write()
-                .unwrap()
-                .remove(&label);
+            readiness.send_modify(|state| state.destroyed = true);
+            let state = app_handle.state::<UiReadyState>();
+            let mut windows = state.windows.write().unwrap();
+            if windows
+                .get(&label)
+                .is_some_and(|current| current.same_channel(&readiness))
+            {
+                windows.remove(&label);
+            }
         }
         _ => {}
     });
@@ -1115,19 +1293,73 @@ async fn hide_translation_on_blur(window: WebviewWindow, generation: u32) -> Res
         .map_err(|_| "Failed to check translation window focus.".to_string())?
 }
 
-async fn wait_for_ui_ready(app: &AppHandle, label: &str, timeout: Duration) -> Result<(), String> {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if app.state::<UiReadyState>().read().unwrap().contains(label) {
-            return Ok(());
+/// Called on the GUI thread. The native dispatcher distinguishes the specific window even when
+/// a replacement has the same label.
+fn update_live_window(window: &WebviewWindow, update: impl FnOnce(&mut WindowReadiness)) -> bool {
+    if window.is_visible().is_err() {
+        return false;
+    }
+    if let Some(sender) = window
+        .app_handle()
+        .state::<UiReadyState>()
+        .windows
+        .read()
+        .unwrap()
+        .get(window.label())
+    {
+        sender.send_modify(update);
+        true
+    } else {
+        false
+    }
+}
+
+impl WindowHandoff {
+    async fn wait_until_ready(&self) -> Result<bool, String> {
+        match tokio::time::timeout(Duration::from_secs(5), self.lifetime.wait_until_ready()).await {
+            Ok(ready) => Ok(ready),
+            Err(_) if !self.lifetime.accepts_handoff() => Ok(false),
+            Err(_) => Err(format!(
+                "Timed out waiting for '{}' to finish initializing.",
+                self.window.label()
+            )),
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
-    Err(format!(
-        "Timed out waiting for '{}' to finish initializing.",
-        label
-    ))
+    async fn emit<S: Serialize + Clone + Send + 'static>(
+        &self,
+        event: &'static str,
+        payload: S,
+        ticket: Option<DispatchTicket>,
+    ) -> Result<bool, String> {
+        let window = self.window.clone();
+        let lifetime = self.lifetime.clone();
+        let (sender, receiver) = oneshot::channel();
+        self.window
+            .run_on_main_thread(move || {
+                // Emitting by label must happen in the same native turn as checking its lifetime.
+                let result = if lifetime.accepts_handoff()
+                    && window.is_visible().is_ok()
+                    && ticket.is_none_or(|ticket| ticket.active.load(Ordering::SeqCst))
+                {
+                    window
+                        .emit_to(
+                            tauri::EventTarget::webview_window(window.label()),
+                            event,
+                            payload,
+                        )
+                        .map(|()| true)
+                        .map_err(|error| error.to_string())
+                } else {
+                    Ok(false)
+                };
+                let _ = sender.send(result);
+            })
+            .map_err(|error| error.to_string())?;
+        receiver
+            .await
+            .map_err(|_| "Failed to deliver the window event.".to_string())?
+    }
 }
 
 fn logical_work_area(monitor: &tauri::Monitor) -> LogicalWorkArea {
@@ -1409,97 +1641,112 @@ async fn prepare_translation_window_for_recall(
     position_translation_near_anchor(window, runtime, config).await
 }
 
-/// Prepares the window and hands a translation request to the frontend.
-///
-/// The caller has already reserved `identity` through [`reserve_request_identity`]. This function
-/// owns releasing that reservation whenever the request never reaches the frontend, so a failed
-/// dispatch cannot masquerade as an existing result. The reservation is deliberately *not* turned
-/// into `last_request_identity` here: that happens in `translate_text`, once the frontend really
-/// dispatches.
+#[derive(Clone, Serialize)]
+struct ReservedTranslationPayload {
+    text: String,
+    dispatch_id: u32,
+}
+
+async fn prepare_reserved_translation(
+    app: &AppHandle,
+    identity: interaction::RequestIdentity,
+) -> Result<Option<(WindowHandoff, DispatchTicket)>, String> {
+    let window = ensure_window(app, TRANSLATION_WINDOW_LABEL).await?;
+    let ticket = reserve_request_identity(app, identity, &window.lifetime).await?;
+    Ok(ticket.map(|ticket| (window, ticket)))
+}
+
+/// Shows the reserved window and hands off the request once its listeners are ready.
 async fn trigger_translation(
     app: AppHandle,
+    handoff: WindowHandoff,
     clipboard_text: String,
-    identity: interaction::RequestIdentity,
+    ticket: DispatchTicket,
 ) {
-    let release = |app: &AppHandle| {
-        let app = app.clone();
-        let identity = identity.clone();
-        async move {
-            clear_pending_request_identity(&app, &identity).await;
-        }
-    };
-
-    let window = match ensure_window(&app, TRANSLATION_WINDOW_LABEL) {
-        Ok(window) => window,
-        Err(err) => {
-            emit_daemon_error(&app, "translation-window-create-failed", err, false);
-            release(&app).await;
-            return;
-        }
-    };
-
+    let window = &handoff.window;
     let config = current_config(&app);
     let runtime = app.state::<RuntimeState>().inner().clone();
-    if let Err(err) = prepare_translation_window_for_new_request(&window, &config, &runtime).await {
-        emit_daemon_error(&app, "translation-window-prepare-failed", err, true);
+    if let Err(err) = prepare_translation_window_for_new_request(window, &config, &runtime).await {
+        if handoff.lifetime.accepts_handoff() {
+            emit_daemon_error(&app, "translation-window-prepare-failed", err, true);
+        }
     }
 
-    // Marked for clipboard de-duplication only. The request identity is recorded by
-    // `translate_text` so it always describes a request that was really sent.
-    {
-        let mut state = runtime.lock().await;
-        state.clipboard.last_dispatched_text = Some(clipboard_text.clone());
-    }
-
-    trace_ui_event(&app, "window-show:translation");
-    let _ = show_and_focus_translation_window(&window);
-
-    if let Err(err) =
-        wait_for_ui_ready(&app, TRANSLATION_WINDOW_LABEL, Duration::from_secs(5)).await
-    {
-        emit_daemon_error(&app, "translation-window-ui-timeout", err, true);
-        release(&app).await;
+    if !handoff.lifetime.accepts_handoff() || !ticket.active.load(Ordering::SeqCst) {
+        clear_pending_dispatch(&app, ticket.id).await;
         return;
     }
 
-    if let Err(err) = window.emit("trigger-translate", clipboard_text) {
-        emit_daemon_error(
-            &app,
-            "translation-window-emit-failed",
-            format!("Failed to hand the request to the translation window: {err}"),
-            true,
-        );
-        release(&app).await;
+    trace_ui_event(&app, "window-show:translation");
+    let _ = show_and_focus_translation_window(window);
+    match handoff.wait_until_ready().await {
+        Ok(true) => {}
+        outcome => {
+            if let Err(error) = outcome {
+                if ticket.active.load(Ordering::SeqCst) {
+                    emit_daemon_error(&app, "translation-window-ui-timeout", error, true);
+                }
+            }
+            clear_pending_dispatch(&app, ticket.id).await;
+            return;
+        }
+    }
+
+    let dispatch_id = ticket.id;
+    let payload = ReservedTranslationPayload {
+        text: clipboard_text,
+        dispatch_id,
+    };
+    match handoff
+        .emit("trigger-translate", payload, Some(ticket))
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => clear_pending_dispatch(&app, dispatch_id).await,
+        Err(err) => {
+            emit_daemon_error(&app, "translation-window-emit-failed", err, true);
+            clear_pending_dispatch(&app, dispatch_id).await;
+        }
+    }
+}
+
+async fn wait_for_window(app: &AppHandle, handoff: &WindowHandoff, error_code: &str) -> bool {
+    match handoff.wait_until_ready().await {
+        Ok(ready) => ready,
+        Err(error) => {
+            emit_daemon_error(app, error_code, error, true);
+            false
+        }
     }
 }
 
 async fn trigger_translation_with_override(app: AppHandle, payload: HistoryReplayPayload) {
-    let window = match ensure_window(&app, TRANSLATION_WINDOW_LABEL) {
+    let handoff = match ensure_window(&app, TRANSLATION_WINDOW_LABEL).await {
         Ok(window) => window,
         Err(err) => {
             emit_daemon_error(&app, "translation-window-create-failed", err, false);
             return;
         }
     };
+    let window = &handoff.window;
 
     let runtime = app.state::<RuntimeState>().inner().clone();
     if let Err(err) =
-        prepare_translation_window_for_new_request(&window, &current_config(&app), &runtime).await
+        prepare_translation_window_for_new_request(window, &current_config(&app), &runtime).await
     {
         emit_daemon_error(&app, "translation-window-prepare-failed", err, true);
     }
 
     trace_ui_event(&app, "window-show:translation");
-    let _ = show_and_focus_translation_window(&window);
+    let _ = show_and_focus_translation_window(window);
 
-    if let Err(err) =
-        wait_for_ui_ready(&app, TRANSLATION_WINDOW_LABEL, Duration::from_secs(5)).await
-    {
-        emit_daemon_error(&app, "translation-window-ui-timeout", err, true);
+    if !wait_for_window(&app, &handoff, "translation-window-ui-timeout").await {
         return;
     }
 
-    let _ = window.emit("trigger-translate-with-override", payload);
+    let _ = handoff
+        .emit("trigger-translate-with-override", payload, None)
+        .await;
 }
 
 async fn show_existing_translation_window(app: AppHandle) {
@@ -1508,23 +1755,24 @@ async fn show_existing_translation_window(app: AppHandle) {
     // timestamp alone is just process uptime and would grow the longer the user waits to press.
     trace_ui_event(&app, "recall-requested");
 
-    let window = match ensure_window(&app, TRANSLATION_WINDOW_LABEL) {
+    let handoff = match ensure_window(&app, TRANSLATION_WINDOW_LABEL).await {
         Ok(window) => window,
         Err(err) => {
             emit_daemon_error(&app, "translation-window-create-failed", err, false);
             return;
         }
     };
+    let window = &handoff.window;
 
     let config = current_config(&app);
     let runtime = app.state::<RuntimeState>().inner().clone();
-    if let Err(err) = prepare_translation_window_for_recall(&window, &config, &runtime).await {
+    if let Err(err) = prepare_translation_window_for_recall(window, &config, &runtime).await {
         emit_daemon_error(&app, "translation-window-recall-failed", err, true);
     }
 
     // Only a successful show produces a completion marker. Recording one regardless meant a
     // window that never appeared still contributed a fast, passing sample.
-    match show_and_focus_translation_window(&window) {
+    match show_and_focus_translation_window(window) {
         Ok(()) => {
             trace_ui_event(&app, "window-shown:translation-recall");
         }
@@ -1539,14 +1787,11 @@ async fn show_existing_translation_window(app: AppHandle) {
         }
     }
 
-    if let Err(err) =
-        wait_for_ui_ready(&app, TRANSLATION_WINDOW_LABEL, Duration::from_secs(5)).await
-    {
-        emit_daemon_error(&app, "translation-window-ui-timeout", err, true);
+    if !wait_for_window(&app, &handoff, "translation-window-ui-timeout").await {
         return;
     }
 
-    let _ = window.emit("show-existing-translation", ());
+    let _ = handoff.emit("show-existing-translation", (), None).await;
 }
 
 /// Opens the translation window in an empty, directly editable state.
@@ -1555,13 +1800,14 @@ async fn show_existing_translation_window(app: AppHandle) {
 /// manual mode emitted a `hotkey-empty-clipboard` error. Both modes now land on one editable
 /// empty state, matching the documented contract.
 async fn show_empty_translation_window(app: AppHandle) {
-    let window = match ensure_window(&app, TRANSLATION_WINDOW_LABEL) {
+    let handoff = match ensure_window(&app, TRANSLATION_WINDOW_LABEL).await {
         Ok(window) => window,
         Err(err) => {
             emit_daemon_error(&app, "translation-window-create-failed", err, false);
             return;
         }
     };
+    let window = &handoff.window;
 
     let config = current_config(&app);
     #[cfg(target_os = "linux")]
@@ -1572,11 +1818,11 @@ async fn show_empty_translation_window(app: AppHandle) {
         ));
     }
     let runtime = app.state::<RuntimeState>().inner().clone();
-    if let Err(err) = prepare_translation_window_for_recall(&window, &config, &runtime).await {
+    if let Err(err) = prepare_translation_window_for_recall(window, &config, &runtime).await {
         emit_daemon_error(&app, "translation-window-recall-failed", err, true);
     }
 
-    if let Err(err) = show_and_focus_translation_window(&window) {
+    if let Err(err) = show_and_focus_translation_window(window) {
         emit_daemon_error(
             &app,
             "translation-window-show-failed",
@@ -1587,15 +1833,17 @@ async fn show_empty_translation_window(app: AppHandle) {
     }
     trace_ui_event(&app, "window-show:translation-empty");
 
-    if let Err(err) =
-        wait_for_ui_ready(&app, TRANSLATION_WINDOW_LABEL, Duration::from_secs(5)).await
-    {
-        emit_daemon_error(&app, "translation-window-ui-timeout", err, true);
+    if !wait_for_window(&app, &handoff, "translation-window-ui-timeout").await {
         return;
     }
 
-    if let Err(err) = handoff_empty_translation(&window, &runtime, false).await {
-        emit_daemon_error(&app, "translation-window-emit-failed", err.to_string(), true);
+    if let Err(err) = handoff_empty_translation(&handoff, &runtime, false).await {
+        emit_daemon_error(
+            &app,
+            "translation-window-emit-failed",
+            err.to_string(),
+            true,
+        );
     }
 }
 
@@ -1605,31 +1853,37 @@ struct EmptyTranslationPayload {
 }
 
 async fn handoff_empty_translation(
-    window: &WebviewWindow,
+    handoff: &WindowHandoff,
     runtime: &RuntimeState,
     preserve_position: bool,
-) -> tauri::Result<()> {
+) -> Result<(), String> {
     // The UI clears the current result on this event. Retire its identity under the reservation
     // lock after the handoff succeeds, so a later hotkey can translate the source again.
     // A pending translation keeps its reservation until its own dispatch or abandonment.
     let mut state = runtime.lock().await;
-    window.emit(
-        "show-empty-translation",
-        EmptyTranslationPayload { preserve_position },
-    )?;
-    state.translation.discard_displayed_request();
+    if handoff
+        .emit(
+            "show-empty-translation",
+            EmptyTranslationPayload { preserve_position },
+            None,
+        )
+        .await?
+    {
+        state.translation.discard_displayed_request();
+    }
     Ok(())
 }
 
 async fn show_guest_trial_window(app: AppHandle) {
     let first_open = app.get_webview_window(TRANSLATION_WINDOW_LABEL).is_none();
-    let window = match ensure_window(&app, TRANSLATION_WINDOW_LABEL) {
+    let handoff = match ensure_window(&app, TRANSLATION_WINDOW_LABEL).await {
         Ok(window) => window,
         Err(err) => {
             emit_daemon_error(&app, "translation-window-create-failed", err, false);
             return;
         }
     };
+    let window = &handoff.window;
     if first_open {
         let _ = window.set_size(LogicalSize::new(GUEST_TRIAL_WIDTH, GUEST_TRIAL_HEIGHT));
         let _ = window.center();
@@ -1639,7 +1893,7 @@ async fn show_guest_trial_window(app: AppHandle) {
         let _ = window.set_skip_taskbar(false);
     }
 
-    if let Err(err) = show_and_focus_translation_window(&window) {
+    if let Err(err) = show_and_focus_translation_window(window) {
         emit_daemon_error(
             &app,
             "translation-window-show-failed",
@@ -1650,29 +1904,30 @@ async fn show_guest_trial_window(app: AppHandle) {
     }
     trace_ui_event(&app, "window-show:guest-trial");
 
-    if let Err(err) =
-        wait_for_ui_ready(&app, TRANSLATION_WINDOW_LABEL, Duration::from_secs(5)).await
-    {
-        emit_daemon_error(&app, "translation-window-ui-timeout", err, true);
+    if !wait_for_window(&app, &handoff, "translation-window-ui-timeout").await {
         return;
     }
-    let _ = window.emit(
-        "show-guest-trial",
-        app.state::<guest_trial::GuestTrial>().status(),
-    );
+    let _ = handoff
+        .emit(
+            "show-guest-trial",
+            app.state::<guest_trial::GuestTrial>().status(),
+            None,
+        )
+        .await;
 }
 
 async fn show_settings_window(app: AppHandle) {
-    let window = match ensure_window(&app, SETTINGS_WINDOW_LABEL) {
+    let handoff = match ensure_window(&app, SETTINGS_WINDOW_LABEL).await {
         Ok(window) => window,
         Err(err) => {
             emit_daemon_error(&app, "settings-window-create-failed", err, false);
             return;
         }
     };
+    let window = &handoff.window;
 
     let config = current_config(&app);
-    restore_settings_window(&window, &config);
+    restore_settings_window(window, &config);
     if let Err(err) = window.show() {
         emit_daemon_error(&app, "settings-window-show-failed", err.to_string(), true);
         return;
@@ -1680,9 +1935,7 @@ async fn show_settings_window(app: AppHandle) {
     trace_ui_event(&app, "window-show:settings");
     let _ = window.set_focus();
 
-    if let Err(err) = wait_for_ui_ready(&app, SETTINGS_WINDOW_LABEL, Duration::from_secs(5)).await {
-        emit_daemon_error(&app, "settings-window-ui-timeout", err, true);
-    }
+    wait_for_window(&app, &handoff, "settings-window-ui-timeout").await;
 }
 
 /// Quick recall from a right click on the tray icon, kept for parity with the old behaviour.
@@ -1722,8 +1975,10 @@ async fn start_new_translation(
         return Err("请先配置自己的翻译服务。".to_string());
     }
 
+    let lifetime =
+        current_window_lifetime(&window).ok_or_else(|| "翻译浮窗已关闭。".to_string())?;
     invalidate_translation_blur(&window);
-    handoff_empty_translation(&window, runtime.inner(), true)
+    handoff_empty_translation(&WindowHandoff { window, lifetime }, runtime.inner(), true)
         .await
         .map_err(|err| format!("无法打开空白翻译编辑器：{err}"))
 }
@@ -1738,25 +1993,48 @@ async fn dismiss_translation_window(window: WebviewWindow) -> Result<(), String>
     if window.label() != TRANSLATION_WINDOW_LABEL {
         return Ok(());
     }
-    invalidate_translation_blur(&window);
     #[cfg(target_os = "linux")]
-    {
-        let app = window.app_handle();
-        if !linux_desktop::tray_available(app) && !is_window_visible(app, SETTINGS_WINDOW_LABEL) {
-            let config = current_config(app);
-            let can_recall_by_shortcut = capabilities::native_shortcuts_supported()
-                && readiness::is_translation_ready(&config)
-                && [config.hotkey.as_str(), hotkey::default_hotkey()]
-                    .into_iter()
-                    .filter_map(|key| hotkey::parse_hotkey(key).ok())
-                    .any(|shortcut| app.global_shortcut().is_registered(shortcut));
-            if !can_recall_by_shortcut {
-                app.exit(0);
-                return Ok(());
-            }
-        }
+    let should_exit = exit_when_translation_is_last(window.app_handle());
+    #[cfg(not(target_os = "linux"))]
+    let should_exit = false;
+
+    let actual = window.clone();
+    let (sender, receiver) = oneshot::channel();
+    window
+        .run_on_main_thread(move || {
+            // Soft collapse hides directly and leaves the handoff revision intact.
+            let result = if !update_live_window(&actual, |state| state.dismissals += 1) {
+                Ok(())
+            } else {
+                invalidate_translation_blur(&actual);
+                if should_exit {
+                    actual.app_handle().exit(0);
+                    Ok(())
+                } else {
+                    actual.hide().map_err(|err| err.to_string())
+                }
+            };
+            let _ = sender.send(result);
+        })
+        .map_err(|error| error.to_string())?;
+    receiver
+        .await
+        .map_err(|_| "Failed to dismiss the translation window.".to_string())?
+}
+
+#[cfg(target_os = "linux")]
+fn exit_when_translation_is_last(app: &AppHandle) -> bool {
+    if linux_desktop::tray_available(app) || is_window_visible(app, SETTINGS_WINDOW_LABEL) {
+        return false;
     }
-    window.hide().map_err(|err| err.to_string())
+    let config = current_config(app);
+    let can_recall_by_shortcut = capabilities::native_shortcuts_supported()
+        && readiness::is_translation_ready(&config)
+        && [config.hotkey.as_str(), hotkey::default_hotkey()]
+            .into_iter()
+            .filter_map(|key| hotkey::parse_hotkey(key).ok())
+            .any(|shortcut| app.global_shortcut().is_registered(shortcut));
+    !can_recall_by_shortcut
 }
 
 #[tauri::command]
@@ -2075,7 +2353,7 @@ async fn handle_hotkey_pressed(app: AppHandle) {
         show_guest_trial_window(app).await;
         return;
     }
-    let existing_window = match ensure_window(&app, TRANSLATION_WINDOW_LABEL) {
+    let handoff = match ensure_window(&app, TRANSLATION_WINDOW_LABEL).await {
         Ok(window) => window,
         Err(err) => {
             emit_daemon_error(&app, "translation-window-create-failed", err, false);
@@ -2090,23 +2368,24 @@ async fn handle_hotkey_pressed(app: AppHandle) {
 
     // A blank clipboard opens the editor without reserving a request or replacing any pending
     // translation. Non-empty input keeps its reservation between decision and dispatch.
-    let matches_last_request = if ready && !trimmed.is_empty() {
-        match reserve_request_identity(&app, candidate_identity.clone()).await {
-            Ok(outcome) => outcome == interaction::ReservationOutcome::AlreadyInFlight,
+    let wants_reservation = ready && !trimmed.is_empty();
+    let ticket = if wants_reservation {
+        match reserve_request_identity(&app, candidate_identity, &handoff.lifetime).await {
+            Ok(ticket) => ticket,
             Err(err) => {
                 emit_daemon_error(&app, "request-reservation-failed", err, true);
                 return;
             }
         }
     } else {
-        false
+        None
     };
 
     let outcome = interaction::decide_hotkey(interaction::HotkeyContext {
-        window_visible: matches!(existing_window.is_visible(), Ok(true)),
+        window_visible: matches!(handoff.window.is_visible(), Ok(true)),
         clipboard_empty: trimmed.is_empty(),
         ready,
-        matches_last_request,
+        matches_last_request: wants_reservation && ticket.is_none(),
     });
 
     match outcome {
@@ -2118,8 +2397,8 @@ async fn handle_hotkey_pressed(app: AppHandle) {
         }
         interaction::HotkeyOutcome::Collapse => {
             // Collapsing must not cancel in-flight work: the request finishes quietly.
-            invalidate_translation_blur(&existing_window);
-            let _ = existing_window.hide();
+            invalidate_translation_blur(&handoff.window);
+            let _ = handoff.window.hide();
         }
         interaction::HotkeyOutcome::Recall => {
             show_existing_translation_window(app).await;
@@ -2127,7 +2406,9 @@ async fn handle_hotkey_pressed(app: AppHandle) {
         interaction::HotkeyOutcome::TranslateNew => {
             // `trigger_translation` releases the reservation itself if the request never reaches
             // the frontend.
-            trigger_translation(app, trimmed, candidate_identity).await;
+            if let Some(ticket) = ticket {
+                trigger_translation(app, handoff, trimmed, ticket).await;
+            }
         }
     }
 }
@@ -2153,7 +2434,7 @@ pub fn run() {
     let history_state: HistoryState = Arc::new(Mutex::new(history));
     let profiles_state: ProfilesState = Arc::new(RwLock::new(profiles));
     let readiness_state: ReadinessState = Arc::new(RwLock::new(ReadinessProbeCache::default()));
-    let ui_ready_state: UiReadyState = Arc::new(RwLock::new(HashSet::new()));
+    let ui_ready_state = UiReadyState::default();
     let runtime_state: RuntimeState = Arc::new(Mutex::new(AppRuntimeState::default()));
 
     let mut builder = tauri::Builder::default()
@@ -2349,26 +2630,104 @@ mod startup_tests {
 
 #[cfg(test)]
 mod translation_runtime_tests {
-    use super::{AppConfig, TranslationRuntimeState};
-    use crate::interaction::{RequestIdentity, ReservationOutcome};
+    use super::{AppConfig, TranslationRuntimeState, WindowLifetime, WindowReadiness};
+    use crate::interaction::RequestIdentity;
+    use std::sync::atomic::Ordering;
+    use tokio::sync::watch;
+    use tokio::time::{timeout, Duration};
+
+    fn window_lifetime() -> (watch::Sender<WindowReadiness>, WindowLifetime) {
+        let (sender, receiver) = watch::channel(WindowReadiness::default());
+        (sender, WindowLifetime::new(receiver))
+    }
+
+    fn identity(text: &str) -> RequestIdentity {
+        RequestIdentity::from_config(text, &AppConfig::default())
+    }
 
     #[test]
     fn replacing_the_result_with_an_empty_editor_keeps_pending_work_reserved() {
-        let config = AppConfig::default();
-        let displayed = RequestIdentity::from_config("Finished translation", &config);
-        let pending = RequestIdentity::from_config("Preparing translation", &config);
-        let mut state = TranslationRuntimeState {
-            last_request_identity: Some(displayed.clone()),
-            ..Default::default()
-        };
-
-        assert_eq!(state.reserve(displayed.clone()), ReservationOutcome::AlreadyInFlight);
-        assert_eq!(state.reserve(pending.clone()), ReservationOutcome::Reserved);
+        let (_window, lifetime) = window_lifetime();
+        let displayed = identity("Finished translation");
+        let pending = identity("Preparing translation");
+        let mut state = TranslationRuntimeState::default();
+        assert!(state.record(displayed.clone(), None, lifetime.clone()));
+        assert!(state.reserve(displayed.clone(), &lifetime).is_none());
+        assert!(state.reserve(pending.clone(), &lifetime).is_some());
 
         state.discard_displayed_request();
 
-        assert_eq!(state.reserve(pending), ReservationOutcome::AlreadyInFlight);
-        assert_eq!(state.reserve(displayed), ReservationOutcome::Reserved);
+        assert!(state.reserve(pending, &lifetime).is_none());
+        assert!(state.reserve(displayed, &lifetime).is_some());
+    }
+
+    #[test]
+    fn old_release_and_claim_cannot_use_a_new_same_source_reservation() {
+        let (_window, lifetime) = window_lifetime();
+        let mut state = TranslationRuntimeState::default();
+        let a = identity("A");
+        let old_a = state.reserve(a.clone(), &lifetime).unwrap();
+        let b = state.reserve(identity("B"), &lifetime).unwrap();
+        let new_a = state.reserve(a.clone(), &lifetime).unwrap();
+        assert!(!old_a.active.load(Ordering::SeqCst));
+        assert!(!b.active.load(Ordering::SeqCst));
+        assert_ne!(old_a.id, new_a.id);
+
+        state.release(old_a.id);
+        assert!(!state.record(a.clone(), Some(old_a.id), lifetime.clone()));
+        assert!(state.reserve(a.clone(), &lifetime).is_none());
+        let mut actual = a.clone();
+        actual.model = "Updated model after the reservation".to_owned();
+        assert!(state.record(actual.clone(), Some(new_a.id), lifetime.clone()));
+        assert!(state.reserve(actual, &lifetime).is_none());
+        assert!(state.reserve(a, &lifetime).is_some());
+    }
+
+    #[tokio::test]
+    async fn closing_a_cold_window_wakes_its_waiter_and_releases_only_its_reservation() {
+        let (closed, old) = window_lifetime();
+        let (replacement, current) = window_lifetime();
+        let mut state = TranslationRuntimeState::default();
+        let source = identity("A");
+        let old_ticket = state.reserve(source.clone(), &old).unwrap();
+        assert!(state.reserve(source.clone(), &old).is_none());
+
+        let waiter = tokio::spawn(async move { old.wait_until_ready().await });
+        closed.send_modify(|state| state.destroyed = true);
+        replacement.send_modify(|state| state.ready = true);
+
+        let new_ticket = state.reserve(source.clone(), &current).unwrap();
+        state.release(old_ticket.id);
+        assert!(state.reserve(source.clone(), &current).is_none());
+        assert!(!timeout(Duration::from_secs(1), waiter)
+            .await
+            .unwrap()
+            .unwrap());
+        assert!(current.wait_until_ready().await);
+        assert!(state.record(source.clone(), Some(new_ticket.id), current.clone()));
+
+        replacement.send_modify(|state| state.destroyed = true);
+        let (_window, next) = window_lifetime();
+        assert!(state.reserve(source, &next).is_some());
+    }
+
+    #[tokio::test]
+    async fn explicit_dismiss_cancels_a_cold_handoff_without_retiring_a_live_result() {
+        let (window, old) = window_lifetime();
+        let source = identity("Pending");
+        let displayed = identity("Result");
+        let mut state = TranslationRuntimeState::default();
+        assert!(state.record(displayed.clone(), None, old.clone()));
+        let cancelled = state.reserve(source.clone(), &old).unwrap();
+
+        window.send_modify(|state| state.dismissals += 1);
+        assert!(!old.wait_until_ready().await);
+        let current = WindowLifetime::new(window.subscribe());
+        window.send_modify(|state| state.ready = true);
+        assert!(current.wait_until_ready().await);
+        assert!(!state.record(source.clone(), Some(cancelled.id), current.clone()));
+        assert!(state.reserve(displayed, &current).is_none());
+        assert!(state.reserve(source, &current).is_some());
     }
 }
 

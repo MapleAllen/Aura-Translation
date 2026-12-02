@@ -284,6 +284,7 @@ fn summarize_notification_message(message: &str) -> String {
 #[tauri::command]
 pub async fn translate_text(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     client: State<'_, Client>,
     history: State<'_, crate::HistoryState>,
     registry: State<'_, CancellationRegistry>,
@@ -293,6 +294,7 @@ pub async fn translate_text(
     api_key: String,
     model: String,
     request_id: u64,
+    dispatch_id: Option<u32>,
     api_base_url: String,
     provider: Provider,
     profile_id: Option<String>,
@@ -313,16 +315,23 @@ pub async fn translate_text(
         &api_base_url,
         profile_id.as_deref(),
     );
-    if let Err(err) = crate::record_request_identity(&app, identity).await {
-        // Losing the identity only degrades request reuse; it must not fail a translation.
-        eprintln!("[aura][identity] {err}");
-    }
-
     // Set up cancellation channel for this request
     let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
     {
         let mut reg = registry.lock().await;
         reg.insert(request_id, cancel_tx);
+    }
+
+    match crate::record_request_identity(&window, identity, dispatch_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            registry.lock().await.remove(&request_id);
+            return Err("本次翻译已被取消或替换。".to_string());
+        }
+        Err(err) => {
+            registry.lock().await.remove(&request_id);
+            return Err(err);
+        }
     }
 
     let request = TranslationRequest {

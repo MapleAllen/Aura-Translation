@@ -116,24 +116,19 @@ pub fn spawn(app: &AppHandle) {
             drop(runtime);
 
             let identity = interaction::RequestIdentity::from_config(&text, &config);
-            let app_clone = app_handle.clone();
-            tauri::async_runtime::spawn(async move {
-                match crate::reserve_request_identity(&app_clone, identity.clone()).await {
-                    Ok(interaction::ReservationOutcome::Reserved) => {
-                        crate::trigger_translation(app_clone, text, identity).await;
-                    }
-                    // Another path already dispatched this exact request.
-                    Ok(interaction::ReservationOutcome::AlreadyInFlight) => {}
-                    Err(err) => {
-                        crate::emit_daemon_error(
-                            &app_clone,
-                            "request-reservation-failed",
-                            err,
-                            true,
-                        );
-                    }
+            // Preserve clipboard observation order. Only the handoff waits for frontend readiness.
+            match crate::prepare_reserved_translation(&app_handle, identity).await {
+                Ok(Some((handoff, ticket))) => {
+                    let app_clone = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        crate::trigger_translation(app_clone, handoff, text, ticket).await;
+                    });
                 }
-            });
+                Ok(None) => {}
+                Err(err) => {
+                    crate::emit_daemon_error(&app_handle, "request-reservation-failed", err, true);
+                }
+            }
         }
     });
 }
