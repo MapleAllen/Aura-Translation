@@ -123,20 +123,8 @@ pub async fn reserve_request_identity(
         .inner()
         .clone();
 
-    // The check and the write share one lock. Splitting them let two concurrent presses both
-    // observe "no match" and both dispatch.
     let mut state = runtime.lock().await;
-    let outcome = interaction::reserve_identity(
-        state.translation.pending_request_identity.as_ref(),
-        state.translation.last_request_identity.as_ref(),
-        &identity,
-    );
-
-    if outcome == interaction::ReservationOutcome::Reserved {
-        state.translation.pending_request_identity = Some(identity);
-    }
-
-    Ok(outcome)
+    Ok(state.translation.reserve(identity))
 }
 
 /// Releases a reservation whose request was never handed to the translator.
@@ -222,6 +210,24 @@ struct TranslationRuntimeState {
     /// `last_request_identity` means a dispatch that never reaches the translator is not mistaken
     /// for an existing result.
     pending_request_identity: Option<interaction::RequestIdentity>,
+}
+
+impl TranslationRuntimeState {
+    fn reserve(&mut self, identity: interaction::RequestIdentity) -> interaction::ReservationOutcome {
+        let outcome = interaction::reserve_identity(
+            self.pending_request_identity.as_ref(),
+            self.last_request_identity.as_ref(),
+            &identity,
+        );
+        if outcome == interaction::ReservationOutcome::Reserved {
+            self.pending_request_identity = Some(identity);
+        }
+        outcome
+    }
+
+    fn discard_displayed_request(&mut self) {
+        self.last_request_identity = None;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1588,7 +1594,20 @@ async fn show_empty_translation_window(app: AppHandle) {
         return;
     }
 
-    let _ = window.emit("show-empty-translation", ());
+    // The UI clears the current result on this event. Retire its identity under the reservation
+    // lock after the handoff succeeds, so a later hotkey can translate the source again.
+    // A pending translation keeps its reservation until its own dispatch or abandonment.
+    let handoff = {
+        let mut state = runtime.lock().await;
+        let emitted = window.emit("show-empty-translation", ());
+        if emitted.is_ok() {
+            state.translation.discard_displayed_request();
+        }
+        emitted
+    };
+    if let Err(err) = handoff {
+        emit_daemon_error(&app, "translation-window-emit-failed", err.to_string(), true);
+    }
 }
 
 async fn show_guest_trial_window(app: AppHandle) {
@@ -2028,51 +2047,43 @@ async fn handle_hotkey_pressed(app: AppHandle) {
 
     let clipboard_text = app.clipboard().read_text().unwrap_or_default();
     let trimmed = clipboard_text.trim().to_string();
+    let ready = interaction::is_ready(&config);
     let candidate_identity = interaction::RequestIdentity::from_config(&trimmed, &config);
 
-    // Reserve before deciding. The check and the reservation share one lock, so two concurrent
-    // presses on the same text cannot both conclude "no match" and both dispatch.
-    let reservation = match reserve_request_identity(&app, candidate_identity.clone()).await {
-        Ok(outcome) => outcome,
-        Err(err) => {
-            emit_daemon_error(&app, "request-reservation-failed", err, true);
-            return;
+    // A blank clipboard opens the editor without reserving a request or replacing any pending
+    // translation. Non-empty input keeps its reservation between decision and dispatch.
+    let matches_last_request = if ready && !trimmed.is_empty() {
+        match reserve_request_identity(&app, candidate_identity.clone()).await {
+            Ok(outcome) => outcome == interaction::ReservationOutcome::AlreadyInFlight,
+            Err(err) => {
+                emit_daemon_error(&app, "request-reservation-failed", err, true);
+                return;
+            }
         }
+    } else {
+        false
     };
-    let matches_last_request = reservation == interaction::ReservationOutcome::AlreadyInFlight;
 
     let outcome = interaction::decide_hotkey(interaction::HotkeyContext {
         window_visible: matches!(existing_window.is_visible(), Ok(true)),
         clipboard_empty: trimmed.is_empty(),
-        ready: interaction::is_ready(&config),
+        ready,
         matches_last_request,
     });
 
     match outcome {
         interaction::HotkeyOutcome::Unavailable => {
-            if reservation == interaction::ReservationOutcome::Reserved {
-                clear_pending_request_identity(&app, &candidate_identity).await;
-            }
             show_settings_window(app).await;
         }
         interaction::HotkeyOutcome::ShowEmptyState => {
-            if reservation == interaction::ReservationOutcome::Reserved {
-                clear_pending_request_identity(&app, &candidate_identity).await;
-            }
             show_empty_translation_window(app).await;
         }
         interaction::HotkeyOutcome::Collapse => {
             // Collapsing must not cancel in-flight work: the request finishes quietly.
-            if reservation == interaction::ReservationOutcome::Reserved {
-                clear_pending_request_identity(&app, &candidate_identity).await;
-            }
             invalidate_translation_blur(&existing_window);
             let _ = existing_window.hide();
         }
         interaction::HotkeyOutcome::Recall => {
-            if reservation == interaction::ReservationOutcome::Reserved {
-                clear_pending_request_identity(&app, &candidate_identity).await;
-            }
             show_existing_translation_window(app).await;
         }
         interaction::HotkeyOutcome::TranslateNew => {
@@ -2294,6 +2305,31 @@ mod startup_tests {
         });
 
         assert!(should_show_settings_on_startup(&config));
+    }
+}
+
+#[cfg(test)]
+mod translation_runtime_tests {
+    use super::{AppConfig, TranslationRuntimeState};
+    use crate::interaction::{RequestIdentity, ReservationOutcome};
+
+    #[test]
+    fn replacing_the_result_with_an_empty_editor_keeps_pending_work_reserved() {
+        let config = AppConfig::default();
+        let displayed = RequestIdentity::from_config("Finished translation", &config);
+        let pending = RequestIdentity::from_config("Preparing translation", &config);
+        let mut state = TranslationRuntimeState {
+            last_request_identity: Some(displayed.clone()),
+            ..Default::default()
+        };
+
+        assert_eq!(state.reserve(displayed.clone()), ReservationOutcome::AlreadyInFlight);
+        assert_eq!(state.reserve(pending.clone()), ReservationOutcome::Reserved);
+
+        state.discard_displayed_request();
+
+        assert_eq!(state.reserve(pending), ReservationOutcome::AlreadyInFlight);
+        assert_eq!(state.reserve(displayed), ReservationOutcome::Reserved);
     }
 }
 
