@@ -189,7 +189,8 @@
 
   function showCompletedTranslation() {
     const requestId = currentRequestId;
-    const restoreFocus = editorOpen && popupElement?.querySelector('textarea') === document.activeElement;
+    const focused = document.activeElement;
+    const restoreFocus = focused?.matches('textarea, [data-translation-cancel]') && popupElement?.contains(focused);
     previousTranslation = null;
     editorOpen = false;
     appState = 'result';
@@ -202,13 +203,19 @@
     }
   }
 
-  function finishInterruptedTranslation() {
+  function restoreInterruptedDraft() {
     if (previousTranslation) {
       translatedTextTriggerText = previousTranslation.source;
       translatedText = previousTranslation.text;
       translationUsage = previousTranslation.usage;
       previousTranslation = null;
+    } else {
+      translatedTextTriggerText = '';
+      translatedText = '';
+      translationUsage = null;
     }
+    retryAttempt = null;
+    editorOpen = true;
     appState = translatedText ? 'result' : 'idle';
   }
 
@@ -414,10 +421,8 @@
   function handleCancel() {
     void cancelCurrentTranslation();
     currentRequestId += 1;
-    retryAttempt = null;
-    translationUsage = null;
-    finishInterruptedTranslation();
-    scheduleAutoSize();
+    restoreInterruptedDraft();
+    void openEditor();
   }
 
   async function retryTranslation() {
@@ -440,11 +445,11 @@
 
   async function pasteDraftSource() {
     const input = popupElement?.querySelector('textarea');
-    if (!input) return;
+    if (!input || input.readOnly) return;
 
     try {
       const text = await invoke<string | null>('read_translation_clipboard');
-      if (!input.isConnected) return;
+      if (!input.isConnected || input.readOnly) return;
       if (!text) {
         throw new Error('剪贴板里没有可粘贴的文字。');
       }
@@ -526,7 +531,7 @@
       void cancelCurrentTranslation();
       currentRequestId += 1;
       if (appState === 'streaming' || appState === 'loading') {
-        finishInterruptedTranslation();
+        restoreInterruptedDraft();
       }
     }
     await hideWindow();
@@ -767,8 +772,8 @@
 
           retryAttempt = null;
           if (appState === 'loading' || appState === 'streaming') {
-            if (translatedText) showCompletedTranslation();
-            else finishInterruptedTranslation();
+            if (translatedText.trim()) showCompletedTranslation();
+            else showTranslationFailure('翻译服务未返回译文。请重试。');
             scheduleAutoSize();
           }
         }),

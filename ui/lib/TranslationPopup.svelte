@@ -53,11 +53,13 @@
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
   const busy = $derived(viewState === 'loading' || viewState === 'streaming');
+  const canCancel = $derived(busy && !guest && Boolean(oncancel));
   const count = $derived(guest && showComposer ? Array.from(draftSourceText.trim()).length : 0);
   const canTranslate = $derived(canSubmit && !busy && Boolean(draftSourceText.trim()) && (!guest || count <= maxCharacters));
   const hasResult = $derived(Boolean(translatedText) && (viewState === 'result' || viewState === 'streaming'));
   const showingPrevious = $derived(Boolean(previousTranslatedText));
   const copyableText = $derived(previousTranslatedText || (viewState === 'result' ? translatedText : ''));
+  const hasResultActions = $derived(comparisonOpen || Boolean(copyableText));
   const hasReadableTranslation = $derived(showingPrevious || hasResult);
   const wideComparison = $derived(comparisonOpen && viewportWidth >= 600);
   const outerResultFocus = $derived(hasReadableTranslation && !wideComparison);
@@ -97,7 +99,9 @@
     <div class="input-heading">
       <label for="translation-source">原文</label>
       {#if isGuestIntro}<span class="auxiliary">{direction}</span>{/if}
-      {#if onpastesource}<button class="text-button" type="button" onclick={onpastesource}>粘贴原文</button>{/if}
+      {#if onpastesource}
+        <button class="text-button" type="button" onclick={onpastesource} disabled={busy}>粘贴原文</button>
+      {/if}
     </div>
     <textarea
       id="translation-source"
@@ -127,20 +131,18 @@
         <span class:over-limit={count > maxCharacters}>{count} / {maxCharacters}</span>
       </div>
     {/if}
-    <div class="compose-actions">
-      {#if !guest && hasDraftChanges && sourceText}
-        <button class="text-button" type="button" onclick={onresetdraft} disabled={busy}>还原</button>
-      {/if}
-      <span class="shortcut auxiliary">Cmd/Ctrl+Enter</span>
-      {#if busy && !guest}
-        <button class="text-button" type="button" onclick={oncancel}>取消</button>
-      {:else}
+    {#if !canCancel}
+      <div class="compose-actions">
+        {#if !guest && hasDraftChanges && sourceText}
+          <button class="text-button" type="button" onclick={onresetdraft} disabled={busy}>还原</button>
+        {/if}
+        <span class="shortcut auxiliary">Cmd/Ctrl+Enter</span>
         <button class="action-button" type="button" data-testid={guest ? 'guest-trial-submit' : undefined}
           onclick={ontranslatedraft} disabled={!canTranslate}>
           {guest ? '试译' : sourceText ? '重新翻译全文' : '翻译全文'}
         </button>
-      {/if}
-    </div>
+      </div>
+    {/if}
   </div>
 {/snippet}
 
@@ -148,9 +150,6 @@
   {#if viewState === 'loading'}
     <div class="state-row" role="status" data-testid="popup-loading-state">
       <span>{retryAttempt === null ? '正在翻译…' : `正在重试（${retryAttempt}/3）…`}</span>
-      {#if !showComposer && !guest}
-        <button class="text-button" type="button" onclick={oncancel}>取消</button>
-      {/if}
     </div>
   {:else if viewState === 'error'}
     <div class="error-state" role="alert" data-testid={guest ? 'guest-trial-error' : undefined}>
@@ -244,21 +243,24 @@
     </div>
   </div>
 
-  {#if comparisonOpen || copyableText}
+  {#if hasResultActions || canCancel}
     <footer class="translation-footer" data-testid="popup-result-actions">
       <div class="secondary-actions">
+        {#if canCancel}
+          <button class="text-button" type="button" data-translation-cancel onclick={oncancel}>取消翻译</button>
+        {/if}
         {#if onstartnew}
           <button class="text-button" type="button" aria-keyshortcuts="Control+N Meta+N"
             title="新翻译（Cmd/Ctrl+N）" onclick={onstartnew}>新翻译</button>
         {/if}
-        {#if ontogglecomparison}
+        {#if hasResultActions && ontogglecomparison}
           <button class="text-button" type="button" data-testid="source-toggle-button"
             aria-expanded={comparisonOpen} aria-controls={comparisonOpen ? 'translation-comparison' : undefined}
             onclick={ontogglecomparison}>
             {comparisonOpen ? '收起对照' : '展开对照'}
           </button>
         {/if}
-        {#if hasDetails && !showingPrevious}
+        {#if hasResultActions && hasDetails && !showingPrevious}
           <button class="text-button" type="button" data-testid="details-toggle-button"
             aria-expanded={detailsExpanded} onclick={() => (detailsExpanded = !detailsExpanded)}>详情</button>
         {/if}
@@ -465,7 +467,7 @@
   .text-button, .icon-button {
     color: var(--color-aura-text-dim);
   }
-  .text-button:hover, .icon-button:hover, .pin[aria-pressed=true] {
+  .text-button:hover:enabled, .icon-button:hover, .pin[aria-pressed=true] {
     color: var(--color-aura-text);
     background: var(--color-aura-accent-soft);
   }
@@ -487,7 +489,7 @@
   .action-button:hover {
     background: var(--color-aura-action-hover, #16488f);
   }
-  .action-button:disabled {
+  .action-button:disabled, .text-button:disabled {
     background: var(--color-aura-surface-soft);
     color: var(--color-aura-text-muted);
     cursor: default;

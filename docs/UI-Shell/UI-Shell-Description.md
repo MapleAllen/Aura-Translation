@@ -35,6 +35,8 @@ Tauri creates the hidden translation window during startup and lazily creates th
   profile), so changing any translation setting makes the next press a new request.
 - `Esc` collapses the window, un-pinning first if pinned, and is ignored while an IME composition is
   active.
+- The footer keeps **取消翻译** visible while a personal provider is waiting or streaming. Cancelling
+  keeps the editable source and restores any earlier completed translation from the same editor.
 - The bubble stays hidden between uses, but its last result remains mounted in memory until the next translation starts.
 - The window auto-sizes to loading, streaming, result, and error states while unpinned.
 - When unpinned, the backend repositions the bubble above the cursor and clamps it to the current monitor work area.

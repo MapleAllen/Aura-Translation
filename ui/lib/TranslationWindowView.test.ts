@@ -352,6 +352,86 @@ describe('translation window empty entry', () => {
     }
   });
 
+  it.each(['waiting', 'streaming'])('returns to the original source when cancelling a %s clipboard request', async (phase) => {
+    const requests: Array<{ text: string; requestId: number }> = [];
+    invokeMock.mockImplementation(async (command: string, request?: (typeof requests)[number]) => {
+      if (command === 'get_config') return baseConfig;
+      if (command === 'translate_text' && request) requests.push(request);
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    const source = 'Keep this whole sentence.';
+    emit('trigger-translate', source);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    const cancelledId = requests[0].requestId;
+    const cancel = screen.getByRole('button', { name: '取消翻译' });
+
+    if (phase === 'streaming') {
+      emit('translation-chunk', { request_id: cancelledId, content: '未完成的' });
+      expect(await screen.findByTestId('translation-output')).toHaveTextContent('未完成的');
+      expect(screen.getByRole('button', { name: '取消翻译' })).toBe(cancel);
+    }
+    await fireEvent.click(cancel);
+    expect(invokeMock).toHaveBeenCalledWith('cancel_translate', { requestId: cancelledId });
+    const editor = await screen.findByRole('textbox', { name: '原文' });
+    expect(editor).toHaveFocus();
+    expect(editor).toHaveValue(source);
+    expect(editor).not.toHaveAttribute('readonly');
+    emit('translation-chunk', { request_id: cancelledId, content: '迟到的片段' });
+    emit('translation-done', { request_id: cancelledId });
+    await tick();
+    expect(screen.queryByTestId('translation-output')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '复制译文' })).not.toBeInTheDocument();
+    expect(requests).toHaveLength(1);
+
+    await fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+    expect(requests.map((request) => request.text)).toEqual([source, source]);
+    emit('translation-chunk', { request_id: requests[1].requestId, content: '保留整句话。' });
+    emit('translation-done', { request_id: requests[1].requestId });
+    await fireEvent.click(await screen.findByRole('button', { name: '复制译文' }));
+    expect(invokeMock).toHaveBeenCalledWith('copy_result_to_clipboard', { text: '保留整句话。' });
+  });
+
+  it('recalls the editable source after closing an unfinished manual request', async () => {
+    let requestId = 0;
+    invokeMock.mockImplementation(async (command: string, request?: { requestId: number }) => {
+      if (command === 'get_config') return baseConfig;
+      if (command === 'translate_text' && request) requestId = request.requestId;
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    emit('show-empty-translation');
+    const editor = await screen.findByRole('textbox', { name: '原文' });
+    await fireEvent.input(editor, { target: { value: 'A paragraph worth keeping.' } });
+    await fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+    emit('translation-chunk', { request_id: requestId, content: '被中断' });
+    expect(await screen.findByTestId('translation-output')).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole('button', { name: '关闭翻译窗' }));
+    expect(invokeMock).toHaveBeenCalledWith('cancel_translate', { requestId });
+    emit('show-existing-translation');
+    expect(await screen.findByRole('textbox', { name: '原文' })).toHaveValue('A paragraph worth keeping.');
+    expect(screen.queryByTestId('translation-output')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '复制译文' })).not.toBeInTheDocument();
+  });
+
+  it('offers a retry when the provider completes without any readable text', async () => {
+    let requestId = 0;
+    invokeMock.mockImplementation(async (command: string, request?: { requestId: number }) => {
+      if (command === 'get_config') return baseConfig;
+      if (command === 'translate_text' && request) requestId = request.requestId;
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    emit('trigger-translate', 'Empty stream response.');
+    await vi.waitFor(() => expect(requestId).toBeGreaterThan(0));
+    emit('translation-done', { request_id: requestId });
+
+    expect(await screen.findByRole('button', { name: '重试' })).toBeEnabled();
+    expect(screen.getAllByText('翻译服务未返回译文。请重试。').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: '复制译文' })).not.toBeInTheDocument();
+  });
+
   it.each(['guest', 'provider'])('preserves the last complete %s result and draft after a failed correction', async (mode) => {
     const pending: {
       resolve?: (result: { translated_text: string }) => void;

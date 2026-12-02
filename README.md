@@ -128,7 +128,8 @@ See the [guest service runbook](guest-server/README.md).
    editor. Submit the new text when ready.
 5. While Aura holds a translation for the same text, press the hotkey again to collapse or recall
    the bubble without issuing another request.
-6. Press `Esc` to collapse the bubble, or click the menu-bar icon for open, automatic-translation,
+6. Choose **取消翻译** while a request is running to return to the same editable source. Press
+   `Esc` to collapse the bubble, or click the menu-bar icon for open, automatic-translation,
    settings, and quit.
 7. Choose **展开对照** to read the source beside the translation. Use **编辑原文** to revise it and
    `Cmd/Ctrl+Enter` to translate again. Pin the window to keep it visible while working elsewhere.
