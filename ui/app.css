@@ -73,6 +73,12 @@ button, input, select, textarea {
   font: inherit;
 }
 
+.aura-passage {
+  unicode-bidi: plaintext;
+  text-align: start;
+  user-select: text;
+}
+
 .aura-window-shell {
   position: relative;
   width: 100vw;

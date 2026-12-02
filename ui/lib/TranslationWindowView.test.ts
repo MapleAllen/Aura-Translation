@@ -849,26 +849,60 @@ describe('translation window empty entry', () => {
     await vi.waitFor(() => expect(requests).toHaveLength(1));
     emit('translation-chunk', { request_id: requests[0].requestId, content: '第一段译文。' });
     emit('translation-done', { request_id: requests[0].requestId });
-    await screen.findByText('第一段译文。');
+    expect(await screen.findByText('第一段译文。')).toHaveAttribute('lang', 'zh');
 
-    activeConfig = { ...baseConfig, active_profile_id: 'japanese', model: 'new-model', target_lang: 'Japanese' };
+    activeConfig = { ...baseConfig, active_profile_id: 'japanese', model: 'new-model', source_lang: 'French', target_lang: 'Japanese' };
     await fireEvent.click(screen.getByRole('button', { name: '展开对照' }));
     await fireEvent.click(screen.getByRole('button', { name: '编辑原文' }));
     const editor = screen.getByRole('textbox', { name: '原文' });
-    await fireEvent.input(editor, { target: { value: 'Edited text.' } });
+    expect(editor).toHaveAttribute('lang', '');
+    await fireEvent.input(editor, { target: { value: 'Texte modifié.' } });
     await fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
 
     await vi.waitFor(() => expect(requests[1]).toMatchObject({
-      text: 'Edited text.', profileId: 'japanese', targetLang: 'Japanese', model: 'new-model',
+      text: 'Texte modifié.', profileId: 'japanese', targetLang: 'Japanese', model: 'new-model',
     }));
     expect(screen.getByTestId('popup-context-row')).toHaveTextContent('日语');
     expect(screen.getByTestId('previous-translation-output')).toHaveTextContent('第一段译文。');
+    expect(screen.getByTestId('previous-translation-output')).toHaveAttribute('lang', 'zh');
+    expect(editor).toHaveAttribute('lang', 'fr');
 
     await fireEvent.click(screen.getByRole('button', { name: '取消翻译' }));
-    expect(screen.getByRole('textbox', { name: '原文' })).toHaveValue('Edited text.');
+    expect(screen.getByRole('textbox', { name: '原文' })).toHaveValue('Texte modifié.');
     await fireEvent.click(screen.getByTestId('details-toggle-button'));
     expect(screen.getByTestId('popup-context-details')).toHaveTextContent('deepseek-chat');
     expect(screen.getByTestId('popup-context-details')).not.toHaveTextContent('日语');
+  });
+
+  it('keeps the replay languages on a result when an unchanged source opens in another language pair', async () => {
+    let requestId = 0;
+    invokeMock.mockImplementation(async (command: string, request?: { requestId: number }) => {
+      if (command === 'get_config') return { ...baseConfig, target_lang: 'Japanese' };
+      if (command === 'translate_text' && request) requestId = request.requestId;
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    const source = 'يرجى مراجعة التقرير.';
+    emit('trigger-translate-with-override', {
+      text: source,
+      config: { ...baseConfig, source_lang: 'Arabic', target_lang: 'English' },
+    });
+    await vi.waitFor(() => expect(requestId).toBeGreaterThan(0));
+    emit('translation-chunk', { request_id: requestId, content: 'Please review the report.' });
+    emit('translation-done', { request_id: requestId });
+
+    const result = await screen.findByTestId('translation-output');
+    expect(result).toHaveAttribute('lang', 'en');
+    await fireEvent.click(screen.getByRole('button', { name: '展开对照' }));
+    expect(screen.getByTestId('popup-source-panel')).toHaveAttribute('lang', 'ar');
+
+    await fireEvent.click(screen.getByRole('button', { name: '编辑原文' }));
+    const editor = screen.getByRole('textbox', { name: '原文' });
+    expect(editor).toHaveValue(source);
+    expect(editor).toHaveAttribute('lang', '');
+    expect(screen.getByTestId('popup-context-row')).toHaveTextContent('日语');
+    expect(screen.getByTestId('translation-output')).toHaveAttribute('lang', 'en');
+    expect(screen.getByRole('heading', { name: '上次译文' })).toBeInTheDocument();
   });
 
   it('retries unchanged text using the configuration from the failed request', async () => {
@@ -1037,6 +1071,7 @@ describe('translation window empty entry', () => {
 
     const editor = await screen.findByRole('textbox', { name: '原文' });
     expect((editor as HTMLTextAreaElement).value).toContain('updated draft');
+    expect(editor).toHaveAttribute('lang', '');
     expect(invokeMock).not.toHaveBeenCalledWith('guest_trial_translate', expect.anything());
 
     await fireEvent.input(editor, { target: { value: 'Send it before the meeting.' } });
@@ -1048,6 +1083,7 @@ describe('translation window empty entry', () => {
 
     await fireEvent.click(screen.getByTestId('guest-trial-submit'));
     expect(await screen.findByTestId('translation-output')).toHaveTextContent('请在开会前发给我。');
+    expect(screen.getByTestId('translation-output')).toHaveAttribute('lang', 'zh-Hans');
     expect(screen.queryByTestId('translation-source-input')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '新翻译' })).not.toBeInTheDocument();
     await fireEvent.keyDown(window, { key: 'n', ctrlKey: true });

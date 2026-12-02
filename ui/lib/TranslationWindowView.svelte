@@ -6,7 +6,7 @@
   import type { AppConfig } from './appConfig';
   import { cloneAppConfig, createDefaultAppConfig } from './appConfig';
   import type { SystemCapabilities } from './capabilities';
-  import { LANGUAGES } from './languages';
+  import { LANGUAGES, languageTag } from './languages';
   import NotificationCenter from './NotificationCenter.svelte';
   import TranslationPopup from './TranslationPopup.svelte';
   import type { TranslationUsage } from './translationHistory';
@@ -127,6 +127,9 @@
     appState === 'loading' || appState === 'error' ? previousTranslation?.text ?? '' : '',
   );
   const previousSourceText = $derived(previousTranslation?.source ?? translatedTextTriggerText);
+  const requestConfig = $derived(lastRequestConfig ?? config);
+  const draftUsesDifferentLanguages = $derived(!guestMode && lastRequestConfig !== null &&
+    (lastRequestConfig.source_lang !== config.source_lang || lastRequestConfig.target_lang !== config.target_lang));
   const hasDraftChanges = $derived(draftSourceText.trim() !== previousSourceText.trim());
   const automaticClipboardBlocked = $derived.by(() =>
     (visible && editorOpen) ||
@@ -1044,9 +1047,14 @@
         viewState={appState}
         sourceText={translatedTextTriggerText}
         draftSourceText={draftSourceText}
-        sourceLangLabel={guestMode ? '自动检测' : languageLabel((lastRequestConfig ?? config).source_lang)}
-        targetLangLabel={guestMode ? '简体中文' : languageLabel((lastRequestConfig ?? config).target_lang)}
+        sourceLangLabel={guestMode ? '自动检测' : languageLabel(requestConfig.source_lang)}
+        targetLangLabel={guestMode ? '简体中文' : languageLabel(requestConfig.target_lang)}
         draftDirection={guestMode ? undefined : `${languageLabel(config.source_lang)} → ${languageLabel(config.target_lang)}`}
+        sourceLanguageTag={guestMode ? '' : languageTag(requestConfig.source_lang)}
+        targetLanguageTag={guestMode ? 'zh-Hans' : languageTag(requestConfig.target_lang)}
+        draftSourceLanguageTag={guestMode ? '' : languageTag(config.source_lang)}
+        previousTargetLanguageTag={guestMode ? 'zh-Hans' : languageTag(previousTranslation?.config?.target_lang)}
+        {draftUsesDifferentLanguages}
         providerLabel={lastRequestConfig ? providerLabel(lastRequestConfig.provider) : ''}
         modelLabel={lastRequestConfig?.model ?? ''}
         {retryAttempt}

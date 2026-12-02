@@ -9,6 +9,11 @@
     sourceLangLabel: string;
     targetLangLabel: string;
     draftDirection?: string;
+    sourceLanguageTag?: string;
+    targetLanguageTag?: string;
+    draftSourceLanguageTag?: string;
+    previousTargetLanguageTag?: string;
+    draftUsesDifferentLanguages?: boolean;
     providerLabel: string;
     modelLabel: string;
     retryAttempt: number | null;
@@ -41,6 +46,8 @@
 
   let {
     viewState, sourceText, draftSourceText, sourceLangLabel, targetLangLabel, draftDirection, providerLabel,
+    sourceLanguageTag = '', targetLanguageTag = '', draftSourceLanguageTag = '', previousTargetLanguageTag = '',
+    draftUsesDifferentLanguages = false,
     modelLabel, retryAttempt, translatedText, previousTranslatedText = '', errorMessage, showComposer,
     comparisonOpen = false, hasDraftChanges, usage,
     windowPinned, keepWindowHeight = false, guest = false, maxCharacters = 500, canSubmit = true, ondraftsourcechange,
@@ -68,7 +75,7 @@
   const hasResult = $derived(Boolean(translatedText) && (viewState === 'result' || viewState === 'streaming'));
   const showingPrevious = $derived(Boolean(previousTranslatedText));
   const showingEarlierResult = $derived(
-    showingPrevious || (showComposer && hasDraftChanges && viewState === 'result' && hasResult),
+    showingPrevious || (showComposer && (hasDraftChanges || draftUsesDifferentLanguages) && viewState === 'result' && hasResult),
   );
   const copyableText = $derived(previousTranslatedText || (viewState === 'result' ? translatedText : ''));
   const hasResultActions = $derived(comparisonOpen || Boolean(copyableText));
@@ -128,6 +135,7 @@
       id="translation-source"
       data-testid="translation-source-input"
       aria-describedby={guest ? 'guest-trial-notice' : undefined}
+      lang={busy ? sourceLanguageTag : draftSourceLanguageTag}
       dir="auto"
       autocomplete="off"
       spellcheck="false"
@@ -171,7 +179,8 @@
 {/snippet}
 
 {#snippet resultText()}
-  <p class="translation-output" data-testid={showingPrevious ? 'previous-translation-output' : 'translation-output'}
+  <p class="aura-passage translation-output" data-testid={showingPrevious ? 'previous-translation-output' : 'translation-output'}
+    lang={showingPrevious ? previousTargetLanguageTag : targetLanguageTag}
     dir="auto">{showingPrevious ? previousTranslatedText : translatedText}</p>
 {/snippet}
 
@@ -252,7 +261,8 @@
                     </button>
                   {/if}
                 </div>
-                <p class="comparison-source" data-testid="popup-source-panel" dir="auto">{sourceText}</p>
+                <p class="aura-passage comparison-source" data-testid="popup-source-panel"
+                  lang={sourceLanguageTag} dir="auto">{sourceText}</p>
               {/if}
             </div>
           </section>
@@ -469,7 +479,6 @@
     line-height: 1.65;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    user-select: text;
   }
   .comparison-open textarea {
     min-height: 130px;
@@ -511,7 +520,6 @@
     line-height: 1.65;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    user-select: text;
   }
   .translation-output::selection, textarea::selection {
     background: var(--color-aura-accent-soft);
