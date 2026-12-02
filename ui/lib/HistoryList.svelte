@@ -17,6 +17,7 @@
   let { entries, oncopy, onretry, ondelete, onclear }: Props = $props();
 
   const CLEAR_CONFIRM_TIMEOUT_MS = 5000;
+  const PREVIEW_LIMIT = 240;
   let confirmingClear = $state(false);
   let expandedEntryId = $state<string | null>(null);
   let searchQuery = $state('');
@@ -79,6 +80,15 @@
 
   function toggleDetails(entryId: string) {
     expandedEntryId = expandedEntryId === entryId ? null : entryId;
+  }
+
+  function sourcePreview(text: string): string {
+    if (text.length <= PREVIEW_LIMIT) return text;
+
+    const lastCodeUnit = text.charCodeAt(PREVIEW_LIMIT - 1);
+    const endsWithHighSurrogate = lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff;
+    const end = endsWithHighSurrogate ? PREVIEW_LIMIT - 1 : PREVIEW_LIMIT;
+    return `${text.slice(0, end)}…`;
   }
 
   function providerLabel(provider: string) {
@@ -208,7 +218,7 @@
                 {/if}
               </div>
               <p class="mt-2 truncate text-sm text-aura-text select-text" lang={languageTag(entry.source_lang)} dir="auto">
-                {entry.source_text}
+                {sourcePreview(entry.source_text)}
               </p>
             </div>
 

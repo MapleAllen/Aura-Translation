@@ -60,6 +60,31 @@ describe('HistoryList operator log view', () => {
     expect(screen.queryByTestId('history-details-entry-1')).not.toBeInTheDocument();
   });
 
+  it('bounds the preview without splitting an emoji or shortening search and actions', async () => {
+    const prefix = 'ع'.repeat(239);
+    const source = `${prefix}📖 مذكرة المتابعة`;
+    const translation = 'Follow-up notes\n'.repeat(100);
+    const oncopy = vi.fn();
+    const onretry = vi.fn();
+    render(HistoryList, {
+      entries: [{ ...sampleEntry, source_text: source, translated_text: translation, source_lang: 'Arabic' }],
+      oncopy,
+      onretry,
+    });
+
+    expect(screen.getByText(`${prefix}…`)).toHaveAttribute('dir', 'auto');
+    expect(screen.queryByText(source)).not.toBeInTheDocument();
+
+    await fireEvent.input(screen.getByTestId('history-search'), { target: { value: 'مذكرة' } });
+    await fireEvent.click(screen.getByTestId('history-toggle-entry-1'));
+    expect(within(screen.getByTestId('history-details-entry-1')).getByText(source)).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByTestId('history-copy-entry-1'));
+    expect(oncopy).toHaveBeenCalledWith(translation);
+    await fireEvent.click(screen.getByTestId('history-retry-entry-1'));
+    expect(onretry).toHaveBeenCalledWith('entry-1', true);
+  });
+
   it('uses the stored languages and keeps multilingual text exact when copied', async () => {
     const source = 'يرجى مراجعة التقرير (PR-42).';
     const result = 'Check the report (PR-42).\nثم أرسل النتيجة.';
