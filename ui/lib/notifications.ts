@@ -58,16 +58,6 @@ export function createHotkeyConflictNotification(
   };
 }
 
-export function createTranslationErrorNotification(message: string): AppNotification {
-  return {
-    id: nextNotificationId('translation'),
-    kind: 'error',
-    title: '翻译失败',
-    message,
-    scope: 'global',
-  };
-}
-
 export function createAuraGuardNotification(reason: string): AppNotification {
   return {
     id: nextNotificationId('aura-guard'),

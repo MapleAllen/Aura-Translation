@@ -13,7 +13,6 @@
   import {
     createAuraGuardNotification,
     createDaemonErrorNotification,
-    createTranslationErrorNotification,
     formatTranslationError,
     type AppNotification,
     type AuraGuardBlockedPayload,
@@ -131,20 +130,20 @@
     }
   }
 
-  async function loadConfig() {
+  async function loadConfig({ notifyOnFailure = true } = {}) {
     try {
       const loaded = await invoke<AppConfig>('get_config');
       config = cloneAppConfig(loaded);
       return config;
     } catch (e) {
       console.error('Failed to load config:', e);
-      pushNotification(
-        createDaemonErrorNotification({
+      if (notifyOnFailure) {
+        pushNotification(createDaemonErrorNotification({
           code: 'config-load-failed',
           message: '无法从桌面后端加载本地 Aura 配置。',
           recoverable: true,
-        }),
-      );
+        }));
+      }
       return null;
     }
   }
@@ -154,12 +153,10 @@
   }
 
   function showTranslationFailure(rawMessage: unknown) {
-    const message = formatTranslationError(rawMessage);
     retryAttempt = null;
     translationUsage = null;
     appState = 'error';
-    errorMessage = message;
-    pushNotification(createTranslationErrorNotification(message));
+    errorMessage = formatTranslationError(rawMessage);
   }
 
   function guestError(error: unknown) {
@@ -267,7 +264,7 @@
     errorMessage = '';
     lastRequestConfig = null;
     appState = 'idle';
-    userResizedHeight = null;
+    if (!preservePosition) userResizedHeight = null;
     requestedHeight = null;
     showBubble();
     await openEditor();
@@ -436,11 +433,13 @@
     rememberPreviousTranslation();
     void cancelCurrentTranslation();
     showBubble();
+    if (editorOpen) popupElement?.querySelector('textarea')?.focus({ preventScroll: true });
     await startTranslation(cloneAppConfig(lastRequestConfig ?? config), draftSourceText);
   }
 
   function resetDraftSource() {
     draftSourceText = previousSourceText;
+    popupElement?.querySelector('textarea')?.focus({ preventScroll: true });
   }
 
   async function pasteDraftSource() {
@@ -671,7 +670,7 @@
           requestedHeight = null;
           showPendingTranslation(text);
           showBubble();
-          const loadedConfig = await loadConfig();
+          const loadedConfig = await loadConfig({ notifyOnFailure: false });
           if (!loadedConfig || !isCurrentRequest(requestId)) {
             // The backend reserved this request before emitting it. Abandoning the dispatch here
             // must release that reservation.
@@ -919,6 +918,7 @@
         {hasDraftChanges}
         usage={translationUsage}
         windowPinned={config.window_pinned}
+        keepWindowHeight={config.window_pinned || userResizedHeight !== null || comparisonOpen}
         guest={guestMode}
         maxCharacters={guestMaxCharacters}
         canSubmit={!guestMode || guestAvailable}

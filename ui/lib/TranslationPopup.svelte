@@ -19,6 +19,7 @@
     hasDraftChanges: boolean;
     usage: TranslationUsage | null;
     windowPinned: boolean;
+    keepWindowHeight?: boolean;
     guest?: boolean;
     maxCharacters?: number;
     canSubmit?: boolean;
@@ -41,7 +42,7 @@
     viewState, sourceText, draftSourceText, sourceLangLabel, targetLangLabel, providerLabel,
     modelLabel, retryAttempt, translatedText, previousTranslatedText = '', errorMessage, showComposer,
     comparisonOpen = false, hasDraftChanges, usage,
-    windowPinned, guest = false, maxCharacters = 500, canSubmit = true, ondraftsourcechange,
+    windowPinned, keepWindowHeight = false, guest = false, maxCharacters = 500, canSubmit = true, ondraftsourcechange,
     onpastesource, ontranslatedraft, onresetdraft, onopeneditor, onstartnew, ontogglecomparison,
     onopensettings, onTogglePinned,
     onretry, oncancel, ondismiss, oncopy,
@@ -50,10 +51,16 @@
   let detailsExpanded = $state(false);
   let copiedResult = $state<{ text: string; previous: boolean } | null>(null);
   let viewportWidth = $state(0);
+  let viewportHeight = $state(0);
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
   const busy = $derived(viewState === 'loading' || viewState === 'streaming');
   const canCancel = $derived(busy && !guest && Boolean(oncancel));
+  const editingPersonal = $derived(showComposer && !guest);
+  const showDraftSubmit = $derived(editingPersonal && !busy);
+  const showEditorError = $derived(editingPersonal && viewState === 'error');
+  const errorInHeader = $derived(showEditorError && keepWindowHeight && viewportHeight > 0 && viewportHeight < 180);
+  const requestErrorMessage = $derived(errorMessage || '翻译失败，请重试。');
   const count = $derived(guest && showComposer ? Array.from(draftSourceText.trim()).length : 0);
   const canTranslate = $derived(canSubmit && !busy && Boolean(draftSourceText.trim()) && (!guest || count <= maxCharacters));
   const hasResult = $derived(Boolean(translatedText) && (viewState === 'result' || viewState === 'streaming'));
@@ -92,15 +99,22 @@
   });
 </script>
 
-<svelte:window bind:innerWidth={viewportWidth} />
+<svelte:window bind:innerWidth={viewportWidth} bind:innerHeight={viewportHeight} />
 
 {#snippet sourceEditor()}
   <div class="composer">
     <div class="input-heading">
       <label for="translation-source">原文</label>
       {#if isGuestIntro}<span class="auxiliary">{direction}</span>{/if}
-      {#if onpastesource}
-        <button class="text-button" type="button" onclick={onpastesource} disabled={busy}>粘贴原文</button>
+      {#if onpastesource || (!guest && hasDraftChanges && sourceText && !busy)}
+        <div class="source-actions">
+          {#if !guest && hasDraftChanges && sourceText && !busy}
+            <button class="text-button" type="button" onclick={onresetdraft}>还原</button>
+          {/if}
+          {#if onpastesource}
+            <button class="text-button" type="button" onclick={onpastesource} disabled={busy}>粘贴原文</button>
+          {/if}
+        </div>
       {/if}
     </div>
     <textarea
@@ -130,18 +144,21 @@
         <p id="guest-trial-notice">提交试译后，这段原文会发送到 Aura 在线试译服务。</p>
         <span class:over-limit={count > maxCharacters}>{count} / {maxCharacters}</span>
       </div>
-    {/if}
-    {#if !canCancel}
       <div class="compose-actions">
-        {#if !guest && hasDraftChanges && sourceText}
-          <button class="text-button" type="button" onclick={onresetdraft} disabled={busy}>还原</button>
-        {/if}
         <span class="shortcut auxiliary">Cmd/Ctrl+Enter</span>
-        <button class="action-button" type="button" data-testid={guest ? 'guest-trial-submit' : undefined}
-          onclick={ontranslatedraft} disabled={!canTranslate}>
-          {guest ? '试译' : sourceText ? '重新翻译全文' : '翻译全文'}
-        </button>
+        <button class="action-button" type="button" data-testid="guest-trial-submit"
+          onclick={ontranslatedraft} disabled={!canTranslate}>试译</button>
       </div>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet requestError()}
+  <div class="error-state" role="alert" data-testid={guest ? 'guest-trial-error' : undefined}>
+    <p>{requestErrorMessage}</p>
+    {#if !showComposer}
+      <button class="text-button" type="button" data-testid="try-again-button"
+        onclick={onretry} disabled={!draftSourceText.trim()}>重试</button>
     {/if}
   </div>
 {/snippet}
@@ -151,14 +168,8 @@
     <div class="state-row" role="status" data-testid="popup-loading-state">
       <span>{retryAttempt === null ? '正在翻译…' : `正在重试（${retryAttempt}/3）…`}</span>
     </div>
-  {:else if viewState === 'error'}
-    <div class="error-state" role="alert" data-testid={guest ? 'guest-trial-error' : undefined}>
-      <p>{errorMessage || '翻译失败，请重试。'}</p>
-      {#if !showComposer}
-        <button class="text-button" type="button" data-testid="try-again-button"
-          onclick={onretry} disabled={!draftSourceText.trim()}>重试</button>
-      {/if}
-    </div>
+  {:else if viewState === 'error' && !showEditorError}
+    {@render requestError()}
   {/if}
   {#if showingPrevious}
     <div class="previous-result">
@@ -177,10 +188,15 @@
   {/if}
 {/snippet}
 
-<section class="translation-panel" class:comparison-open={comparisonOpen} data-translation-frame aria-label={guest ? 'Aura 在线试译' : 'Aura 翻译'}>
-  <header class="translation-header" data-testid="popup-status-bar">
-    <div class="translation-heading" data-tauri-drag-region data-testid="window-drag-handle" title="拖动窗口">
-      {#if isGuestIntro}
+<section class="translation-panel" class:comparison-open={comparisonOpen}
+  class:constrained-editor={editingPersonal && keepWindowHeight}
+  data-translation-frame aria-label={guest ? 'Aura 在线试译' : 'Aura 翻译'}>
+  <header class="translation-header" class:has-error={errorInHeader} data-testid="popup-status-bar">
+    <div class="translation-heading" data-tauri-drag-region data-testid="window-drag-handle"
+      title={errorInHeader ? requestErrorMessage : '拖动窗口'}>
+      {#if errorInHeader}
+        <p class="heading-error" data-tauri-drag-region role="alert">{requestErrorMessage}</p>
+      {:else if isGuestIntro}
         <h1 data-tauri-drag-region data-testid="guest-trial-title">试译一段文字</h1>
       {:else}
         <span class="language-direction" data-tauri-drag-region data-testid="popup-context-row">{direction}</span>
@@ -243,7 +259,11 @@
     </div>
   </div>
 
-  {#if hasResultActions || canCancel}
+  {#if showEditorError && !errorInHeader}
+    <div class="editor-error">{@render requestError()}</div>
+  {/if}
+
+  {#if hasResultActions || canCancel || showDraftSubmit}
     <footer class="translation-footer" data-testid="popup-result-actions">
       <div class="secondary-actions">
         {#if canCancel}
@@ -267,12 +287,26 @@
         {#if guest && onopensettings}
           <button class="text-button" type="button" onclick={onopensettings}>服务设置</button>
         {/if}
+        {#if showDraftSubmit && !hasResultActions}
+          <span class="auxiliary">Cmd/Ctrl+Enter</span>
+        {/if}
       </div>
-      {#if copyableText}
-        <button class="action-button copy-action" type="button" data-testid="copy-translation"
-          aria-label={showingPrevious ? '复制上次译文' : undefined} onclick={copy}>
-          {copied ? '已复制' : `复制${resultLabel}`}
-        </button>
+      {#if copyableText || showDraftSubmit}
+        <div class="primary-actions">
+          {#if copyableText}
+            <button class="copy-action" class:action-button={!showDraftSubmit} class:text-button={showDraftSubmit}
+              type="button" data-testid="copy-translation"
+              aria-label={showingPrevious ? '复制上次译文' : undefined} onclick={copy}>
+              {copied ? '已复制' : `复制${resultLabel}`}
+            </button>
+          {/if}
+          {#if showDraftSubmit}
+            <button class="action-button" type="button" aria-keyshortcuts="Control+Enter Meta+Enter"
+              title="Cmd/Ctrl+Enter" onclick={ontranslatedraft} disabled={!canTranslate}>
+              {sourceText ? '重新翻译全文' : '翻译全文'}
+            </button>
+          {/if}
+        </div>
       {/if}
       <span class="sr-only" role="status">{copied ? `${resultLabel}已复制到剪贴板` : ''}</span>
     </footer>
@@ -309,6 +343,9 @@
   .translation-header {
     border-bottom: 1px solid var(--color-aura-border);
   }
+  .translation-header.has-error {
+    background: var(--color-aura-danger-surface);
+  }
   .translation-heading {
     min-width: 0;
     flex: 1;
@@ -330,7 +367,17 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .window-actions, .secondary-actions, .input-heading, .compose-actions {
+  .heading-error {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+    line-height: 1.35;
+  }
+  .window-actions, .secondary-actions, .primary-actions, .input-heading, .source-actions, .compose-actions {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -572,6 +619,32 @@
     background: var(--color-aura-danger-surface);
     font-size: 13px;
     line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .editor-error {
+    flex: none;
+    max-height: min(5rem, 28vh);
+    margin: 0 14px 6px;
+    overflow: auto;
+  }
+  @media (max-height: 220px) {
+    .constrained-editor .translation-header,
+    .constrained-editor .translation-footer,
+    .constrained-editor .editor-error .error-state {
+      padding-block: 4px;
+    }
+    .constrained-editor:not(.comparison-open) .translation-content,
+    .constrained-editor .pane-scroll {
+      padding-block: 6px;
+    }
+    .constrained-editor .composer {
+      gap: 4px;
+    }
+    .constrained-editor textarea {
+      height: 3.5rem;
+      min-height: 3.5rem;
+      padding: 6px 8px;
+    }
   }
   @media (prefers-color-scheme:dark) {
     .translation-panel {

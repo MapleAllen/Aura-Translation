@@ -439,7 +439,7 @@ describe('translation window empty entry', () => {
     emit('translation-done', { request_id: requestId });
 
     expect(await screen.findByRole('button', { name: '重试' })).toBeEnabled();
-    expect(screen.getAllByText('翻译服务未返回译文。请重试。').length).toBeGreaterThan(0);
+    expect(screen.getByRole('alert')).toHaveTextContent('翻译服务未返回译文。请重试。');
     expect(screen.queryByRole('button', { name: '复制译文' })).not.toBeInTheDocument();
   });
 
@@ -487,8 +487,9 @@ describe('translation window empty entry', () => {
     expect(screen.getByText('第一份草稿。')).toBeInTheDocument();
 
     if (mode === 'guest') pending.reject?.({ code: 'rate_limited' });
-    else emit('translation-error', { request_id: requestId, message: 'Network failure' });
+    else emit('translation-error', { request_id: requestId, message: 'Provider request timed out after 45s' });
     await screen.findByRole('button', { name: '复制上次译文' });
+    expect(screen.getByRole('alert')).toHaveTextContent(mode === 'guest' ? '试译过于频繁' : '服务商请求超时');
     await fireEvent.click(screen.getByRole('button', { name: '收起对照' }));
 
     const compactEditor = await screen.findByRole('textbox', { name: '原文' });
@@ -497,12 +498,15 @@ describe('translation window empty entry', () => {
     await fireEvent.click(screen.getByRole('button', { name: '复制上次译文' }));
     expect(invokeMock).toHaveBeenCalledWith('copy_result_to_clipboard', { text: '第一份草稿。' });
 
-    await fireEvent.keyDown(compactEditor, { key: 'Enter', ctrlKey: true });
+    if (mode === 'guest') await fireEvent.keyDown(compactEditor, { key: 'Enter', ctrlKey: true });
+    else await fireEvent.click(screen.getByRole('button', { name: '重新翻译全文' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     complete('修正后的草稿。');
     expect(await screen.findByText('修正后的草稿。')).toBeInTheDocument();
     expect(screen.queryByText('第一份草稿。')).not.toBeInTheDocument();
     expect(screen.queryByRole('textbox', { name: '原文' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '复制译文' })).toBeInTheDocument();
+    if (mode === 'provider') expect(screen.getByRole('region', { name: '译文' })).toHaveFocus();
   });
 
   it('starts a guest request only on submit, preserves a failed draft and copies from a compact result', async () => {

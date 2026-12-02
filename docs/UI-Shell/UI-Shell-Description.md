@@ -45,9 +45,14 @@ Tauri creates the hidden translation window during startup and lazily creates th
 - When unpinned, the backend repositions the bubble above the cursor and clamps it to the current monitor work area.
 - When pinned, the bubble stops auto-hiding on blur and persists its dragged size and position.
 - The source is editable whether or not the window is pinned; pinning only controls whether the
-  window survives losing focus. Edits re-translate with `Cmd/Ctrl+Enter`.
+  window survives losing focus. The source editor keeps its submit action visible in the footer
+  at any supported height. `Cmd/Ctrl+Enter` submits from the keyboard.
+- Translation failures appear beside the current task and clear when the next request starts.
+  In a short fixed-height editor, the title bar shows the failure and leaves space for the source.
+  System notifications for background requests still follow the notification setting.
 - After the user drags the window to a size they chose, auto-fitting stops until new text arrives,
-  so content does not keep re-claiming the height.
+  so content does not keep re-claiming the height. Starting a new draft from a result keeps the
+  current manually adjusted height.
 - The translation and its copy action are the visual subject. Language direction, provider, model,
   and token usage sit behind a `详情` toggle, and the source text behind `查看原文`.
 - Result actions rely on explicit copy; source-app paste-back is no longer part of the UI shell.

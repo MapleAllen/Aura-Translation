@@ -125,16 +125,35 @@ describe('TranslationPopup', () => {
 
   it('shows the cross-platform composer shortcut hint', () => {
     renderPopup({
-      viewState: 'result',
-      sourceText: 'Original text',
       draftSourceText: 'Original text',
-      translatedText: '翻译结果',
       showComposer: true,
-      hasDraftChanges: false,
       windowPinned: true,
     });
 
     expect(screen.getByText(/Cmd\/Ctrl\+Enter/)).toBeInTheDocument();
+  });
+
+  it('keeps an error and retry visible without adding a row to the shortest fixed editor', () => {
+    vi.stubGlobal('innerHeight', 156);
+    try {
+      renderPopup({
+        viewState: 'error',
+        sourceText: 'Original text',
+        draftSourceText: 'Original text',
+        errorMessage: '服务商拒绝了本次请求。',
+        showComposer: true,
+        windowPinned: true,
+        keepWindowHeight: true,
+      });
+
+      expect(screen.getByTestId('popup-status-bar')).toContainElement(screen.getByRole('alert'));
+      expect(screen.getByRole('textbox', { name: '原文' })).toHaveValue('Original text');
+      expect(screen.getByTestId('popup-result-actions')).toContainElement(
+        screen.getByRole('button', { name: '重新翻译全文' }),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('reuses the shared surface for loading and streaming states', () => {
@@ -259,7 +278,11 @@ describe('TranslationPopup', () => {
     });
     expect(ondraftsourcechange).toHaveBeenCalledWith('Edited again');
 
-    await fireEvent.click(screen.getByRole('button', { name: /重新翻译全文/ }));
+    const submit = screen.getByRole('button', { name: /重新翻译全文/ });
+    expect(screen.getByTestId('popup-result-actions')).toContainElement(submit);
+    expect(submit).toHaveAttribute('aria-keyshortcuts', 'Control+Enter Meta+Enter');
+    expect(screen.getByTestId('popup-result-actions')).toContainElement(screen.getByTestId('copy-translation'));
+    await fireEvent.click(submit);
     expect(ontranslatedraft).toHaveBeenCalledTimes(1);
 
     await fireEvent.click(screen.getByRole('button', { name: /还原/ }));
