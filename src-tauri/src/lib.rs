@@ -1691,14 +1691,24 @@ impl WindowHandoff {
         payload: S,
         ticket: Option<DispatchTicket>,
     ) -> Result<bool, String> {
+        self.emit_when(event, payload, ticket, |_| true).await
+    }
+
+    async fn emit_when<S: Serialize + Clone + Send + 'static>(
+        &self,
+        event: &'static str,
+        payload: S,
+        ticket: Option<DispatchTicket>,
+        accepts_visibility: fn(bool) -> bool,
+    ) -> Result<bool, String> {
         let window = self.window.clone();
         let lifetime = self.lifetime.clone();
         let (sender, receiver) = oneshot::channel();
         self.window
             .run_on_main_thread(move || {
-                // Emitting by label must happen in the same native turn as checking its lifetime.
+                // Check the native window and deliver the event in the same GUI turn.
                 let result = if lifetime.accepts_handoff()
-                    && window.is_visible().is_ok()
+                    && window.is_visible().is_ok_and(accepts_visibility)
                     && ticket.is_none_or(|ticket| ticket.can_dispatch(&lifetime))
                 {
                     window
@@ -2837,7 +2847,9 @@ async fn handle_hotkey_pressed(app: AppHandle) {
             // Collapsing must not cancel in-flight work: the request finishes quietly.
             invalidate_translation_blur(&handoff.window);
             if handoff.window.hide().is_ok() {
-                let _ = handoff.emit("translation-soft-collapsed", (), None).await;
+                let _ = handoff
+                    .emit_when("translation-soft-collapsed", (), None, |visible| !visible)
+                    .await;
             }
         }
         interaction::HotkeyOutcome::Recall => {

@@ -150,20 +150,47 @@ describe('translation window empty entry', () => {
 
     await fireEvent.input(editor, { target: { value: 'Temporary edit' } });
     await fireEvent.input(editor, { target: { value: '' } });
-    let reportVisibility!: (visible: boolean) => void;
-    isVisibleMock.mockImplementationOnce(() => new Promise<boolean>((resolve) => { reportVisibility = resolve; }));
     emit('translation-soft-collapsed');
-    emit('show-existing-translation');
-    reportVisibility(false);
     await tick();
-    expect(invokeMock).not.toHaveBeenCalledWith('set_automatic_clipboard_blocked', { blocked: false, revision: 2 });
+    expect(invokeMock).toHaveBeenCalledWith('set_automatic_clipboard_blocked', { blocked: false, revision: 2 });
+    expect(editor).not.toHaveFocus();
 
-    isVisibleMock.mockResolvedValue(false);
-    emit('translation-soft-collapsed');
+    emit('show-existing-translation');
+    await vi.waitFor(() => expect(editor).toHaveFocus());
     await vi.waitFor(() => expect(invokeMock.mock.calls.filter(([command]) => command === 'set_automatic_clipboard_blocked')).toEqual([
       ['set_automatic_clipboard_blocked', { blocked: true, revision: 1 }],
       ['set_automatic_clipboard_blocked', { blocked: false, revision: 2 }],
+      ['set_automatic_clipboard_blocked', { blocked: true, revision: 3 }],
     ]));
+    expect(editor).toHaveValue('');
+    expect(isVisibleMock).not.toHaveBeenCalled();
+  });
+
+  it('updates ordinary result visibility over soft collapse and recall without querying it', async () => {
+    let requestId = 0;
+    invokeMock.mockImplementation(async (command: string, request?: { requestId: number }) => {
+      if (command === 'get_config') return baseConfig;
+      if (command === 'translate_text' && request) requestId = request.requestId;
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    triggerClipboardTranslation('Keep this result across recalls.', 1);
+    await vi.waitFor(() => expect(requestId).toBeGreaterThan(0));
+    emit('translation-chunk', { request_id: requestId, content: '可反复召回的译文。' });
+    emit('translation-done', { request_id: requestId });
+    expect(await screen.findByRole('button', { name: '新翻译' })).toBeEnabled();
+
+    for (let cycle = 0; cycle < 2; cycle += 1) {
+      emit('translation-soft-collapsed');
+      await tick();
+      expect(screen.queryByRole('button', { name: '新翻译' })).not.toBeInTheDocument();
+      emit('show-existing-translation');
+      expect(await screen.findByRole('button', { name: '新翻译' })).toBeEnabled();
+      expect(screen.getByTestId('translation-output')).toHaveTextContent('可反复召回的译文。');
+    }
+    expect(isVisibleMock).not.toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalledWith('cancel_translate', expect.anything());
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'translate_text')).toHaveLength(1);
   });
 
   it('keeps an unsent comparison edit both collapsed and hidden when automatic clipboard events arrive', async () => {

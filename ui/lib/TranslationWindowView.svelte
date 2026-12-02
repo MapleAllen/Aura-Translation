@@ -870,13 +870,8 @@
       );
 
       unlisteners.push(
-        await listen('translation-soft-collapsed', async () => {
-          const revision = visibilityRevision;
-          try {
-            if (!(await appWindow.isVisible()) && revision === visibilityRevision) visible = false;
-          } catch (error) {
-            console.error('Failed to check the collapsed translation window:', error);
-          }
+        await listen('translation-soft-collapsed', () => {
+          visible = false;
         }),
       );
 
