@@ -15,6 +15,7 @@ vite.config.ts.timestamp-*
 
 # Release artifacts and local evidence
 /artifacts/
+/scripts/release/__pycache__/
 
 # User configuration and local environment
 aura-config.json
