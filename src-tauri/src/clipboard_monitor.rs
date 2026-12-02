@@ -7,7 +7,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::interaction::{self, ClipboardRunState};
-use crate::{aura_guard, current_config, RuntimeState};
+use crate::{aura_guard, automatic_clipboard_guard, current_config, DispatchOrigin, RuntimeState};
 
 /// Clipboard poll cadence while automatic translation is enabled.
 const CLIPBOARD_POLL_ENABLED: Duration = Duration::from_millis(275);
@@ -56,6 +56,7 @@ pub fn spawn(app: &AppHandle) {
             .clone();
         let mut resume = interaction::ClipboardResumeState::default();
         let mut last_observed_text = None;
+        let mut previous_editor_resume = None;
 
         loop {
             wait_for_tick(&app_handle, &config_changed).await;
@@ -63,8 +64,17 @@ pub fn spawn(app: &AppHandle) {
             // Observe the clipboard only while automatic translation is enabled and a personal
             // provider is configured. Guest requests are submitted explicitly from the editor.
             let config = current_config(&app_handle);
+            let (editor_blocked, editor_resume) = automatic_clipboard_guard(&app_handle);
+            if previous_editor_resume != Some(editor_resume) {
+                // A complete edit can occur between monitor ticks. Resume with a baseline even
+                // when the monitor never saw the protected editor itself.
+                resume.tick(false);
+                previous_editor_resume = Some(editor_resume);
+            }
 
-            match resume.tick(config.aura_mode_enabled && interaction::is_ready(&config)) {
+            match resume
+                .tick(config.aura_mode_enabled && interaction::is_ready(&config) && !editor_blocked)
+            {
                 ClipboardRunState::Paused => continue,
                 ClipboardRunState::ResumeBaseline => {
                     // Establish the baseline without dispatching text copied during the pause.
@@ -93,6 +103,9 @@ pub fn spawn(app: &AppHandle) {
             if text.is_empty() || (sequence.is_none() && text_unchanged) {
                 continue;
             }
+            if automatic_clipboard_guard(&app_handle) != (false, editor_resume) {
+                continue;
+            }
 
             if config.aura_guard_enabled {
                 if let Some(block) = aura_guard::detect_sensitive_clipboard(&text) {
@@ -112,12 +125,17 @@ pub fn spawn(app: &AppHandle) {
                 continue;
             }
 
-            runtime.clipboard.last_dispatched_text = Some(text.clone());
             drop(runtime);
 
             let identity = interaction::RequestIdentity::from_config(&text, &config);
             // Preserve clipboard observation order. Only the handoff waits for frontend readiness.
-            match crate::prepare_reserved_translation(&app_handle, identity).await {
+            match crate::prepare_reserved_translation(
+                &app_handle,
+                identity,
+                DispatchOrigin::Automatic(editor_resume),
+            )
+            .await
+            {
                 Ok(Some((handoff, ticket))) => {
                     let app_clone = app_handle.clone();
                     tauri::async_runtime::spawn(async move {

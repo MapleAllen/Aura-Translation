@@ -77,6 +77,11 @@ pause/resume transition:
 text may be dispatched — `Skip` for Aura Guard suppressions, self-copies, and already-dispatched
 text, `Dispatch` otherwise.
 
+Automatic clipboard requests give priority to an open editor, a retained draft, and a translation
+the user started explicitly. The monitor consumes clipboard changes during that time without
+queuing requests. The popup checks again before accepting an automatic dispatch, so a late dispatch
+cannot clear the draft. An explicit hotkey or history action continues to follow its own rules.
+
 The resume baseline exists because of a defect the first implementation shipped. The monitor used
 to clear its stored sequence while paused; since nothing samples the pasteboard in that state, the
 stored number was unknown on resume, so the very next sample always looked like a fresh clipboard

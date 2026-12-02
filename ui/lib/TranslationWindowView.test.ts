@@ -6,6 +6,7 @@ import TranslationWindowView from './TranslationWindowView.svelte';
 const invokeMock = vi.fn();
 const listenMock = vi.fn();
 const closeRequestedMock = vi.fn();
+const isVisibleMock = vi.fn();
 
 type Listener = { event: string; handler: (payload: unknown) => void };
 
@@ -30,6 +31,10 @@ function triggerClipboardTranslation(text: string, dispatchId: number) {
   emit('trigger-translate', { text, dispatch_id: dispatchId });
 }
 
+function triggerAutomaticTranslation(text: string, dispatchId: number) {
+  emit('trigger-translate', { text, dispatch_id: dispatchId, automatic: true });
+}
+
 vi.mock('@tauri-apps/api/event', () => ({
   listen: (...args: unknown[]) => listenMock(...args),
 }));
@@ -38,6 +43,7 @@ vi.mock('@tauri-apps/api/window', () => ({
   currentMonitor: async () => null,
   getCurrentWindow: () => ({
     label: 'translation',
+    isVisible: () => isVisibleMock(),
     onCloseRequested: (...args: unknown[]) => closeRequestedMock(...args),
     onMoved: vi.fn().mockResolvedValue(() => {}),
     onResized: vi.fn().mockResolvedValue(() => {}),
@@ -82,12 +88,14 @@ describe('translation window empty entry', () => {
     invokeMock.mockReset();
     listenMock.mockReset();
     closeRequestedMock.mockReset().mockResolvedValue(() => {});
+    isVisibleMock.mockReset().mockResolvedValue(true);
 
     invokeMock.mockImplementation((command: string) => {
       switch (command) {
         case 'get_config':
           return Promise.resolve(baseConfig);
         case 'mark_ui_ready':
+        case 'set_automatic_clipboard_blocked':
           return Promise.resolve(undefined);
         default:
           return Promise.reject(new Error(`unmocked command in test: ${command}`));
@@ -116,6 +124,133 @@ describe('translation window empty entry', () => {
     const textarea = await screen.findByPlaceholderText('在这里输入或修改原文');
     expect(textarea).toBeInTheDocument();
     expect(textarea).toHaveValue('');
+  });
+
+  it('blocks a late automatic trigger before the visible blank editor publishes protection', async () => {
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'get_config') return baseConfig;
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    const configReads = invokeMock.mock.calls.filter(([command]) => command === 'get_config').length;
+    emit('show-empty-translation');
+    triggerAutomaticTranslation('Copied from another app.', 13);
+    expect(invokeMock).toHaveBeenCalledWith('release_request_reservation', { dispatchId: 13 });
+
+    const editor = await screen.findByRole('textbox', { name: '原文' });
+    await vi.waitFor(() => expect(editor).toHaveFocus());
+    editor.blur();
+    emit('window-blur', 1);
+    triggerAutomaticTranslation('A second copy while the editor is visible.', 14);
+    expect(invokeMock).toHaveBeenCalledWith('release_request_reservation', { dispatchId: 14 });
+    expect(editor).toHaveValue('');
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'get_config')).toHaveLength(configReads);
+    expect(invokeMock).not.toHaveBeenCalledWith('translate_text', expect.anything());
+    expect(invokeMock).not.toHaveBeenCalledWith('cancel_translate', expect.anything());
+
+    await fireEvent.input(editor, { target: { value: 'Temporary edit' } });
+    await fireEvent.input(editor, { target: { value: '' } });
+    let reportVisibility!: (visible: boolean) => void;
+    isVisibleMock.mockImplementationOnce(() => new Promise<boolean>((resolve) => { reportVisibility = resolve; }));
+    emit('translation-soft-collapsed');
+    emit('show-existing-translation');
+    reportVisibility(false);
+    await tick();
+    expect(invokeMock).not.toHaveBeenCalledWith('set_automatic_clipboard_blocked', { blocked: false, revision: 2 });
+
+    isVisibleMock.mockResolvedValue(false);
+    emit('translation-soft-collapsed');
+    await vi.waitFor(() => expect(invokeMock.mock.calls.filter(([command]) => command === 'set_automatic_clipboard_blocked')).toEqual([
+      ['set_automatic_clipboard_blocked', { blocked: true, revision: 1 }],
+      ['set_automatic_clipboard_blocked', { blocked: false, revision: 2 }],
+    ]));
+  });
+
+  it('keeps an unsent comparison edit both collapsed and hidden when automatic clipboard events arrive', async () => {
+    let requestId = 0;
+    invokeMock.mockImplementation(async (command: string, request?: { requestId: number }) => {
+      if (command === 'get_config') return baseConfig;
+      if (command === 'translate_text' && request) requestId = request.requestId;
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    triggerClipboardTranslation('The source of the old result.', 1);
+    await vi.waitFor(() => expect(requestId).toBeGreaterThan(0));
+    emit('translation-chunk', { request_id: requestId, content: '现有译文。' });
+    emit('translation-done', { request_id: requestId });
+    await fireEvent.click(await screen.findByRole('button', { name: '展开对照' }));
+    await fireEvent.click(screen.getByRole('button', { name: '编辑原文' }));
+    const editor = screen.getByRole('textbox', { name: '原文' });
+    await fireEvent.input(editor, { target: { value: 'Keep this unsent edit.' } });
+    await fireEvent.click(screen.getByRole('button', { name: '收起对照' }));
+    expect(screen.queryByRole('textbox', { name: '原文' })).not.toBeInTheDocument();
+
+    triggerAutomaticTranslation('Skip while the comparison is collapsed.', 15);
+    await fireEvent.click(screen.getByRole('button', { name: '关闭翻译窗' }));
+    triggerAutomaticTranslation('Skip while the window is hidden.', 16);
+    expect(invokeMock).toHaveBeenCalledWith('release_request_reservation', { dispatchId: 15 });
+    expect(invokeMock).toHaveBeenCalledWith('release_request_reservation', { dispatchId: 16 });
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'translate_text')).toHaveLength(1);
+    expect(invokeMock).not.toHaveBeenCalledWith('cancel_translate', expect.anything());
+
+    emit('show-existing-translation');
+    await fireEvent.click(await screen.findByRole('button', { name: '展开对照' }));
+    await fireEvent.click(screen.getByRole('button', { name: '编辑原文' }));
+    expect(screen.getByRole('textbox', { name: '原文' })).toHaveValue('Keep this unsent edit.');
+  });
+
+  it.each(['hotkey', 'history'])('protects a deliberate %s stream while newer automatic requests can replace older ones', async (origin) => {
+    const requests: { text: string; requestId: number }[] = [];
+    invokeMock.mockImplementation(async (command: string, request?: (typeof requests)[number]) => {
+      if (command === 'get_config') return baseConfig;
+      if (command === 'translate_text' && request) requests.push(request);
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    if (origin === 'history') {
+      emit('trigger-translate-with-override', { text: 'Translate this deliberately.', config: baseConfig });
+    } else {
+      triggerClipboardTranslation('Translate this deliberately.', 1);
+    }
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(screen.queryByRole('textbox', { name: '原文' })).not.toBeInTheDocument();
+    emit('translation-chunk', { request_id: requests[0].requestId, content: '主动' });
+    triggerAutomaticTranslation('Do not replace the deliberate stream.', 2);
+    expect(invokeMock).toHaveBeenCalledWith('release_request_reservation', { dispatchId: 2 });
+    expect(invokeMock).not.toHaveBeenCalledWith('cancel_translate', expect.anything());
+    expect(await screen.findByText('主动')).toBeInTheDocument();
+    emit('translation-done', { request_id: requests[0].requestId });
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('set_automatic_clipboard_blocked', {
+      blocked: false, revision: 2,
+    }));
+
+    triggerAutomaticTranslation('The first automatic source.', 3);
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    triggerAutomaticTranslation('The newer automatic source.', 4);
+    await vi.waitFor(() => expect(requests).toHaveLength(3));
+    expect(requests.map(({ text }) => text)).toEqual([
+      'Translate this deliberately.', 'The first automatic source.', 'The newer automatic source.',
+    ]);
+    expect(invokeMock).toHaveBeenCalledWith('cancel_translate', { requestId: requests[1].requestId });
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'set_automatic_clipboard_blocked')).toHaveLength(2);
+  });
+
+  it('does not leave personal automatic translation blocked by a hidden cached guest example', async () => {
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'get_config') return baseConfig;
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    emit('show-guest-trial', { available: true, max_characters: 500 });
+    expect(await screen.findByTestId('guest-trial-title')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: '关闭翻译窗' }));
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('set_automatic_clipboard_blocked', {
+      blocked: false, revision: 2,
+    }));
+    triggerAutomaticTranslation('Resume personal translation.', 5);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('translate_text', expect.objectContaining({
+      text: 'Resume personal translation.', dispatchId: 5,
+    })));
   });
 
   it('changes only the window pin and applies Escape after an in-flight pin', async () => {
@@ -471,6 +606,9 @@ describe('translation window empty entry', () => {
     expect(editor).toHaveFocus();
     expect(editor).toHaveValue(source);
     expect(editor).not.toHaveAttribute('readonly');
+    triggerAutomaticTranslation('Do not overwrite the recovered editor.', 80);
+    expect(invokeMock).toHaveBeenCalledWith('release_request_reservation', { dispatchId: 80 });
+    expect(editor).toHaveValue(source);
     emit('translation-chunk', { request_id: cancelledId, content: '迟到的片段' });
     emit('translation-done', { request_id: cancelledId });
     await tick();
@@ -755,11 +893,11 @@ describe('translation window empty entry', () => {
     expect(screen.queryByRole('button', { name: '新翻译' })).not.toBeInTheDocument();
     await fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
     expect(invokeMock).not.toHaveBeenCalledWith('start_new_translation');
-    expect(invokeMock).toHaveBeenLastCalledWith('guest_trial_translate', {
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'guest_trial_translate').at(-1)).toEqual(['guest_trial_translate', {
       text: 'Send it before the meeting.',
       sourceLang: 'auto',
       targetLang: 'Chinese',
-    });
+    }]);
     await fireEvent.click(screen.getByTestId('copy-translation'));
     expect(await screen.findByRole('button', { name: '已复制' })).toBeInTheDocument();
     expect(invokeMock).toHaveBeenCalledWith('copy_result_to_clipboard', { text: '请在开会前发给我。' });

@@ -33,7 +33,10 @@
   let errorMessage = $state('');
   let notifications = $state<AppNotification[]>([]);
   let currentRequestId = $state(0);
+  let requestIsAutomatic = $state(false);
   let preparingDispatchId: number | undefined;
+  let publishedAutomaticClipboardBlocked = false;
+  let clipboardBlockRevision = 0;
   let placementSaveTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let autoSizeTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let visible = $state(false);
@@ -91,6 +94,7 @@
   type TranslationDispatchPayload = {
     text: string;
     dispatch_id: number;
+    automatic?: boolean;
   };
 
   type HistoryReplayPayload = {
@@ -114,6 +118,11 @@
   );
   const previousSourceText = $derived(previousTranslation?.source ?? translatedTextTriggerText);
   const hasDraftChanges = $derived(draftSourceText.trim() !== previousSourceText.trim());
+  const automaticClipboardBlocked = $derived.by(() =>
+    (visible && editorOpen) ||
+    (!guestMode && hasDraftChanges) ||
+    (!requestIsAutomatic && (appState === 'loading' || appState === 'streaming')),
+  );
   const canStartNew = $derived.by(() =>
     visible && !guestMode && appState === 'result' && !comparisonOpen && !editorOpen && !hasDraftChanges,
   );
@@ -244,6 +253,7 @@
 
     rememberPreviousTranslation();
     const requestId = ++currentRequestId;
+    requestIsAutomatic = false;
     translatedText = '';
     errorMessage = '';
     appState = 'loading';
@@ -393,7 +403,8 @@
     }
   }
 
-  function showPendingTranslation(text: string) {
+  function showPendingTranslation(text: string, automatic = false) {
+    requestIsAutomatic = automatic;
     translatedTextTriggerText = text;
     draftSourceText = text;
     translatedText = '';
@@ -680,6 +691,16 @@
     scheduleAutoSize();
   });
 
+  $effect(() => {
+    const blocked = automaticClipboardBlocked;
+    if (blocked === publishedAutomaticClipboardBlocked) return;
+    publishedAutomaticClipboardBlocked = blocked;
+    const revision = ++clipboardBlockRevision;
+    void invoke('set_automatic_clipboard_blocked', { blocked, revision }).catch((error) => {
+      console.error('Failed to update automatic clipboard protection:', error);
+    });
+  });
+
   onMount(() => {
     void loadConfig();
     void invoke<SystemCapabilities>('get_system_capabilities').then((capabilities) => {
@@ -696,7 +717,8 @@
         await listen<TranslationDispatchPayload>('trigger-translate', async ({ payload }) => {
           const dispatchId = payload.dispatch_id;
           const text = payload.text.trim();
-          if (!text) {
+          const automatic = payload.automatic === true;
+          if (!text || (automatic && automaticClipboardBlocked)) {
             void releaseReservation(dispatchId);
             return;
           }
@@ -713,7 +735,7 @@
           // New text: auto-fit may size the window for this content again.
           userResizedHeight = null;
           requestedHeight = null;
-          showPendingTranslation(text);
+          showPendingTranslation(text, automatic);
           showBubble();
           const loadedConfig = await loadConfig({ notifyOnFailure: false, requestId });
           // The cancellation or newer trigger already released this reservation.
@@ -843,6 +865,17 @@
             if (hidden && revision === visibilityRevision) visible = false;
           } catch (error) {
             console.error('Failed to hide the unfocused translation window:', error);
+          }
+        }),
+      );
+
+      unlisteners.push(
+        await listen('translation-soft-collapsed', async () => {
+          const revision = visibilityRevision;
+          try {
+            if (!(await appWindow.isVisible()) && revision === visibilityRevision) visible = false;
+          } catch (error) {
+            console.error('Failed to check the collapsed translation window:', error);
           }
         }),
       );

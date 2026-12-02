@@ -19,7 +19,7 @@ use capabilities::get_system_capabilities;
 use config::{ApiKeyStorage, AppConfig, Provider, WindowPlacement};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tauri::{
@@ -115,6 +115,7 @@ struct TranslationWindowGeneration(AtomicU32);
 struct UiReadyState {
     creation: Mutex<()>,
     windows: RwLock<HashMap<String, Arc<WindowState>>>,
+    automatic_clipboard_resume: AtomicU64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -122,6 +123,28 @@ struct WindowReadiness {
     ready: bool,
     destroyed: bool,
     dismissals: u64,
+    automatic_clipboard_blocked: bool,
+    automatic_clipboard_revision: u64,
+    automatic_clipboard_blocked_at: u64,
+}
+
+impl WindowReadiness {
+    fn set_automatic_clipboard_blocked(&mut self, blocked: bool, revision: u64) -> Option<bool> {
+        if revision <= self.automatic_clipboard_revision {
+            return None;
+        }
+
+        // The frontend publishes transitions only. A gap can include a whole protected
+        // interval, even if its latest native state is still unblocked.
+        let missed_transition = revision - self.automatic_clipboard_revision > 1;
+        let changed = self.automatic_clipboard_blocked != blocked;
+        self.automatic_clipboard_blocked = blocked;
+        self.automatic_clipboard_revision = revision;
+        if blocked || missed_transition {
+            self.automatic_clipboard_blocked_at = revision;
+        }
+        (changed || missed_transition).then_some(blocked)
+    }
 }
 
 struct WindowState {
@@ -216,6 +239,29 @@ struct WindowHandoff {
 struct DispatchTicket {
     id: u32,
     active: Arc<AtomicBool>,
+    automatic_clipboard_revision: Option<u64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DispatchOrigin {
+    Explicit,
+    Automatic(u64),
+}
+
+impl DispatchTicket {
+    fn is_automatic(&self) -> bool {
+        self.automatic_clipboard_revision.is_some()
+    }
+
+    fn can_dispatch(&self, lifetime: &WindowLifetime) -> bool {
+        self.active.load(Ordering::SeqCst)
+            && lifetime.accepts_handoff()
+            && self.automatic_clipboard_revision.is_none_or(|revision| {
+                let state = lifetime.window.readiness.borrow();
+                !state.automatic_clipboard_blocked
+                    && state.automatic_clipboard_blocked_at == revision
+            })
+    }
 }
 
 struct PendingDispatch {
@@ -240,6 +286,7 @@ async fn reserve_request_identity(
     app: &AppHandle,
     identity: interaction::RequestIdentity,
     lifetime: &WindowLifetime,
+    origin: DispatchOrigin,
 ) -> Result<Option<DispatchTicket>, String> {
     let runtime = app
         .try_state::<RuntimeState>()
@@ -248,9 +295,31 @@ async fn reserve_request_identity(
         .clone();
 
     let mut state = runtime.lock().await;
+    if let DispatchOrigin::Automatic(observed_resume) = origin {
+        if app
+            .state::<UiReadyState>()
+            .automatic_clipboard_resume
+            .load(Ordering::SeqCst)
+            != observed_resume
+        {
+            return Ok(None);
+        }
+    }
     let text = identity.text.clone();
-    let ticket = state.translation.reserve(identity, lifetime);
-    if ticket.is_some() {
+    let ticket = state.translation.reserve(identity, lifetime, origin);
+    if let (DispatchOrigin::Automatic(observed_resume), Some(ticket)) = (origin, ticket.as_ref()) {
+        // A full block-and-resume can land while reserve takes the per-window revision.
+        if app
+            .state::<UiReadyState>()
+            .automatic_clipboard_resume
+            .load(Ordering::SeqCst)
+            != observed_resume
+        {
+            state.translation.release(ticket.id);
+            return Ok(None);
+        }
+    }
+    if ticket.is_some() && origin == DispatchOrigin::Explicit {
         state.clipboard.last_dispatched_text = Some(text);
     }
     Ok(ticket)
@@ -292,7 +361,17 @@ async fn record_request_identity(
 
     let mut state = runtime.lock().await;
     Ok(registration
-        .while_active(|| state.translation.record(identity, dispatch_id, lifetime))
+        .while_active(|| {
+            let text = identity.text.clone();
+            match state.translation.record(identity, dispatch_id, lifetime) {
+                Some(true) => {
+                    state.clipboard.last_dispatched_text = Some(text);
+                    true
+                }
+                Some(false) => true,
+                None => false,
+            }
+        })
         .unwrap_or(false))
 }
 
@@ -333,12 +412,35 @@ impl TranslationRuntimeState {
         &mut self,
         identity: interaction::RequestIdentity,
         lifetime: &WindowLifetime,
+        origin: DispatchOrigin,
     ) -> Option<DispatchTicket> {
+        let automatic_clipboard_revision = match origin {
+            DispatchOrigin::Explicit => None,
+            DispatchOrigin::Automatic(_) => {
+                let readiness = lifetime.window.readiness.borrow();
+                if readiness.automatic_clipboard_blocked {
+                    return None;
+                }
+                Some(readiness.automatic_clipboard_blocked_at)
+            }
+        };
+        let pending = self.pending.as_ref().filter(|pending| {
+            pending.lifetime.same_window(lifetime) && pending.ticket.can_dispatch(&pending.lifetime)
+        });
+        let pending_automatic_id = pending
+            .filter(|pending| pending.ticket.is_automatic())
+            .map(|pending| pending.ticket.id);
+        if automatic_clipboard_revision.is_some()
+            && pending.is_some()
+            && pending_automatic_id.is_none()
+        {
+            return None;
+        }
+
         if interaction::reserve_identity(
-            self.pending
-                .as_ref()
+            pending
                 .filter(|pending| {
-                    pending.lifetime.same_window(lifetime) && pending.lifetime.accepts_handoff()
+                    automatic_clipboard_revision.is_some() || !pending.ticket.is_automatic()
                 })
                 .map(|pending| &pending.identity),
             self.last_request_identity
@@ -350,6 +452,11 @@ impl TranslationRuntimeState {
             &identity,
         ) == interaction::ReservationOutcome::AlreadyInFlight
         {
+            if origin == DispatchOrigin::Explicit {
+                if let Some(dispatch_id) = pending_automatic_id {
+                    self.release(dispatch_id);
+                }
+            }
             return None;
         }
         if let Some(pending) = self.pending.take() {
@@ -359,6 +466,7 @@ impl TranslationRuntimeState {
         let ticket = DispatchTicket {
             id: self.next_dispatch_id,
             active: Arc::new(AtomicBool::new(true)),
+            automatic_clipboard_revision,
         };
         self.pending = Some(PendingDispatch {
             identity,
@@ -385,23 +493,32 @@ impl TranslationRuntimeState {
         identity: interaction::RequestIdentity,
         dispatch_id: Option<u32>,
         lifetime: WindowLifetime,
-    ) -> bool {
+    ) -> Option<bool> {
         if !lifetime.accepts_handoff() {
-            return false;
+            return None;
         }
-        if let Some(dispatch_id) = dispatch_id {
-            let owns_live_reservation = self.pending.as_ref().is_some_and(|pending| {
-                pending.ticket.id == dispatch_id
-                    && pending.lifetime.accepts_handoff()
-                    && pending.lifetime.same_window(&lifetime)
-            });
-            if !owns_live_reservation {
-                return false;
+        let mut automatic = false;
+        if let Some(pending) = self
+            .pending
+            .as_ref()
+            .filter(|pending| pending.lifetime.same_window(&lifetime))
+        {
+            if let Some(dispatch_id) = dispatch_id {
+                if pending.ticket.id != dispatch_id
+                    || !pending.ticket.can_dispatch(&pending.lifetime)
+                {
+                    return None;
+                }
+                automatic = pending.ticket.is_automatic();
+                self.release(dispatch_id);
+            } else if pending.ticket.is_automatic() {
+                self.release(pending.ticket.id);
             }
-            self.release(dispatch_id);
+        } else if dispatch_id.is_some() {
+            return None;
         }
         self.last_request_identity = Some((identity, lifetime));
-        true
+        Some(automatic)
     }
 
     fn discard_displayed_request(&mut self) {
@@ -661,7 +778,7 @@ async fn replay_translation_history_entry(
             let config = config_state.read().unwrap().clone();
             interaction::RequestIdentity::from_config(&entry.source_text, &config)
         };
-        match prepare_reserved_translation(&app, identity).await {
+        match prepare_reserved_translation(&app, identity, DispatchOrigin::Explicit).await {
             Ok(Some((window, ticket))) => {
                 trigger_translation(app, window, entry.source_text, ticket).await;
             }
@@ -765,6 +882,59 @@ fn mark_ui_ready(window: WebviewWindow) {
             trace_ui_event(actual.app_handle(), &format!("ui-ready:{}", actual.label()));
         }
     });
+}
+
+/// The active WebView owns editor protection, including edits kept in a hidden window.
+#[tauri::command]
+async fn set_automatic_clipboard_blocked(
+    window: WebviewWindow,
+    blocked: bool,
+    revision: u64,
+) -> Result<(), String> {
+    if window.label() != TRANSLATION_WINDOW_LABEL {
+        return Ok(());
+    }
+    let actual = window.clone();
+    let (sender, receiver) = oneshot::channel();
+    window
+        .run_on_main_thread(move || {
+            let app = actual.app_handle();
+            let mut transition = None;
+            update_live_window(&actual, |readiness| {
+                transition = readiness.set_automatic_clipboard_blocked(blocked, revision);
+                if transition == Some(false) {
+                    mark_automatic_clipboard_resumed(app);
+                }
+            });
+            if transition.is_some() {
+                app.state::<Arc<tokio::sync::Notify>>().notify_one();
+            }
+            let _ = sender.send(());
+        })
+        .map_err(|error| error.to_string())?;
+    receiver
+        .await
+        .map_err(|_| "Failed to update the automatic clipboard guard.".to_owned())
+}
+
+fn mark_automatic_clipboard_resumed(app: &AppHandle) {
+    app.state::<UiReadyState>()
+        .automatic_clipboard_resume
+        .fetch_add(1, Ordering::SeqCst);
+}
+
+fn automatic_clipboard_guard(app: &AppHandle) -> (bool, u64) {
+    let state = app.state::<UiReadyState>();
+    let windows = state.windows.read().unwrap();
+    let readiness = windows
+        .get(TRANSLATION_WINDOW_LABEL)
+        .map(|window| window.readiness.borrow());
+    (
+        readiness
+            .as_ref()
+            .is_some_and(|state| state.automatic_clipboard_blocked),
+        state.automatic_clipboard_resume.load(Ordering::SeqCst),
+    )
 }
 
 #[tauri::command]
@@ -1421,6 +1591,12 @@ fn attach_window_event_forwarders(
                 .get(&label)
                 .is_some_and(|current| Arc::ptr_eq(current, &window_state))
             {
+                if label == TRANSLATION_WINDOW_LABEL
+                    && window_state.readiness.borrow().automatic_clipboard_blocked
+                {
+                    mark_automatic_clipboard_resumed(&app_handle);
+                    app_handle.state::<Arc<tokio::sync::Notify>>().notify_one();
+                }
                 windows.remove(&label);
             }
         }
@@ -1523,7 +1699,7 @@ impl WindowHandoff {
                 // Emitting by label must happen in the same native turn as checking its lifetime.
                 let result = if lifetime.accepts_handoff()
                     && window.is_visible().is_ok()
-                    && ticket.is_none_or(|ticket| ticket.active.load(Ordering::SeqCst))
+                    && ticket.is_none_or(|ticket| ticket.can_dispatch(&lifetime))
                 {
                     window
                         .emit_to(
@@ -1542,6 +1718,28 @@ impl WindowHandoff {
         receiver
             .await
             .map_err(|_| "Failed to deliver the window event.".to_string())?
+    }
+
+    async fn show_for_automatic_clipboard(&self, ticket: DispatchTicket) -> Result<bool, String> {
+        let window = self.window.clone();
+        let lifetime = self.lifetime.clone();
+        let (sender, receiver) = oneshot::channel();
+        self.window
+            .run_on_main_thread(move || {
+                let result = if ticket.can_dispatch(&lifetime) && window.is_visible().is_ok() {
+                    trace_ui_event(window.app_handle(), "window-show:translation");
+                    show_and_focus_translation_window(&window)
+                        .map(|()| true)
+                        .map_err(|error| error.to_string())
+                } else {
+                    Ok(false)
+                };
+                let _ = sender.send(result);
+            })
+            .map_err(|error| error.to_string())?;
+        receiver
+            .await
+            .map_err(|_| "Failed to show the automatic translation window.".to_owned())?
     }
 }
 
@@ -1828,14 +2026,16 @@ async fn prepare_translation_window_for_recall(
 struct ReservedTranslationPayload {
     text: String,
     dispatch_id: u32,
+    automatic: bool,
 }
 
 async fn prepare_reserved_translation(
     app: &AppHandle,
     identity: interaction::RequestIdentity,
+    origin: DispatchOrigin,
 ) -> Result<Option<(WindowHandoff, DispatchTicket)>, String> {
     let window = ensure_window(app, TRANSLATION_WINDOW_LABEL).await?;
-    let ticket = reserve_request_identity(app, identity, &window.lifetime).await?;
+    let ticket = reserve_request_identity(app, identity, &window.lifetime, origin).await?;
     Ok(ticket.map(|ticket| (window, ticket)))
 }
 
@@ -1846,27 +2046,46 @@ async fn trigger_translation(
     clipboard_text: String,
     ticket: DispatchTicket,
 ) {
+    if !ticket.can_dispatch(&handoff.lifetime) {
+        clear_pending_dispatch(&app, ticket.id).await;
+        return;
+    }
     let window = &handoff.window;
     let config = current_config(&app);
     let runtime = app.state::<RuntimeState>().inner().clone();
     if let Err(err) = prepare_translation_window_for_new_request(window, &config, &runtime).await {
-        if handoff.lifetime.accepts_handoff() {
+        if ticket.can_dispatch(&handoff.lifetime) {
             emit_daemon_error(&app, "translation-window-prepare-failed", err, true);
         }
     }
 
-    if !handoff.lifetime.accepts_handoff() || !ticket.active.load(Ordering::SeqCst) {
+    if !ticket.can_dispatch(&handoff.lifetime) {
         clear_pending_dispatch(&app, ticket.id).await;
         return;
     }
 
-    trace_ui_event(&app, "window-show:translation");
-    let _ = show_and_focus_translation_window(window);
+    if ticket.is_automatic() {
+        match handoff.show_for_automatic_clipboard(ticket.clone()).await {
+            Ok(true) => {}
+            outcome => {
+                if let Err(error) = outcome {
+                    if ticket.can_dispatch(&handoff.lifetime) {
+                        emit_daemon_error(&app, "translation-window-show-failed", error, true);
+                    }
+                }
+                clear_pending_dispatch(&app, ticket.id).await;
+                return;
+            }
+        }
+    } else {
+        trace_ui_event(&app, "window-show:translation");
+        let _ = show_and_focus_translation_window(window);
+    }
     match handoff.wait_until_ready().await {
         Ok(true) => {}
         outcome => {
             if let Err(error) = outcome {
-                if ticket.active.load(Ordering::SeqCst) {
+                if ticket.can_dispatch(&handoff.lifetime) {
                     emit_daemon_error(&app, "translation-window-ui-timeout", error, true);
                 }
             }
@@ -1879,6 +2098,7 @@ async fn trigger_translation(
     let payload = ReservedTranslationPayload {
         text: clipboard_text,
         dispatch_id,
+        automatic: ticket.is_automatic(),
     };
     match handoff
         .emit("trigger-translate", payload, Some(ticket))
@@ -2581,7 +2801,14 @@ async fn handle_hotkey_pressed(app: AppHandle) {
     // translation. Non-empty input keeps its reservation between decision and dispatch.
     let wants_reservation = ready && !trimmed.is_empty();
     let ticket = if wants_reservation {
-        match reserve_request_identity(&app, candidate_identity, &handoff.lifetime).await {
+        match reserve_request_identity(
+            &app,
+            candidate_identity,
+            &handoff.lifetime,
+            DispatchOrigin::Explicit,
+        )
+        .await
+        {
             Ok(ticket) => ticket,
             Err(err) => {
                 emit_daemon_error(&app, "request-reservation-failed", err, true);
@@ -2609,7 +2836,9 @@ async fn handle_hotkey_pressed(app: AppHandle) {
         interaction::HotkeyOutcome::Collapse => {
             // Collapsing must not cancel in-flight work: the request finishes quietly.
             invalidate_translation_blur(&handoff.window);
-            let _ = handoff.window.hide();
+            if handoff.window.hide().is_ok() {
+                let _ = handoff.emit("translation-soft-collapsed", (), None).await;
+            }
         }
         interaction::HotkeyOutcome::Recall => {
             show_existing_translation_window(app).await;
@@ -2698,6 +2927,7 @@ pub fn run() {
             get_runtime_status,
             probe_provider,
             mark_ui_ready,
+            set_automatic_clipboard_blocked,
             save_config,
             set_window_pinned,
             trial_translate,
@@ -2957,11 +3187,12 @@ mod startup_tests {
 
 #[cfg(test)]
 mod translation_runtime_tests {
-    use super::{AppConfig, TranslationRuntimeState, WindowLifetime, WindowState};
+    use super::{AppConfig, DispatchOrigin, TranslationRuntimeState, WindowLifetime, WindowState};
     use crate::interaction::RequestIdentity;
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
     use tokio::time::{timeout, Duration};
+    use DispatchOrigin::{Automatic, Explicit};
 
     fn window_lifetime() -> (Arc<WindowState>, WindowLifetime) {
         let state = Arc::new(WindowState::default());
@@ -2978,14 +3209,21 @@ mod translation_runtime_tests {
         let displayed = identity("Finished translation");
         let pending = identity("Preparing translation");
         let mut state = TranslationRuntimeState::default();
-        assert!(state.record(displayed.clone(), None, lifetime.clone()));
-        assert!(state.reserve(displayed.clone(), &lifetime).is_none());
-        assert!(state.reserve(pending.clone(), &lifetime).is_some());
+        assert_eq!(
+            state.record(displayed.clone(), None, lifetime.clone()),
+            Some(false)
+        );
+        assert!(state
+            .reserve(displayed.clone(), &lifetime, Explicit)
+            .is_none());
+        assert!(state
+            .reserve(pending.clone(), &lifetime, Explicit)
+            .is_some());
 
         state.discard_displayed_request();
 
-        assert!(state.reserve(pending, &lifetime).is_none());
-        assert!(state.reserve(displayed, &lifetime).is_some());
+        assert!(state.reserve(pending, &lifetime, Explicit).is_none());
+        assert!(state.reserve(displayed, &lifetime, Explicit).is_some());
     }
 
     #[test]
@@ -2993,21 +3231,107 @@ mod translation_runtime_tests {
         let (_window, lifetime) = window_lifetime();
         let mut state = TranslationRuntimeState::default();
         let a = identity("A");
-        let old_a = state.reserve(a.clone(), &lifetime).unwrap();
-        let b = state.reserve(identity("B"), &lifetime).unwrap();
-        let new_a = state.reserve(a.clone(), &lifetime).unwrap();
+        let old_a = state.reserve(a.clone(), &lifetime, Explicit).unwrap();
+        let b = state.reserve(identity("B"), &lifetime, Explicit).unwrap();
+        let new_a = state.reserve(a.clone(), &lifetime, Explicit).unwrap();
         assert!(!old_a.active.load(Ordering::SeqCst));
         assert!(!b.active.load(Ordering::SeqCst));
         assert_ne!(old_a.id, new_a.id);
 
         state.release(old_a.id);
-        assert!(!state.record(a.clone(), Some(old_a.id), lifetime.clone()));
-        assert!(state.reserve(a.clone(), &lifetime).is_none());
+        assert_eq!(
+            state.record(a.clone(), Some(old_a.id), lifetime.clone()),
+            None
+        );
+        assert!(state.reserve(a.clone(), &lifetime, Explicit).is_none());
         let mut actual = a.clone();
         actual.model = "Updated model after the reservation".to_owned();
-        assert!(state.record(actual.clone(), Some(new_a.id), lifetime.clone()));
-        assert!(state.reserve(actual, &lifetime).is_none());
-        assert!(state.reserve(a, &lifetime).is_some());
+        assert_eq!(
+            state.record(actual.clone(), Some(new_a.id), lifetime.clone()),
+            Some(false)
+        );
+        assert!(state.reserve(actual, &lifetime, Explicit).is_none());
+        assert!(state.reserve(a, &lifetime, Explicit).is_some());
+    }
+
+    #[test]
+    fn automatic_candidate_cannot_replace_an_explicit_reservation_or_fake_recall() {
+        let (_window, lifetime) = window_lifetime();
+        let mut state = TranslationRuntimeState::default();
+        let a = identity("A");
+        let b = identity("B");
+        let auto = state.reserve(a.clone(), &lifetime, Automatic(0)).unwrap();
+        let explicit = state.reserve(a.clone(), &lifetime, Explicit).unwrap();
+
+        assert!(!auto.can_dispatch(&lifetime));
+        assert!(state.reserve(b.clone(), &lifetime, Automatic(0)).is_none());
+        assert!(explicit.can_dispatch(&lifetime));
+        state.release(auto.id);
+        assert_eq!(
+            state.record(a, Some(explicit.id), lifetime.clone()),
+            Some(false)
+        );
+
+        let auto = state.reserve(b.clone(), &lifetime, Automatic(0)).unwrap();
+        assert_eq!(
+            state.record(b.clone(), Some(auto.id), lifetime.clone()),
+            Some(true)
+        );
+        assert!(state.reserve(b, &lifetime, Explicit).is_none());
+    }
+
+    #[test]
+    fn a_protected_editor_discards_queued_automation_even_after_it_unblocks() {
+        let (window, lifetime) = window_lifetime();
+        let (_replacement, new_lifetime) = window_lifetime();
+        let mut state = TranslationRuntimeState::default();
+        let source = identity("Clipboard observation");
+        let queued = state
+            .reserve(source.clone(), &lifetime, Automatic(0))
+            .unwrap();
+
+        window.readiness.send_modify(|gate| {
+            assert_eq!(gate.set_automatic_clipboard_blocked(false, 1), None);
+        });
+        assert!(queued.can_dispatch(&lifetime));
+        window.readiness.send_modify(|gate| {
+            assert_eq!(gate.set_automatic_clipboard_blocked(true, 3), Some(true));
+            assert_eq!(gate.set_automatic_clipboard_blocked(false, 2), None);
+        });
+        assert!(state
+            .reserve(source.clone(), &lifetime, Automatic(0))
+            .is_none());
+        assert!(!queued.can_dispatch(&lifetime));
+        assert_eq!(
+            state.record(source.clone(), Some(queued.id), lifetime.clone()),
+            None
+        );
+        assert!(state
+            .reserve(source.clone(), &new_lifetime, Automatic(0))
+            .is_some());
+
+        window.readiness.send_modify(|gate| {
+            assert_eq!(gate.set_automatic_clipboard_blocked(false, 4), Some(false));
+        });
+        assert!(!queued.can_dispatch(&lifetime));
+        assert!(state.reserve(source, &lifetime, Explicit).is_some());
+    }
+
+    #[test]
+    fn a_late_block_cannot_restore_automation_from_before_its_protected_interval() {
+        let (window, lifetime) = window_lifetime();
+        let mut state = TranslationRuntimeState::default();
+        let source = identity("Clipboard observation");
+        let queued = state
+            .reserve(source.clone(), &lifetime, Automatic(0))
+            .unwrap();
+
+        window.readiness.send_modify(|gate| {
+            assert_eq!(gate.set_automatic_clipboard_blocked(false, 2), Some(false));
+            assert_eq!(gate.set_automatic_clipboard_blocked(true, 1), None);
+        });
+        assert!(!queued.can_dispatch(&lifetime));
+        assert!(state.reserve(source, &lifetime, Automatic(1)).is_some());
     }
 
     #[tokio::test]
@@ -3016,8 +3340,8 @@ mod translation_runtime_tests {
         let (replacement, current) = window_lifetime();
         let mut state = TranslationRuntimeState::default();
         let source = identity("A");
-        let old_ticket = state.reserve(source.clone(), &old).unwrap();
-        assert!(state.reserve(source.clone(), &old).is_none());
+        let old_ticket = state.reserve(source.clone(), &old, Explicit).unwrap();
+        assert!(state.reserve(source.clone(), &old, Explicit).is_none());
 
         let waiter = tokio::spawn(async move { old.wait_until_ready().await });
         closed.close();
@@ -3025,19 +3349,22 @@ mod translation_runtime_tests {
             .readiness
             .send_modify(|state| state.ready = true);
 
-        let new_ticket = state.reserve(source.clone(), &current).unwrap();
+        let new_ticket = state.reserve(source.clone(), &current, Explicit).unwrap();
         state.release(old_ticket.id);
-        assert!(state.reserve(source.clone(), &current).is_none());
+        assert!(state.reserve(source.clone(), &current, Explicit).is_none());
         assert!(!timeout(Duration::from_secs(1), waiter)
             .await
             .unwrap()
             .unwrap());
         assert!(current.wait_until_ready().await);
-        assert!(state.record(source.clone(), Some(new_ticket.id), current.clone()));
+        assert_eq!(
+            state.record(source.clone(), Some(new_ticket.id), current.clone()),
+            Some(false)
+        );
 
         replacement.close();
         let (_window, next) = window_lifetime();
-        assert!(state.reserve(source, &next).is_some());
+        assert!(state.reserve(source, &next, Explicit).is_some());
     }
 
     #[tokio::test]
@@ -3046,17 +3373,23 @@ mod translation_runtime_tests {
         let source = identity("Pending");
         let displayed = identity("Result");
         let mut state = TranslationRuntimeState::default();
-        assert!(state.record(displayed.clone(), None, old.clone()));
-        let cancelled = state.reserve(source.clone(), &old).unwrap();
+        assert_eq!(
+            state.record(displayed.clone(), None, old.clone()),
+            Some(false)
+        );
+        let cancelled = state.reserve(source.clone(), &old, Explicit).unwrap();
 
         window.readiness.send_modify(|state| state.dismissals += 1);
         assert!(!old.wait_until_ready().await);
         let current = WindowLifetime::new(window.clone());
         window.readiness.send_modify(|state| state.ready = true);
         assert!(current.wait_until_ready().await);
-        assert!(!state.record(source.clone(), Some(cancelled.id), current.clone()));
-        assert!(state.reserve(displayed, &current).is_none());
-        assert!(state.reserve(source, &current).is_some());
+        assert_eq!(
+            state.record(source.clone(), Some(cancelled.id), current.clone()),
+            None
+        );
+        assert!(state.reserve(displayed, &current, Explicit).is_none());
+        assert!(state.reserve(source, &current, Explicit).is_some());
     }
 }
 

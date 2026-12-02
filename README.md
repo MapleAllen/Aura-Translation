@@ -121,7 +121,9 @@ See the [guest service runbook](guest-server/README.md).
 ### Usage
 
 1. Copy text with `Ctrl+C` or `Cmd+C`.
-2. If Aura mode is enabled, fresh clipboard text is translated automatically when supported.
+2. If Aura mode is enabled, fresh clipboard text is translated automatically when supported. Copies
+   made while an editor is open, an unsent draft is retained, or a manual translation is running
+   are skipped. Once that work is done, a fresh copy resumes automatic translation.
 3. If Aura mode is disabled, press the configured hotkey to translate the current clipboard text.
 4. Copy the translated result from the bubble when you want to use it elsewhere. In a compact
    result from your own provider, choose **新翻译** or press `Cmd/Ctrl+N` to open a blank source
