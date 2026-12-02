@@ -686,11 +686,50 @@ describe('translation window empty entry', () => {
 
       viewport.scrollTop = 14;
       emit('translation-chunk', { request_id: requestId, content: '在我的桌上。' });
-      await tick();
+      await vi.waitFor(() => expect(screen.getByTestId('translation-output').textContent).toBe('\n  文件在我的桌上。'));
       expect(viewport.scrollTop).toBe(14);
-      expect(screen.getByTestId('translation-output').textContent).toBe('\n  文件在我的桌上。');
     } finally {
       bounds.mockRestore();
+    }
+  });
+
+  it('shows the first text immediately, batches later chunks, and flushes the final text before completion', async () => {
+    let requestId = 0;
+    invokeMock.mockImplementation(async (command: string, request?: { requestId: number }) => {
+      if (command === 'get_config') return baseConfig;
+      if (command === 'translate_text' && request) requestId = request.requestId;
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    triggerClipboardTranslation('Translate this complete sentence.', 1);
+    await vi.waitFor(() => expect(requestId).toBeGreaterThan(0));
+
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+    try {
+      emit('translation-chunk', { request_id: requestId, content: '请' });
+      await tick();
+      expect(screen.getByTestId('translation-output')).toHaveTextContent('请');
+
+      emit('translation-chunk', { request_id: requestId, content: '将' });
+      emit('translation-chunk', { request_id: requestId, content: '文件' });
+      await tick();
+      expect(screen.getByTestId('translation-output').textContent).toBe('请');
+
+      vi.advanceTimersToNextFrame();
+      await tick();
+      expect(screen.getByTestId('translation-output')).toHaveTextContent('请将文件');
+
+      emit('translation-chunk', { request_id: requestId, content: '放到桌上。' });
+      emit('translation-done', { request_id: requestId });
+      await tick();
+      expect(screen.getByTestId('translation-output')).toHaveTextContent('请将文件放到桌上。');
+      expect(screen.getByRole('button', { name: '复制译文' })).toBeEnabled();
+
+      vi.advanceTimersToNextFrame();
+      await tick();
+      expect(screen.getByTestId('translation-output').textContent).toBe('请将文件放到桌上。');
+    } finally {
+      vi.useRealTimers();
     }
   });
 
@@ -718,6 +757,7 @@ describe('translation window empty entry', () => {
       emit('translation-chunk', { request_id: cancelledId, content: '未完成的' });
       expect(await screen.findByTestId('translation-output')).toHaveTextContent('未完成的');
       expect(screen.getByRole('button', { name: '取消翻译' })).toBe(cancel);
+      emit('translation-chunk', { request_id: cancelledId, content: '即将显示的旧片段' });
     }
     await fireEvent.click(cancel);
     expect(invokeMock).toHaveBeenCalledWith('cancel_translate', { requestId: cancelledId });

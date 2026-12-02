@@ -97,8 +97,8 @@ The service uses Tauri commands, a shared `reqwest::Client`, and cancellation st
 - `ui/lib/TranslationWindowView.svelte`
   - `invoke('translate_text', { text, sourceLang, targetLang, apiKey, model, requestId, apiBaseUrl, provider })`: caller passes runtime arguments including a monotonically incrementing request ID; the call is awaited to detect command-level errors.
   - `invoke('cancel_translate', { requestId })`: called when the user clicks the cancel button, changes language mid-stream, or triggers a new translation while one is in progress.
-  - `listen('translation-chunk', …)`: ignores stale `request_id` values, accumulates current-request tokens into `translatedText`, and transitions `appState` from `loading` → `streaming` on first token.
-  - `listen('translation-done', …)` renders the current completed result. Cancelling invalidates its request ID before this acknowledgement arrives.
+  - `listen('translation-chunk', …)` ignores stale request IDs, shows the first readable text immediately, and groups later chunks by animation frame.
+  - `listen('translation-done', …)` adds any pending text before displaying the completed result. Cancellation invalidates the request ID and clears pending text.
   - `listen('translation-error', …)`: ignores stale `request_id` values, transitions `appState` to `error`, and stores the message.
 
 ## Current Limitations

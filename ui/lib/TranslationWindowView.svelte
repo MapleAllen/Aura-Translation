@@ -30,6 +30,8 @@
 
   let appState: 'idle' | 'loading' | 'streaming' | 'result' | 'error' = $state('idle');
   let translatedText = $state('');
+  let pendingStreamText = '';
+  let streamFrame: number | null = null;
   let errorMessage = $state('');
   let notifications = $state<AppNotification[]>([]);
   let currentRequestId = $state(0);
@@ -187,7 +189,20 @@
     return requestId === currentRequestId;
   }
 
+  function clearPendingStreamText() {
+    pendingStreamText = '';
+    if (streamFrame === null) return;
+    cancelAnimationFrame(streamFrame);
+    streamFrame = null;
+  }
+
+  function flushPendingStreamText() {
+    translatedText += pendingStreamText;
+    clearPendingStreamText();
+  }
+
   function showTranslationFailure(rawMessage: unknown) {
+    clearPendingStreamText();
     retryAttempt = null;
     translatedText = '';
     translationUsage = null;
@@ -441,6 +456,7 @@
   }
 
   async function cancelCurrentTranslation() {
+    clearPendingStreamText();
     if (preparingDispatchId !== undefined) {
       const dispatchId = preparingDispatchId;
       preparingDispatchId = undefined;
@@ -861,15 +877,22 @@
 
       unlisteners.push(
         await listen<TranslationChunkPayload>('translation-chunk', ({ payload }) => {
-          if (!isCurrentRequest(payload.request_id) || (appState !== 'loading' && appState !== 'streaming')) return;
+          const requestId = payload.request_id;
+          if (!isCurrentRequest(requestId) || (appState !== 'loading' && appState !== 'streaming')) return;
 
-          translatedText += payload.content;
-          if (appState === 'loading' && payload.content.trim()) {
+          pendingStreamText += payload.content;
+          if (appState === 'loading') {
+            if (!payload.content.trim()) return;
+            flushPendingStreamText();
             appState = 'streaming';
             retryAttempt = null;
-            if (visible && editorOpen) void revealFirstStreamedResult(payload.request_id);
+            if (visible && editorOpen) void revealFirstStreamedResult(requestId);
+          } else if (streamFrame === null) {
+            streamFrame = requestAnimationFrame(() => {
+              streamFrame = null;
+              if (isCurrentRequest(requestId) && appState === 'streaming') flushPendingStreamText();
+            });
           }
-          if (appState === 'streaming') scheduleAutoSize();
         }),
       );
 
@@ -879,6 +902,7 @@
 
           retryAttempt = null;
           if (appState === 'loading' || appState === 'streaming') {
+            flushPendingStreamText();
             if (translatedText.trim()) showCompletedTranslation();
             else showTranslationFailure('翻译服务未返回译文。请重试。');
             scheduleAutoSize();
@@ -981,6 +1005,7 @@
       });
 
     return () => {
+      clearPendingStreamText();
       if (placementSaveTimeoutId !== null) clearTimeout(placementSaveTimeoutId);
       if (autoSizeTimeoutId !== null) clearTimeout(autoSizeTimeoutId);
       for (const unlisten of unlisteners) {
