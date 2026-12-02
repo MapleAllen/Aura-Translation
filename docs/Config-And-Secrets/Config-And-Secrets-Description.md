@@ -42,6 +42,8 @@ Saves are atomic: the config is serialised to `config.json.tmp` then renamed int
 - `AppConfig::save()` serialises through `PersistedConfig` (a separate struct); `api_key` is omitted when `api_key_storage` is `System`
 - Atomic write-then-rename via `config.json.tmp`
 - `setup_completed` and `notifications_enabled` are written through the same `PersistedConfig` struct, so older files simply lack them and fall back to the inference rules above
+- Settings reads the active config, profile list, readiness, and an in-memory revision together. Saving a draft or creating a profile from it requires that revision. A stale request returns `settings_conflict` before updating settings, profiles, or credentials.
+- Window placement and onboarding completion remain independent of the settings revision. Pinning the translation window updates only the saved pin preference.
 
 **Secret store (secrets.rs)**
 - `hydrate_api_key()`: populates `config.api_key` from the keychain after load when storage is `System`
@@ -103,7 +105,7 @@ Service-layer pattern. The Rust `config.rs` module owns the data model and on-di
   - `ConfigState` (`Arc<RwLock<AppConfig>>`): managed Tauri state holding the in-memory config
   - Startup load issues from `AppConfig::load_with_issues()` are emitted through `emit_daemon_error()` during `setup()`
   - `get_config()`: returns the current in-memory `AppConfig` (no disk I/O)
-  - `save_config(config: AppConfig)`: calls `secrets::persist_api_key`, `secrets::migrate_legacy_plaintext_key`, then `AppConfig::save()`; re-registers the hotkey if the `hotkey` field changed; applies `window_pinned` to the live Tauri window
+  - `save_config(config, expected_revision)`: checks the settings revision and active profile, persists credentials and config, and updates the live hotkey and pin preference when needed
   - `load_provider_api_key(provider, profile_id)`: calls `secrets::load_provider_api_key`; exposed as a Tauri command
 
 - `src-tauri/src/profiles.rs`

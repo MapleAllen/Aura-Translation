@@ -48,6 +48,7 @@
   let useCursorAnchor = true;
   let compactSize: LogicalSize | null = null;
   let config: AppConfig = $state(createDefaultAppConfig());
+  let pendingPinChange = Promise.resolve();
   let popupElement = $state<HTMLDivElement | null>(null);
   /** A height the user chose by dragging; non-null disables auto-fitting. */
   let userResizedHeight = $state<number | null>(null);
@@ -488,28 +489,33 @@
     }
   }
 
-  async function handlePinnedChange(nextPinned: boolean) {
-    if (config.window_pinned === nextPinned) return;
-
-    const previousPinned = config.window_pinned;
-    config.window_pinned = nextPinned;
-
-    try {
-      await invoke('save_config', { config: cloneAppConfig(config) });
-      if (nextPinned) {
-        await persistCurrentWindowPlacement('pinned_translation');
+  function handlePinnedChange(nextPinned: boolean) {
+    // Escape may arrive while a pin request is still saving. Apply the two intents in order.
+    pendingPinChange = pendingPinChange.then(async () => {
+      if (config.window_pinned === nextPinned) return;
+      const previousConfig = config;
+      try {
+        await invoke('set_window_pinned', { pinned: nextPinned });
+        if (config === previousConfig) config.window_pinned = nextPinned;
+      } catch (e) {
+        console.error('Failed to save window pin state:', e);
+        pushNotification(
+          createDaemonErrorNotification({
+            code: 'window-pin-save-failed',
+            message: '无法更新窗口行为，请在设置中重试。',
+            recoverable: true,
+          }),
+        );
+        return;
       }
-    } catch (e) {
-      config.window_pinned = previousPinned;
-      console.error('Failed to save window pin state:', e);
-      pushNotification(
-        createDaemonErrorNotification({
-          code: 'window-pin-save-failed',
-          message: '无法更新窗口行为，请在设置中重试。',
-          recoverable: true,
-        }),
-      );
-    }
+
+      if (nextPinned) {
+        void persistCurrentWindowPlacement('pinned_translation').catch((error) => {
+          console.error('Failed to persist pinned translation placement:', error);
+        });
+      }
+    });
+    return pendingPinChange;
   }
 
   async function copyResult() {
@@ -559,9 +565,7 @@
    * window that immediately re-opens on the next focus change.
    */
   async function handleEscape() {
-    if (config.window_pinned) {
-      await handlePinnedChange(false);
-    }
+    await handlePinnedChange(false);
     await dismiss();
   }
 

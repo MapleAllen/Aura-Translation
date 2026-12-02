@@ -181,6 +181,7 @@ impl TranslationProfilesStore {
         self.save()
     }
 
+    /// Stage a new active profile for the configuration commit.
     pub fn create_and_activate(
         &mut self,
         name: &str,
@@ -194,7 +195,7 @@ impl TranslationProfilesStore {
         self.active_profile_id = profile_id.clone();
         config.active_profile_id = profile_id.clone();
         self.profiles.insert(0, profile);
-        self.save()
+        Ok(())
     }
 
     pub fn rename(&mut self, profile_id: &str, name: &str) -> Result<(), String> {
@@ -212,6 +213,7 @@ impl TranslationProfilesStore {
         self.save()
     }
 
+    /// Stage a deletion and update the candidate config if its active profile was removed.
     pub fn delete(&mut self, profile_id: &str, config: &mut AppConfig) -> Result<(), String> {
         if self.profiles.len() <= 1 {
             return Err("Aura must keep at least one translation profile.".to_string());
@@ -227,7 +229,7 @@ impl TranslationProfilesStore {
             next_profile.apply_to_config(config);
         }
 
-        self.save()
+        Ok(())
     }
 }
 

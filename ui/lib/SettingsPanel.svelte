@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
-  import { tick } from 'svelte';
+  import { listen } from '@tauri-apps/api/event';
+  import { tick, untrack } from 'svelte';
   import HistoryList from './HistoryList.svelte';
   import LanguageSelector from './LanguageSelector.svelte';
   import ProfileManager from './ProfileManager.svelte';
@@ -29,6 +30,25 @@
 
   type SettingsSection = 'general' | 'provider' | 'profiles' | 'history';
 
+  type SettingsSnapshot = {
+    config: AppConfig;
+    revision: number;
+    profiles: TranslationProfilesStore;
+    runtime_status: RuntimeStatus;
+  };
+
+  const PROBE_FIELDS = ['active_profile_id', 'provider', 'api_base_url', 'model', 'api_key'] as const;
+  const LANGUAGE_FIELDS = ['source_lang', 'target_lang'] as const;
+  const EDITABLE_GROUPS: readonly (readonly (keyof AppConfig)[])[] = [
+    [...PROBE_FIELDS, 'api_key_storage', 'available_models'],
+    LANGUAGE_FIELDS,
+    ['hotkey'],
+    ['aura_mode_enabled'],
+    ['aura_guard_enabled'],
+    ['window_pinned'],
+    ['notifications_enabled'],
+  ];
+
   const SETTINGS_SECTIONS: Array<{ id: SettingsSection; label: string }> = [
     { id: 'general', label: '通用' },
     { id: 'provider', label: '翻译服务' },
@@ -54,7 +74,12 @@
   let showApiKey = $state(false);
   let changingProvider = $state(false);
   let providerChangeId = 0;
+  let probeId = 0;
   let saving = $state(false);
+  let applyingProfile = $state(false);
+  let settingsRefreshPending = false;
+  let refreshingSettings = false;
+  let settingsRefreshFailed = $state(false);
   let testingProvider = $state(false);
   let saveMessage = $state('');
   let saveErrorMessage = $state('');
@@ -62,37 +87,44 @@
   let hotkeyInputMessage = $state('');
   let isCapturingHotkey = $state(false);
   let historyEntries = $state<TranslationHistoryEntry[]>([]);
-  let profileStore = $state<TranslationProfilesStore | null>(null);
   let profileDraftName = $state('');
   let capabilities = $state<SystemCapabilities>({
     aura_mode: 'unsupported',
     global_shortcut: 'unsupported',
     manual_translation_in_settings: false,
   });
-  let runtimeStatus = $state<RuntimeStatus | null>(null);
   let probeResult = $state<ProviderProbeResult | null>(null);
-  let savedConfigSnapshot = $state('');
+  let activeSettings = $state<SettingsSnapshot | null>(null);
+  let draftBaseline = $state<AppConfig | null>(null);
+  let overlappingChanges = $state(false);
 
   let trialRunning = $state(false);
   let trialFeedback = $state<{ ok: boolean; message: string } | null>(null);
   let continueButton = $state<HTMLButtonElement>();
 
+  const profileStore = $derived(activeSettings?.profiles ?? null);
+  const runtimeStatus = $derived(activeSettings?.runtime_status ?? null);
+  const settingsMutation = $derived(saving || trialRunning || applyingProfile);
+  const differentProfile = $derived(
+    !!draftBaseline && !!activeSettings && draftBaseline.active_profile_id !== activeSettings.config.active_profile_id,
+  );
+  const settingsConflict = $derived(differentProfile || overlappingChanges || settingsRefreshFailed);
+  const activeProfileName = $derived(profileName(profileStore, activeSettings?.config.active_profile_id));
+  const draftProfileName = $derived(profileName(profileStore, draftBaseline?.active_profile_id));
+  const draftProfileExists = $derived(profileStore?.profiles.some((profile) => profile.id === draftBaseline?.active_profile_id));
   const showGuestEntry = $derived(guestAvailable && runtimeStatus?.can_translate_now === false);
-  const showSetupContinue = $derived(activeSection === 'provider' && trialFeedback?.ok === true);
+  const showSetupContinue = $derived(!settingsConflict && activeSection === 'provider' && trialFeedback?.ok === true);
   const showManualEntry = $derived(
     capabilities.manual_translation_in_settings && !!runtimeStatus?.can_translate_now && !showSetupContinue,
   );
-  const needsProviderSetup = $derived(!config.setup_completed || runtimeStatus?.can_translate_now === false);
+  const needsProviderSetup = $derived(!activeSettings?.config.setup_completed || runtimeStatus?.can_translate_now === false);
   const globalShortcutReady = $derived(capabilities.global_shortcut === 'ready');
   const providerCanTest = $derived(
-    !changingProvider && !!config.api_base_url.trim() && !!config.model.trim() &&
+    !settingsConflict && !applyingProfile && !changingProvider && !!config.api_base_url.trim() && !!config.model.trim() &&
       (config.provider === 'ollama' || !!config.api_key.trim()),
   );
 
-  const hasUnsavedChanges = $derived.by(() => {
-    if (!savedConfigSnapshot) return false;
-    return snapshotConfig(config) !== savedConfigSnapshot;
-  });
+  const hasUnsavedChanges = $derived(draftBaseline !== null && !sameEditableConfig(configForCurrentPlatform(config), draftBaseline));
 
   const saveStatusLabel = $derived.by(() => {
     if (saving) return '正在保存到本地配置...';
@@ -102,9 +134,35 @@
   });
 
   $effect(() => {
-    if (visible) {
-      void loadConfig();
-    }
+    if (!visible) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<AppConfig>('config-updated', ({ payload }) => {
+      if (activeSettings && payload && !sameFields(activeSettings.config, payload, PROBE_FIELDS)) {
+        clearProviderFeedback();
+      }
+      requestSettingsRefresh();
+    }).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    }).catch((error) => {
+      console.error('Failed to subscribe to settings changes:', error);
+    }).finally(() => {
+      if (!disposed) void loadConfig();
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  });
+
+  $effect(() => {
+    if ((!differentProfile && !overlappingChanges) || settingsRefreshFailed ||
+        settingsMutation || !draftBaseline || !activeSettings) return;
+    const draft = configForCurrentPlatform(config);
+    const current = configForCurrentPlatform(activeSettings.config);
+    if (differentProfile ? !sameEditableConfig(draft, draftBaseline) : hasOverlappingChanges(draftBaseline, draft, current)) return;
+    untrack(() => applySettingsSnapshot(activeSettings!));
   });
 
   async function loadConfig() {
@@ -122,25 +180,21 @@
     trialFeedback = null;
 
     try {
-      const [loaded, nextCapabilities, nextRuntimeStatus, nextHistoryEntries, nextProfileStore, guestStatus] = await Promise.all([
-        invoke<AppConfig>('get_config'),
+      const [snapshot, nextCapabilities, nextHistoryEntries, guestStatus] = await Promise.all([
+        invoke<SettingsSnapshot>('get_settings_snapshot'),
         invoke<SystemCapabilities>('get_system_capabilities'),
-        invoke<RuntimeStatus>('get_runtime_status'),
         invoke<TranslationHistoryEntry[]>('get_translation_history'),
-        invoke<TranslationProfilesStore>('get_translation_profiles'),
         invoke<{ available: boolean }>('get_guest_trial_status').catch(() => null),
       ]);
       capabilities = nextCapabilities;
-      applyLoadedConfig(loaded);
-      runtimeStatus = nextRuntimeStatus;
+      applySettingsSnapshot(snapshot, { discardDraft: true });
       historyEntries = nextHistoryEntries;
-      profileStore = nextProfileStore;
-      profileDraftName = getActiveProfileName(nextProfileStore);
       guestAvailable = guestStatus?.available === true;
       if (!sectionChosen) {
-        activeSection = loaded.setup_completed && nextRuntimeStatus.can_translate_now ? 'general' : 'provider';
+        activeSection = snapshot.config.setup_completed && snapshot.runtime_status.can_translate_now ? 'general' : 'provider';
       }
       configLoaded = true;
+      void synchronizeSettings();
     } catch (e) {
       panelErrorMessage = '无法从桌面后端加载设置、配置方案或翻译历史。';
       console.error('Failed to load config:', { error: e });
@@ -155,20 +209,90 @@
     if (scrollArea) scrollArea.scrollTop = 0;
   }
 
-  function applyLoadedConfig(value: AppConfig) {
-    config = configForCurrentPlatform(value);
-    if (config.api_key_storage === 'legacy_plaintext') {
-      config.api_key_storage = 'plaintext_fallback';
-    }
-    savedConfigSnapshot = snapshotConfig(config);
+  function requestSettingsRefresh() {
+    settingsRefreshPending = true;
+    void synchronizeSettings();
   }
 
-  function getActiveProfileName(store: TranslationProfilesStore | null): string {
-    if (!store) {
-      return '';
+  async function synchronizeSettings() {
+    if (!configLoaded || settingsMutation || refreshingSettings) return;
+    refreshingSettings = true;
+    try {
+      while (settingsRefreshPending && visible && !settingsMutation) {
+        settingsRefreshPending = false;
+        const snapshot = await invoke<SettingsSnapshot>('get_settings_snapshot');
+        if (settingsMutation) settingsRefreshPending = true;
+        else if (!settingsRefreshPending && visible) applySettingsSnapshot(snapshot);
+      }
+    } catch (error) {
+      settingsRefreshFailed = true;
+      console.error('Failed to synchronize settings:', error);
+    } finally {
+      refreshingSettings = false;
     }
+  }
 
-    return store.profiles.find((profile) => profile.id === store.active_profile_id)?.name ?? '';
+  function profileName(store: TranslationProfilesStore | null, id: string | undefined) {
+    return store?.profiles.find((profile) => profile.id === id)?.name ?? id ?? '';
+  }
+
+  function sameFields(left: AppConfig, right: AppConfig, fields: readonly (keyof AppConfig)[]) {
+    return fields.every((field) => JSON.stringify(left[field]) === JSON.stringify(right[field]));
+  }
+
+  function sameEditableConfig(left: AppConfig, right: AppConfig) {
+    return EDITABLE_GROUPS.every((fields) => sameFields(left, right, fields));
+  }
+
+  function hasOverlappingChanges(base: AppConfig, draft: AppConfig, current: AppConfig) {
+    return EDITABLE_GROUPS.some((fields) =>
+      !sameFields(base, draft, fields) && !sameFields(base, current, fields) && !sameFields(draft, current, fields),
+    );
+  }
+
+  function applySettingsSnapshot(
+    snapshot: SettingsSnapshot,
+    { discardDraft = false, submitted }: { discardDraft?: boolean; submitted?: AppConfig } = {},
+  ) {
+    if (activeSettings && snapshot.revision < activeSettings.revision) return;
+    const previousActive = activeSettings?.config;
+    const nameWasEdited = profileDraftName !== activeProfileName;
+    const next = configForCurrentPlatform(snapshot.config);
+    const currentDraft = configForCurrentPlatform(config);
+    const base = submitted ?? draftBaseline;
+    const preserveDraft = !discardDraft && base && !sameEditableConfig(base, currentDraft);
+    activeSettings = snapshot;
+    settingsRefreshFailed = false;
+
+    if (!nameWasEdited || discardDraft || previousActive?.active_profile_id !== next.active_profile_id) {
+      profileDraftName = profileName(snapshot.profiles, next.active_profile_id);
+    }
+    if (!previousActive || !sameFields(previousActive, next, PROBE_FIELDS)) {
+      clearProviderFeedback();
+      showApiKey = false;
+      saveMessage = '';
+    } else if (!sameFields(previousActive, next, LANGUAGE_FIELDS)) {
+      trialFeedback = null;
+    }
+    if (preserveDraft && currentDraft.active_profile_id !== next.active_profile_id) return;
+
+    const merged = cloneAppConfig(next);
+    if (preserveDraft) {
+      if (!submitted && hasOverlappingChanges(base, currentDraft, next)) {
+        overlappingChanges = true;
+        return;
+      }
+      for (const fields of EDITABLE_GROUPS) {
+        if (sameFields(base, currentDraft, fields)) continue;
+        for (const field of fields) Object.assign(merged, { [field]: config[field] });
+      }
+    } else if (previousActive?.active_profile_id !== next.active_profile_id || discardDraft) {
+      providerChangeId += 1;
+      changingProvider = false;
+    }
+    config = merged;
+    draftBaseline = next;
+    overlappingChanges = false;
   }
 
   function configForCurrentPlatform(value: AppConfig): AppConfig {
@@ -176,35 +300,11 @@
     next.api_base_url = next.api_base_url.trim();
     next.model = next.model.trim();
     next.api_key = next.api_key.trim();
+    if (next.api_key_storage === 'legacy_plaintext') next.api_key_storage = 'plaintext_fallback';
     if (capabilities.aura_mode !== 'ready') {
       next.aura_mode_enabled = false;
     }
     return next;
-  }
-
-  /**
-   * Fields that count towards "unsaved changes".
-   *
-   * Every user-editable field must appear here. An omission makes the footer claim the
-   * configuration is already synced, so closing the window silently discards the edit.
-   */
-  function snapshotConfig(value: AppConfig): string {
-    return JSON.stringify({
-      api_key: value.api_key.trim(),
-      api_key_storage: value.api_key_storage,
-      active_profile_id: value.active_profile_id,
-      model: value.model.trim(),
-      source_lang: value.source_lang,
-      target_lang: value.target_lang,
-      hotkey: value.hotkey,
-      aura_mode_enabled: value.aura_mode_enabled,
-      aura_guard_enabled: value.aura_guard_enabled,
-      window_pinned: value.window_pinned,
-      provider: value.provider,
-      api_base_url: value.api_base_url.trim(),
-      available_models: value.available_models,
-      notifications_enabled: value.notifications_enabled,
-    });
   }
 
   async function handleProviderChange(newProvider: Provider) {
@@ -220,8 +320,7 @@
     showApiKey = false;
     panelErrorMessage = '';
     saveErrorMessage = '';
-    probeResult = null;
-    trialFeedback = null;
+    clearProviderFeedback();
     try {
       const defaults = await invoke<ProviderDefaults>('get_provider_defaults', { provider: newProvider });
       if (requestId !== providerChangeId) return;
@@ -262,6 +361,8 @@
   }
 
   function clearProviderFeedback() {
+    probeId += 1;
+    testingProvider = false;
     probeResult = null;
     trialFeedback = null;
   }
@@ -320,16 +421,16 @@
       return;
     }
 
-    try {
-      profileStore = await invoke<TranslationProfilesStore>('create_translation_profile', {
-        config: cloneAppConfig(config),
+    if (!activeSettings || settingsConflict) return;
+    await applyProfileAction(
+      () => invoke('create_translation_profile', {
+        config: configForCurrentPlatform(config),
         name: profileDraftName.trim(),
-      });
-      await reloadSelectedProfileConfig();
-    } catch (e) {
-      panelErrorMessage = '无法创建翻译配置方案。';
-      console.error('Failed to create profile:', { error: e });
-    }
+        expectedRevision: activeSettings?.revision,
+      }),
+      '无法创建翻译配置方案。',
+      true,
+    );
   }
 
   async function renameActiveProfile(profileId: string) {
@@ -338,58 +439,75 @@
       return;
     }
 
-    try {
-      profileStore = await invoke<TranslationProfilesStore>('rename_translation_profile', {
+    if (settingsConflict) return;
+    await applyProfileAction(
+      () => invoke('rename_translation_profile', {
         profileId,
         name: profileDraftName.trim(),
-      });
-      profileDraftName = getActiveProfileName(profileStore);
-    } catch (e) {
-      panelErrorMessage = '无法重命名当前翻译配置方案。';
-      console.error('Failed to rename profile:', { error: e });
-    }
+      }),
+      '无法重命名当前翻译配置方案。',
+    );
   }
 
   async function activateProfile(profileId: string) {
-    try {
-      profileStore = await invoke<TranslationProfilesStore>('activate_translation_profile', {
+    await applyProfileAction(
+      () => invoke('activate_translation_profile', {
         profileId,
-      });
-      await reloadSelectedProfileConfig();
-    } catch (e) {
-      panelErrorMessage = '无法启用选中的翻译配置方案。';
-      console.error('Failed to activate profile:', { error: e });
-    }
+      }),
+      '无法切换翻译配置方案。未保存的更改仍在此处。',
+    );
   }
 
   async function deleteProfile(profileId: string) {
+    if (settingsConflict) return;
+    await applyProfileAction(
+      () => invoke('delete_translation_profile', { profileId }),
+      '无法删除选中的翻译配置方案。',
+    );
+  }
+
+  async function applyProfileAction(action: () => Promise<unknown>, message: string, discardDraft = false) {
+    if (settingsMutation) return;
+    applyingProfile = true;
+    panelErrorMessage = '';
     try {
-      profileStore = await invoke<TranslationProfilesStore>('delete_translation_profile', {
-        profileId,
-      });
-      await reloadSelectedProfileConfig();
+      await action();
+      await reloadSettings(discardDraft);
+      profileDraftName = activeProfileName;
     } catch (e) {
-      panelErrorMessage = '无法删除选中的翻译配置方案。';
-      console.error('Failed to delete profile:', { error: e });
+      if (e === 'settings_conflict') await recoverStaleSettings();
+      else panelErrorMessage = message;
+      console.error('Failed to update translation profiles:', { error: e });
+    } finally {
+      applyingProfile = false;
+      void synchronizeSettings();
     }
   }
 
-  async function reloadSelectedProfileConfig(refreshProfiles = false) {
-    providerChangeId += 1;
-    changingProvider = false;
-    const [loaded, nextProfileStore] = await Promise.all([
-      invoke<AppConfig>('get_config'),
-      refreshProfiles ? invoke<TranslationProfilesStore>('get_translation_profiles') : null,
-    ]);
-    applyLoadedConfig(loaded);
-    if (nextProfileStore) profileStore = nextProfileStore;
-    profileDraftName = getActiveProfileName(profileStore);
-    showApiKey = false;
-    probeResult = null;
-    trialFeedback = null;
-    saveMessage = '';
-    saveErrorMessage = '';
-    await refreshRuntimeStatus();
+  async function reloadSettings(discardDraft = false) {
+    const snapshot = await invoke<SettingsSnapshot>('get_settings_snapshot');
+    applySettingsSnapshot(snapshot, { discardDraft });
+    return snapshot;
+  }
+
+  async function loadCurrentSettings(discardDraft = false) {
+    if (settingsMutation) return;
+    applyingProfile = true;
+    try {
+      await reloadSettings(discardDraft);
+    } catch (e) {
+      settingsRefreshFailed = true;
+      console.error('Failed to reload current settings:', { error: e });
+    } finally {
+      applyingProfile = false;
+      void synchronizeSettings();
+    }
+  }
+
+  function keepConflictingChanges() {
+    if (activeSettings && draftBaseline && !settingsMutation) {
+      applySettingsSnapshot(activeSettings, { submitted: draftBaseline });
+    }
   }
 
   function handleHotkeyKeydown(e: KeyboardEvent) {
@@ -425,33 +543,37 @@
     hotkeyInputMessage = '';
   }
 
-  async function refreshRuntimeStatus() {
+  async function recoverStaleSettings() {
     try {
-      runtimeStatus = await invoke<RuntimeStatus>('get_runtime_status');
+      await reloadSettings();
+      if (!settingsConflict) saveMessage = '设置已更新，请再试一次。';
     } catch (e) {
-      panelErrorMessage = '无法从桌面后端刷新 Aura 就绪状态。';
-      console.error('Failed to refresh runtime status:', { error: e });
+      settingsRefreshFailed = true;
+      console.error('Failed to recover from a settings conflict:', { error: e });
     }
   }
 
   async function handleProviderProbe() {
+    if (!providerCanTest || settingsMutation || testingProvider) return;
+    const id = ++probeId;
     testingProvider = true;
     probeResult = null;
     const testedConfig = configForCurrentPlatform(config);
-    const testedSettings = snapshotConfig(testedConfig);
+    const stillCurrent = () => id === probeId && !settingsConflict &&
+      sameFields(testedConfig, configForCurrentPlatform(config), PROBE_FIELDS);
 
     try {
       const result = await invoke<ProviderProbeResult>('probe_provider', {
         config: testedConfig,
       });
-      if (testedSettings === snapshotConfig(config)) probeResult = result;
+      if (stillCurrent()) probeResult = result;
     } catch (e) {
-      if (testedSettings === snapshotConfig(config)) {
+      if (stillCurrent()) {
         probeResult = { ok: false, message: credentialError(e) ?? '无法从桌面后端运行服务商测试。' };
       }
       console.error('Failed to probe provider:', { error: e });
     } finally {
-      testingProvider = false;
+      if (id === probeId) testingProvider = false;
     }
   }
 
@@ -462,19 +584,16 @@
     config_changed: boolean;
   };
 
-  async function reloadChangedTrialConfig() {
-    runtimeStatus = null;
-    try {
-      await reloadSelectedProfileConfig(true);
-      trialFeedback = { ok: false, message: '当前配置已切换，请用新配置重新试译。' };
-    } catch (e) {
-      configLoaded = false;
-      panelErrorMessage = '无法加载当前配置。请关闭并重新打开设置。';
-      console.error('Failed to reload the current trial configuration:', { error: e });
-    }
+  async function persistDraft(expectedRevision: number) {
+    const submitted = configForCurrentPlatform(config);
+    const snapshot = await invoke<SettingsSnapshot>('save_config', { config: submitted, expectedRevision });
+    applySettingsSnapshot(snapshot, { submitted });
+    return snapshot.config;
   }
 
   async function handleTrialTranslation(event: MouseEvent) {
+    if (!activeSettings || !providerCanTest || settingsMutation || testingProvider) return;
+    const revision = activeSettings.revision;
     const trialButton = event.currentTarget;
     trialRunning = true;
     clearProviderFeedback();
@@ -483,22 +602,22 @@
     let saved = false;
 
     try {
-      const nextConfig = configForCurrentPlatform(config);
-      await invoke('save_config', { config: nextConfig });
+      const nextConfig = await persistDraft(revision);
       saved = true;
-      savedConfigSnapshot = snapshotConfig(nextConfig);
-      await refreshRuntimeStatus();
 
       const result = await invoke<TrialTranslationResult>('trial_translate', {
         config: nextConfig,
       });
 
-      if (result.config_changed) {
-        await reloadChangedTrialConfig();
-      } else if (result.ok) {
-        config.setup_completed = true;
+      const latest = result.config_changed || result.ok ? await reloadSettings().catch((error) => {
+        settingsRefreshFailed = true;
+        throw error;
+      }) : null;
+      if (result.config_changed || (latest && !sameFields(nextConfig, latest.config, [...PROBE_FIELDS, ...LANGUAGE_FIELDS]))) {
+        trialFeedback = { ok: false, message: '当前配置已切换，请用新配置重新试译。' };
+      } else if (result.ok && latest) {
         trialFeedback = { ok: true, message: result.translated_text || result.message };
-        onsaved?.({ ...nextConfig, setup_completed: true });
+        onsaved?.(latest.config);
         await tick();
         if (visible && (document.activeElement === trialButton || document.activeElement === document.body)) {
           continueButton?.focus();
@@ -507,7 +626,9 @@
         trialFeedback = { ok: false, message: formatTranslationError(result.message) };
       }
     } catch (e) {
-      if (saved) {
+      if (e === 'settings_conflict') {
+        await recoverStaleSettings();
+      } else if (saved) {
         trialFeedback = {
           ok: false,
           message: credentialError(e) ?? '试译流程未完成。请重试。',
@@ -518,28 +639,30 @@
       console.error('Failed to run the trial translation:', { error: e });
     } finally {
       trialRunning = false;
+      void synchronizeSettings();
     }
   }
 
   async function saveConfig() {
+    if (!activeSettings || settingsConflict || settingsMutation || changingProvider) return;
+    const revision = activeSettings.revision;
     saving = true;
     saveMessage = '';
     saveErrorMessage = '';
     panelErrorMessage = '';
 
     try {
-      const nextConfig = configForCurrentPlatform(config);
-      await invoke('save_config', { config: nextConfig });
-      await refreshRuntimeStatus();
-      savedConfigSnapshot = snapshotConfig(nextConfig);
+      const nextConfig = await persistDraft(revision);
       saveMessage = '设置已保存';
       onsaved?.(nextConfig);
       hotkeyInputMessage = '';
     } catch (e) {
-      saveErrorMessage = describeSaveError(e);
+      if (e === 'settings_conflict') await recoverStaleSettings();
+      else saveErrorMessage = describeSaveError(e);
       console.error('Failed to save config:', { error: e });
     } finally {
       saving = false;
+      void synchronizeSettings();
     }
   }
 </script>
@@ -584,7 +707,7 @@
           type="button"
           data-testid={`settings-nav-${section.id}`}
           aria-pressed={activeSection === section.id}
-          disabled={trialRunning}
+          disabled={trialRunning || applyingProfile}
           onclick={() => selectSection(section.id)}
         >
           {section.label}
@@ -864,15 +987,17 @@
           </div>
         </section>
       {:else if activeSection === 'profiles'}
-        <ProfileManager
-          store={profileStore}
-          draftName={profileDraftName}
-          ondraftnamechange={(value) => (profileDraftName = value)}
-          oncreate={createProfile}
-          onrename={renameActiveProfile}
-          onactivate={activateProfile}
-          ondelete={deleteProfile}
-        />
+        <fieldset class="profiles-fields" disabled={settingsMutation || settingsConflict}>
+          <ProfileManager
+            store={profileStore}
+            draftName={profileDraftName}
+            ondraftnamechange={(value) => (profileDraftName = value)}
+            oncreate={createProfile}
+            onrename={renameActiveProfile}
+            onactivate={activateProfile}
+            ondelete={deleteProfile}
+          />
+        </fieldset>
       {:else}
         <HistoryList
           entries={historyEntries}
@@ -884,19 +1009,51 @@
       {/if}
     </main>
 
-    <footer class="settings-footer">
-      <p
+    <footer class="settings-footer" class:has-conflict={settingsConflict}>
+      {#if settingsConflict}
+        <div class="settings-conflict" data-testid="settings-profile-conflict">
+          <p class="save-status" role="status">
+            {#if settingsRefreshFailed}
+              无法刷新当前设置。未保存的更改仍在此处。
+            {:else if differentProfile}
+              当前使用「{activeProfileName}」。此处保留「{draftProfileName}」的未保存更改。
+            {:else}
+              当前设置已更新。此处保留你的未保存更改。
+            {/if}
+          </p>
+          <div class="conflict-actions">
+            {#if settingsRefreshFailed}
+              <button class="aura-console-button" type="button" disabled={settingsMutation}
+                onclick={() => loadCurrentSettings()}>重新加载</button>
+            {:else}
+              {#if differentProfile && draftProfileExists}
+                <button class="aura-console-button" type="button" data-testid="settings-resume-draft"
+                  disabled={settingsMutation} onclick={() => activateProfile(draftBaseline!.active_profile_id)}>
+                  切回并继续编辑
+                </button>
+              {:else if !differentProfile}
+                <button class="aura-console-button" type="button" disabled={settingsMutation}
+                  onclick={keepConflictingChanges}>保留我的更改</button>
+              {/if}
+              <button class="aura-console-button" type="button" data-testid="settings-load-current"
+                disabled={settingsMutation} onclick={() => loadCurrentSettings(true)}>放弃更改并加载当前方案</button>
+            {/if}
+          </div>
+        </div>
+      {:else}
+        <p
         class="save-status"
         class:error-text={!!saveErrorMessage}
         class:changed-text={!saveErrorMessage && hasUnsavedChanges}
         data-testid={saveErrorMessage ? 'save-error-message' : undefined}
         role="status"
-      >{saveStatusLabel}</p>
+        >{saveStatusLabel}</p>
+      {/if}
       <button
         class="aura-console-button"
         data-variant={activeSection === 'provider' && (needsProviderSetup || showSetupContinue) ? undefined : 'primary'}
         type="button"
-        disabled={!configLoaded || changingProvider || saving || trialRunning}
+        disabled={!configLoaded || changingProvider || settingsMutation || settingsConflict}
         onclick={saveConfig}
       >
         {saving ? '正在保存…' : '保存设置'}
@@ -1224,9 +1381,30 @@
     flex: 0 0 auto;
   }
 
+  .settings-footer.has-conflict {
+    align-items: flex-end;
+  }
+
+  .settings-conflict {
+    display: grid;
+    min-width: 0;
+    gap: 0.375rem;
+  }
+
+  .conflict-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+  }
+
+  .profiles-fields {
+    min-width: 0;
+  }
+
   .save-status {
     color: var(--color-aura-text-dim);
     font-size: 0.8125rem;
+    overflow-wrap: anywhere;
   }
 
   .save-status.changed-text {

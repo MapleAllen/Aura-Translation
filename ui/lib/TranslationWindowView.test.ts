@@ -118,6 +118,32 @@ describe('translation window empty entry', () => {
     expect(textarea).toHaveValue('');
   });
 
+  it('changes only the window pin and applies Escape after an in-flight pin', async () => {
+    let finishPin!: () => void;
+    const pendingPin = new Promise<void>((resolve) => { finishPin = resolve; });
+    invokeMock.mockImplementation(async (command: string, payload?: { pinned?: boolean }) => {
+      if (command === 'get_config') return baseConfig;
+      if (command === 'set_window_pinned' && payload?.pinned) await pendingPin;
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    emit('show-empty-translation');
+
+    await fireEvent.click(await screen.findByRole('button', { name: '固定' }));
+    expect(invokeMock).toHaveBeenCalledWith('set_window_pinned', { pinned: true });
+    const editor = screen.getByRole('textbox', { name: '原文' });
+    await fireEvent.keyDown(editor, { key: 'Escape' });
+    expect(invokeMock).not.toHaveBeenCalledWith('dismiss_translation_window');
+
+    finishPin();
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('dismiss_translation_window'));
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'set_window_pinned')).toEqual([
+      ['set_window_pinned', { pinned: true }],
+      ['set_window_pinned', { pinned: false }],
+    ]);
+    expect(invokeMock).not.toHaveBeenCalledWith('save_config', expect.anything());
+  });
+
   it('focuses the empty editor and keeps it open after a failed translation', async () => {
     render(TranslationWindowView);
     await screen.findByTestId('popup-status-bar');

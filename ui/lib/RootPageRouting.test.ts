@@ -120,12 +120,10 @@ describe('root page window routing', () => {
             global_shortcut: 'ready',
             manual_translation_in_settings: false,
           });
-        case 'get_runtime_status':
-          return Promise.resolve(readyStatus);
+        case 'get_settings_snapshot':
+          return Promise.resolve({ config: baseConfig, revision: 1, runtime_status: readyStatus, profiles: profileStore });
         case 'get_translation_history':
           return Promise.resolve([]);
-        case 'get_translation_profiles':
-          return Promise.resolve(profileStore);
         case 'mark_ui_ready':
           return Promise.resolve(undefined);
         default:

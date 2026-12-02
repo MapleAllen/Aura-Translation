@@ -104,6 +104,70 @@ const baseProfileStore = {
   ],
 };
 
+function snapshot(config = baseConfig, profiles = baseProfileStore, runtimeStatus = readyStatus, revision = 1) {
+  return { config, profiles, runtime_status: runtimeStatus, revision };
+}
+
+type FixtureSnapshot = ReturnType<typeof snapshot>;
+type SettingsEventHandler = (event: { payload: typeof baseConfig }) => void;
+
+let persisted: FixtureSnapshot;
+let settingsUpdated: SettingsEventHandler | undefined;
+let systemCapabilities: typeof desktopCapabilities;
+let guestTrialAvailable: boolean;
+
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn((_event: string, listener: SettingsEventHandler) => {
+    settingsUpdated = listener;
+    return Promise.resolve(() => {
+      if (settingsUpdated === listener) settingsUpdated = undefined;
+    });
+  }),
+}));
+
+function setPersisted(next: FixtureSnapshot, emit = true) {
+  persisted = next;
+  if (emit) settingsUpdated?.({ payload: next.config });
+}
+
+function overrideCommand(command: string, respond: (payload?: InvokePayload) => unknown) {
+  const fallback = invokeMock.getMockImplementation()!;
+  invokeMock.mockImplementation((name: string, payload?: InvokePayload) => {
+    return name === command ? respond(payload) : fallback(name, payload);
+  });
+}
+
+type InvokePayload = {
+  provider?: string;
+  config?: typeof baseConfig;
+  name?: string;
+  profileId?: string;
+  expectedRevision?: number;
+};
+
+const alternateConfig = {
+  ...baseConfig,
+  active_profile_id: 'alternate',
+  model: 'other-model',
+  api_base_url: 'http://127.0.0.1:8001/v1',
+};
+
+function withBothProfiles(config: typeof baseConfig, revision: number) {
+  return snapshot(config, {
+    active_profile_id: config.active_profile_id,
+    profiles: [
+      ...baseProfileStore.profiles,
+      { ...baseProfileStore.profiles[0], id: 'alternate', name: '第二方案', model: alternateConfig.model },
+    ],
+  }, readyStatus, revision);
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((complete) => { resolve = complete; });
+  return { promise, resolve };
+}
+
 function renderPanel(props: { hotkeyConflictMessage?: string; onsaved?: (config: unknown) => void } = {}) {
   return render(SettingsPanel, {
     visible: true,
@@ -120,20 +184,20 @@ async function openSection(section: 'general' | 'provider' | 'profiles' | 'histo
 describe('SettingsPanel', () => {
   beforeEach(() => {
     invokeMock.mockReset();
-    invokeMock.mockImplementation((command: string, payload?: { provider?: string; config?: typeof baseConfig; name?: string }) => {
+    persisted = snapshot();
+    settingsUpdated = undefined;
+    systemCapabilities = desktopCapabilities;
+    guestTrialAvailable = false;
+    invokeMock.mockImplementation((command: string, payload?: InvokePayload) => {
       switch (command) {
-        case 'get_config':
-          return Promise.resolve(baseConfig);
+        case 'get_settings_snapshot':
+          return Promise.resolve(persisted);
         case 'get_system_capabilities':
-          return Promise.resolve(desktopCapabilities);
-        case 'get_runtime_status':
-          return Promise.resolve(readyStatus);
+          return Promise.resolve(systemCapabilities);
         case 'get_guest_trial_status':
-          return Promise.resolve({ available: false, max_characters: 500 });
+          return Promise.resolve({ available: guestTrialAvailable, max_characters: 500 });
         case 'get_translation_history':
           return Promise.resolve(baseHistoryEntries);
-        case 'get_translation_profiles':
-          return Promise.resolve(baseProfileStore);
         case 'get_provider_defaults':
           if (payload?.provider === 'ollama') {
             return Promise.resolve({
@@ -145,8 +209,13 @@ describe('SettingsPanel', () => {
             base_url: 'https://api.deepseek.com',
             models: ['deepseek-chat', 'deepseek-reasoner'],
           });
-        case 'save_config':
-          return Promise.resolve(undefined);
+        case 'save_config': {
+          if (payload?.expectedRevision !== persisted.revision || !payload.config) {
+            return Promise.reject('settings_conflict');
+          }
+          setPersisted({ ...persisted, config: payload.config, revision: persisted.revision + 1 });
+          return Promise.resolve(persisted);
+        }
         case 'probe_provider':
           return Promise.resolve({
             ok: true,
@@ -184,11 +253,9 @@ describe('SettingsPanel', () => {
     ]);
     expect(screen.getByTestId('settings-nav-general')).toHaveAttribute('aria-pressed', 'true');
     expect(await screen.findByRole('heading', { name: '默认翻译语言' })).toBeInTheDocument();
-    expect(invokeMock).toHaveBeenCalledWith('get_config');
-    expect(invokeMock).toHaveBeenCalledWith('get_runtime_status');
+    expect(invokeMock).toHaveBeenCalledWith('get_settings_snapshot');
     expect(invokeMock).toHaveBeenCalledWith('get_guest_trial_status');
     expect(invokeMock).toHaveBeenCalledWith('get_translation_history');
-    expect(invokeMock).toHaveBeenCalledWith('get_translation_profiles');
 
     await fireEvent.click(screen.getByTestId('settings-nav-provider'));
     expect(screen.getByTestId('settings-nav-provider')).toHaveAttribute('aria-pressed', 'true');
@@ -212,43 +279,13 @@ describe('SettingsPanel', () => {
   });
 
   it('hides API key storage messaging for ollama', async () => {
-    invokeMock.mockImplementation((command: string, payload?: { provider?: string }) => {
-      switch (command) {
-        case 'get_system_capabilities':
-          return Promise.resolve(desktopCapabilities);
-        case 'get_config':
-          return Promise.resolve({
-            ...baseConfig,
-            api_key: '',
-            api_key_storage: 'system',
-            model: 'qwen2.5',
-            provider: 'ollama',
-            api_base_url: 'http://localhost:11434/v1',
-            available_models: ['qwen2.5'],
-          });
-        case 'get_runtime_status':
-          return Promise.resolve({
-            ...readyStatus,
-            summary: 'Aura 已准备好使用 Ollama 和模型 qwen2.5 翻译。',
-          });
-        case 'get_translation_history':
-          return Promise.resolve(baseHistoryEntries);
-        case 'get_translation_profiles':
-          return Promise.resolve(baseProfileStore);
-        case 'get_provider_defaults':
-          if (payload?.provider === 'ollama') {
-            return Promise.resolve({
-              base_url: 'http://localhost:11434/v1',
-              models: ['qwen2.5'],
-            });
-          }
-          return Promise.resolve({
-            base_url: 'https://api.deepseek.com',
-            models: ['deepseek-chat', 'deepseek-reasoner'],
-          });
-        default:
-          return Promise.resolve(undefined);
-      }
+    persisted = snapshot({
+      ...baseConfig,
+      api_key: '',
+      model: 'qwen2.5',
+      provider: 'ollama',
+      api_base_url: 'http://localhost:11434/v1',
+      available_models: ['qwen2.5'],
     });
 
     renderPanel();
@@ -327,27 +364,8 @@ describe('SettingsPanel', () => {
   });
 
   it('disables desktop-only controls and offers the editor on Wayland', async () => {
-    invokeMock.mockImplementation((command: string) => {
-      switch (command) {
-        case 'get_config':
-          return Promise.resolve({
-            ...baseConfig,
-            aura_mode_enabled: true,
-          });
-        case 'get_system_capabilities':
-          return Promise.resolve(waylandCapabilities);
-        case 'get_runtime_status':
-          return Promise.resolve(readyStatus);
-        case 'get_translation_history':
-          return Promise.resolve(baseHistoryEntries);
-        case 'get_translation_profiles':
-          return Promise.resolve(baseProfileStore);
-        case 'save_config':
-          return Promise.resolve(undefined);
-        default:
-          return Promise.resolve(undefined);
-      }
-    });
+    persisted = snapshot({ ...baseConfig, aura_mode_enabled: true });
+    systemCapabilities = waylandCapabilities;
 
     renderPanel();
     await openSection('general');
@@ -413,28 +431,7 @@ describe('SettingsPanel', () => {
   });
 
   it('opens connection settings for an unconfigured build without a guest service', async () => {
-    invokeMock.mockImplementation((command: string) => {
-      switch (command) {
-        case 'get_config':
-          return Promise.resolve({
-            ...baseConfig,
-            api_key: '',
-            setup_completed: false,
-          });
-        case 'get_system_capabilities':
-          return Promise.resolve(desktopCapabilities);
-        case 'get_runtime_status':
-          return Promise.resolve(needsSetupStatus);
-        case 'get_guest_trial_status':
-          return Promise.resolve({ available: false, max_characters: 500 });
-        case 'get_translation_history':
-          return Promise.resolve(baseHistoryEntries);
-        case 'get_translation_profiles':
-          return Promise.resolve(baseProfileStore);
-        default:
-          return Promise.resolve(undefined);
-      }
-    });
+    persisted = snapshot({ ...baseConfig, api_key: '', setup_completed: false }, baseProfileStore, needsSetupStatus);
 
     renderPanel();
 
@@ -450,15 +447,9 @@ describe('SettingsPanel', () => {
     ['Wayland', waylandCapabilities],
     ['a desktop with global shortcuts', desktopCapabilities],
   ])('lets an unconfigured user return to guest trial on %s', async (_platform, capabilities) => {
-    const responses: Record<string, unknown> = {
-      get_config: { ...baseConfig, api_key: '', setup_completed: false },
-      get_system_capabilities: capabilities,
-      get_runtime_status: needsSetupStatus,
-      get_guest_trial_status: { available: true, max_characters: 500 },
-      get_translation_history: baseHistoryEntries,
-      get_translation_profiles: baseProfileStore,
-    };
-    invokeMock.mockImplementation((command: string) => Promise.resolve(responses[command]));
+    persisted = snapshot({ ...baseConfig, api_key: '', setup_completed: false }, baseProfileStore, needsSetupStatus);
+    systemCapabilities = capabilities;
+    guestTrialAvailable = true;
 
     renderPanel();
     const guestEntry = await screen.findByRole('button', { name: '返回在线试译' });
@@ -505,42 +496,26 @@ describe('SettingsPanel', () => {
   });
 
   it('creates and renames translation profiles', async () => {
-    invokeMock.mockImplementation((command: string, payload?: { config?: typeof baseConfig; name?: string }) => {
-      switch (command) {
-        case 'get_system_capabilities':
-          return Promise.resolve(desktopCapabilities);
-        case 'get_config':
-          return Promise.resolve(baseConfig);
-        case 'get_runtime_status':
-          return Promise.resolve(readyStatus);
-        case 'get_translation_history':
-          return Promise.resolve(baseHistoryEntries);
-        case 'get_translation_profiles':
-          return Promise.resolve(baseProfileStore);
-        case 'create_translation_profile':
-          return Promise.resolve({
-            active_profile_id: 'focus-jp',
-            profiles: [
-              {
-                ...baseProfileStore.profiles[0],
-                id: 'focus-jp',
-                name: payload?.name ?? 'Focus JP',
-                target_lang: payload?.config?.target_lang ?? 'Chinese',
-              },
-              ...baseProfileStore.profiles,
-            ],
-          });
-        case 'rename_translation_profile':
-          return Promise.resolve({
-            active_profile_id: 'focus-jp',
-            profiles: [
-              { ...baseProfileStore.profiles[0], id: 'focus-jp', name: payload?.name ?? 'Renamed' },
-              ...baseProfileStore.profiles,
-            ],
-          });
-        default:
-          return Promise.resolve(undefined);
-      }
+    overrideCommand('create_translation_profile', (payload) => {
+      const profile = {
+        ...baseProfileStore.profiles[0],
+        id: 'focus-jp',
+        name: payload?.name ?? 'Focus JP',
+        target_lang: payload?.config?.target_lang ?? 'Chinese',
+      };
+      const profiles = { active_profile_id: profile.id, profiles: [profile, ...baseProfileStore.profiles] };
+      setPersisted(snapshot({ ...baseConfig, active_profile_id: profile.id }, profiles, readyStatus, 2));
+      return Promise.resolve(profiles);
+    });
+    overrideCommand('rename_translation_profile', (payload) => {
+      const profiles = {
+        ...persisted.profiles,
+        profiles: persisted.profiles.profiles.map((profile) =>
+          profile.id === payload?.profileId ? { ...profile, name: payload.name ?? 'Renamed' } : profile,
+        ),
+      };
+      setPersisted({ ...persisted, profiles });
+      return Promise.resolve(profiles);
     });
 
     renderPanel();
@@ -554,10 +529,12 @@ describe('SettingsPanel', () => {
       'create_translation_profile',
       expect.objectContaining({
         name: 'Focus JP',
+        expectedRevision: 1,
         config: expect.objectContaining({ active_profile_id: 'default' }),
       }),
     );
 
+    await waitFor(() => expect(screen.getByPlaceholderText('配置方案名称')).toHaveValue('Focus JP'));
     await fireEvent.input(screen.getByPlaceholderText('配置方案名称'), {
       target: { value: 'Renamed' },
     });
@@ -603,29 +580,16 @@ describe('SettingsPanel', () => {
   });
   it('saves and tests the same normalized provider settings before opening the first translation', async () => {
     let trialCalls = 0;
-    invokeMock.mockImplementation((command: string) => {
-      switch (command) {
-        case 'get_config':
-          return Promise.resolve({ ...baseConfig, setup_completed: false });
-        case 'get_system_capabilities':
-          return Promise.resolve(desktopCapabilities);
-        case 'get_runtime_status':
-          return Promise.resolve(readyStatus);
-        case 'get_translation_history':
-          return Promise.resolve(baseHistoryEntries);
-        case 'get_translation_profiles':
-          return Promise.resolve(baseProfileStore);
-        case 'trial_translate':
-          trialCalls += 1;
-          return Promise.resolve({
-            ok: true,
-            message: '试译成功。',
-            translated_text: '你好，世界！',
-            config_changed: false,
-          });
-        default:
-          return Promise.resolve(undefined);
-      }
+    persisted = snapshot({ ...baseConfig, setup_completed: false });
+    overrideCommand('trial_translate', () => {
+      trialCalls += 1;
+      setPersisted({ ...persisted, config: { ...persisted.config, setup_completed: true } }, false);
+      return Promise.resolve({
+        ok: true,
+        message: '试译成功。',
+        translated_text: '你好，世界！',
+        config_changed: false,
+      });
     });
 
     renderPanel();
@@ -647,6 +611,7 @@ describe('SettingsPanel', () => {
     expect(trialCalls).toBe(1);
     // Settings are persisted first so the trial exercises exactly what the hotkey will use.
     expect(invokeMock).toHaveBeenCalledWith('save_config', {
+      expectedRevision: 1,
       config: expect.objectContaining({
         model: 'custom-model:7b',
         api_base_url: 'http://127.0.0.1:8888/custom/v1',
@@ -673,29 +638,13 @@ describe('SettingsPanel', () => {
   });
 
   it('keeps setup incomplete when the trial translation fails', async () => {
-    invokeMock.mockImplementation((command: string) => {
-      switch (command) {
-        case 'get_config':
-          return Promise.resolve({ ...baseConfig, setup_completed: false });
-        case 'get_system_capabilities':
-          return Promise.resolve(desktopCapabilities);
-        case 'get_runtime_status':
-          return Promise.resolve(readyStatus);
-        case 'get_translation_history':
-          return Promise.resolve(baseHistoryEntries);
-        case 'get_translation_profiles':
-          return Promise.resolve(baseProfileStore);
-        case 'trial_translate':
-          return Promise.resolve({
-            ok: false,
-            message: 'API error (401): invalid key',
-            translated_text: null,
-            config_changed: false,
-          });
-        default:
-          return Promise.resolve(undefined);
-      }
-    });
+    persisted = snapshot({ ...baseConfig, setup_completed: false });
+    overrideCommand('trial_translate', () => Promise.resolve({
+      ok: false,
+      message: 'API error (401): invalid key',
+      translated_text: null,
+      config_changed: false,
+    }));
 
     renderPanel();
     await fireEvent.click(await screen.findByTestId('onboarding-trial-button'));
@@ -729,29 +678,13 @@ describe('SettingsPanel', () => {
       translated_text: null,
       config_changed: true,
     };
-    let switched = false;
     let finishTrial!: (value: typeof changedResult) => void;
     const pendingTrial = new Promise<typeof changedResult>((resolve) => { finishTrial = resolve; });
     const onsaved = vi.fn();
 
-    invokeMock.mockImplementation((command: string) => {
-      switch (command) {
-        case 'get_config':
-          return Promise.resolve(switched ? switchedConfig : { ...baseConfig, setup_completed: false });
-        case 'get_system_capabilities':
-          return Promise.resolve(waylandCapabilities);
-        case 'get_runtime_status':
-          return Promise.resolve(switched ? needsSetupStatus : readyStatus);
-        case 'get_translation_history':
-          return Promise.resolve(baseHistoryEntries);
-        case 'get_translation_profiles':
-          return Promise.resolve(switched ? switchedProfileStore : baseProfileStore);
-        case 'trial_translate':
-          return pendingTrial;
-        default:
-          return Promise.resolve(undefined);
-      }
-    });
+    persisted = snapshot({ ...baseConfig, setup_completed: false });
+    systemCapabilities = waylandCapabilities;
+    overrideCommand('trial_translate', () => pendingTrial);
 
     renderPanel({ onsaved });
     const trialButton = await screen.findByTestId('onboarding-trial-button');
@@ -763,7 +696,7 @@ describe('SettingsPanel', () => {
     expect(screen.getByTestId('settings-nav-profiles')).toBeDisabled();
     expect(screen.getByLabelText('模型', { exact: true })).toBeDisabled();
 
-    switched = true;
+    setPersisted(snapshot(switchedConfig, switchedProfileStore, needsSetupStatus, 3));
     finishTrial(changedResult);
 
     expect(await screen.findByTestId('onboarding-trial-message')).toHaveTextContent('当前配置已切换，请用新配置重新试译。');
@@ -779,6 +712,124 @@ describe('SettingsPanel', () => {
 
     await openSection('profiles');
     expect(screen.getByTestId('profile-list')).toHaveTextContent('外部方案');
+  });
+
+  it('synchronizes a clean draft to the active profile without leaving the open section', async () => {
+    persisted = withBothProfiles(baseConfig, 1);
+    renderPanel();
+    await openSection('provider');
+    const model = await screen.findByLabelText('模型', { exact: true });
+    expect(model).toHaveValue(baseConfig.model);
+
+    setPersisted(withBothProfiles(alternateConfig, 2));
+
+    await waitFor(() => expect(model).toHaveValue(alternateConfig.model));
+    expect(screen.getByTestId('settings-nav-provider')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByTestId('settings-profile-conflict')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('API 地址', { exact: true })).toHaveValue(alternateConfig.api_base_url);
+  });
+
+  it('keeps a dirty profile across an external switch, suppresses the old probe, and lets the user switch back or discard', async () => {
+    persisted = withBothProfiles({ ...baseConfig, setup_completed: false }, 1);
+    const alternate = { ...alternateConfig, setup_completed: false };
+    const pendingProbe = deferred<{ ok: boolean; message: string }>();
+    overrideCommand('probe_provider', () => pendingProbe.promise);
+    overrideCommand('activate_translation_profile', ({ profileId } = {}) => {
+      expect(profileId).toBe('default');
+      setPersisted(withBothProfiles({ ...baseConfig, setup_completed: false }, 3));
+      return Promise.resolve(persisted.profiles);
+    });
+    renderPanel();
+    await fireEvent.input(await screen.findByLabelText('模型', { exact: true }), { target: { value: 'my-draft' } });
+    await fireEvent.click(screen.getByTestId('probe-provider-button'));
+    const pendingRefresh = deferred<FixtureSnapshot>();
+    overrideCommand('get_settings_snapshot', () => pendingRefresh.promise);
+    setPersisted(withBothProfiles(alternate, 2));
+    pendingProbe.resolve({ ok: true, message: '过时的连接结果' });
+
+    await waitFor(() => expect(screen.getByTestId('probe-provider-button')).toHaveTextContent('测试连接'));
+    expect(screen.queryByText('过时的连接结果')).not.toBeInTheDocument();
+    pendingRefresh.resolve(persisted);
+    overrideCommand('get_settings_snapshot', () => Promise.resolve(persisted));
+
+    const conflict = await screen.findByTestId('settings-profile-conflict');
+    expect(conflict).toHaveTextContent('当前使用「第二方案」。此处保留「Default」的未保存更改。');
+    expect(screen.getByLabelText('模型', { exact: true })).toHaveValue('my-draft');
+    expect(screen.getByRole('button', { name: '保存设置' })).toBeDisabled();
+    expect(screen.getByTestId('probe-provider-button')).toBeDisabled();
+    expect(screen.getByTestId('onboarding-trial-button')).toBeDisabled();
+    await openSection('history');
+    expect(await screen.findByTestId('history-list')).toBeInTheDocument();
+    await openSection('provider');
+    await fireEvent.click(screen.getByTestId('settings-resume-draft'));
+    await waitFor(() => expect(screen.queryByTestId('settings-profile-conflict')).not.toBeInTheDocument());
+    expect(screen.getByLabelText('模型', { exact: true })).toHaveValue('my-draft');
+    expect(screen.getByRole('button', { name: '保存设置' })).toBeEnabled();
+
+    setPersisted(withBothProfiles(alternate, 4));
+    await fireEvent.click(await screen.findByTestId('settings-load-current'));
+    await waitFor(() => expect(screen.getByLabelText('模型', { exact: true })).toHaveValue(alternateConfig.model));
+    expect(screen.queryByTestId('settings-profile-conflict')).not.toBeInTheDocument();
+    expect(screen.queryByText('有未保存的更改')).not.toBeInTheDocument();
+  });
+
+  it('preserves draft values when the user activates another profile in Settings', async () => {
+    persisted = withBothProfiles(baseConfig, 1);
+    overrideCommand('activate_translation_profile', () => {
+      setPersisted(withBothProfiles(alternateConfig, 2));
+      return Promise.resolve(persisted.profiles);
+    });
+    renderPanel();
+    await openSection('provider');
+    await fireEvent.input(await screen.findByLabelText('模型', { exact: true }), { target: { value: 'my-draft' } });
+    await openSection('profiles');
+    await fireEvent.click(screen.getByRole('button', { name: '启用' }));
+    expect(await screen.findByTestId('settings-profile-conflict')).toHaveTextContent('第二方案');
+    expect(screen.getByTestId('settings-nav-profiles')).toHaveAttribute('aria-pressed', 'true');
+    await openSection('provider');
+    expect(screen.getByLabelText('模型', { exact: true })).toHaveValue('my-draft');
+  });
+
+  it('merges a concurrent pin update into the draft and preserves edits typed during Save', async () => {
+    renderPanel();
+    await openSection('provider');
+    const model = await screen.findByLabelText('模型', { exact: true });
+    await fireEvent.input(model, { target: { value: 'first-edit' } });
+    setPersisted(snapshot({ ...baseConfig, window_pinned: true }, baseProfileStore, readyStatus, 2));
+    await openSection('general');
+    await waitFor(() => expect(screen.getByRole('switch', { name: /固定窗口/ })).toBeChecked());
+    await openSection('provider');
+    expect(screen.queryByTestId('settings-profile-conflict')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('模型', { exact: true })).toHaveValue('first-edit');
+
+    const saving = deferred<FixtureSnapshot>();
+    overrideCommand('save_config', () => saving.promise);
+    await fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
+    expect(invokeMock).toHaveBeenCalledWith('save_config', {
+      expectedRevision: 2,
+      config: expect.objectContaining({ window_pinned: true, model: 'first-edit' }),
+    });
+    await fireEvent.input(screen.getByLabelText('模型', { exact: true }), { target: { value: 'later-edit' } });
+    setPersisted(snapshot({ ...persisted.config, model: 'first-edit' }, baseProfileStore, readyStatus, 3));
+    saving.resolve(persisted);
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '保存设置' })).toBeEnabled());
+    expect(screen.getByLabelText('模型', { exact: true })).toHaveValue('later-edit');
+    expect(screen.getByText('有未保存的更改')).toBeInTheDocument();
+  });
+
+  it('refreshes and retains a draft when Save detects a switch before the Settings event', async () => {
+    persisted = withBothProfiles(baseConfig, 1);
+    renderPanel();
+    await openSection('provider');
+    await fireEvent.input(await screen.findByLabelText('模型', { exact: true }), { target: { value: 'my-draft' } });
+    setPersisted(withBothProfiles(alternateConfig, 2), false);
+    await fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
+
+    expect(await screen.findByTestId('settings-profile-conflict')).toHaveTextContent('第二方案');
+    expect(screen.getByLabelText('模型', { exact: true })).toHaveValue('my-draft');
+    expect(screen.getByRole('button', { name: '保存设置' })).toBeDisabled();
+    expect(persisted.config).toBe(alternateConfig);
   });
 
   it('saves the background notification preference', async () => {

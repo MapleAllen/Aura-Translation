@@ -144,17 +144,19 @@ could leave the stored identity stale and make a later hotkey press collapse the
 
 **Exposed Tauri commands**
 - `get_config() -> AppConfig`
+- `get_settings_snapshot() -> SettingsSnapshot`
 - `get_provider_defaults(provider) -> ProviderDefaults`
 - `get_system_capabilities() -> SystemCapabilities`
 - `load_provider_api_key(provider) -> Result<String, String>`
 - `translation-usage` event payloads when supported by the active provider stream
 - `get_translation_profiles() -> TranslationProfilesStore`
-- `create_translation_profile(config, name) -> Result<TranslationProfilesStore, String>`
+- `create_translation_profile(config, name, expected_revision) -> Result<TranslationProfilesStore, String>`
 - `rename_translation_profile(profile_id, name) -> Result<TranslationProfilesStore, String>`
 - `activate_translation_profile(profile_id) -> Result<TranslationProfilesStore, String>`
 - `delete_translation_profile(profile_id) -> Result<TranslationProfilesStore, String>`
 - `mark_ui_ready()`
-- `save_config(config: AppConfig) -> Result<(), String>`
+- `save_config(config, expected_revision) -> Result<SettingsSnapshot, String>`
+- `set_window_pinned(pinned) -> Result<(), String>`
 - `translate_text(...)`
 - `trial_translate(config: AppConfig) -> Result<TrialTranslationResult, String>`
 - `cancel_translate(request_id)`

@@ -87,7 +87,7 @@ the frontend.
     whether to open the online trial editor
 
 - `ui/lib/SettingsPanel.svelte`
-  - Reads `get_runtime_status` on open and refreshes it after saving or switching profiles
+  - Reads current readiness alongside the active profile and config in `get_settings_snapshot`
   - Uses `get_guest_trial_status` with saved readiness to expose the guest editor while the service
     is unconfigured
   - Calls `probe_provider` with the current form when the user clicks the connection test

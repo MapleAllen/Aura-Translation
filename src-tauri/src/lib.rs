@@ -60,6 +60,17 @@ type ProfilesState = Arc<RwLock<profiles::TranslationProfilesStore>>;
 type ReadinessState = Arc<RwLock<ReadinessProbeCache>>;
 type RuntimeState = Arc<Mutex<AppRuntimeState>>;
 
+#[derive(Default)]
+struct SettingsMutationState(Mutex<u64>);
+
+#[derive(Serialize)]
+struct SettingsSnapshot {
+    config: AppConfig,
+    revision: u64,
+    profiles: profiles::TranslationProfilesStore,
+    runtime_status: readiness::RuntimeStatus,
+}
+
 const READINESS_PROBE_CACHE_TTL: Duration = Duration::from_secs(30);
 
 fn log_clipboard_action(message: impl AsRef<str>) {
@@ -461,6 +472,43 @@ fn get_config(state: State<'_, ConfigState>) -> AppConfig {
 }
 
 #[tauri::command]
+async fn get_settings_snapshot(
+    state: State<'_, ConfigState>,
+    profiles_state: State<'_, ProfilesState>,
+    mutations: State<'_, SettingsMutationState>,
+) -> Result<SettingsSnapshot, String> {
+    let revision = mutations.0.lock().await;
+    Ok(settings_snapshot(&state, &profiles_state, *revision))
+}
+
+fn settings_snapshot(
+    state: &ConfigState,
+    profiles_state: &ProfilesState,
+    revision: u64,
+) -> SettingsSnapshot {
+    let config = state.read().unwrap().clone();
+    let runtime_status = readiness::build_runtime_status(&config);
+    SettingsSnapshot {
+        config,
+        revision,
+        profiles: profiles_state.read().unwrap().snapshot(),
+        runtime_status,
+    }
+}
+
+fn require_current_settings(
+    current: &AppConfig,
+    proposed: &AppConfig,
+    revision: u64,
+    expected_revision: u64,
+) -> Result<(), String> {
+    if revision != expected_revision || current.active_profile_id != proposed.active_profile_id {
+        return Err("settings_conflict".to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn get_provider_defaults(provider: Provider) -> ProviderDefaults {
     ProviderDefaults {
         base_url: provider.default_base_url().to_string(),
@@ -481,67 +529,77 @@ fn get_translation_profiles(state: State<'_, ProfilesState>) -> profiles::Transl
 }
 
 #[tauri::command]
-fn create_translation_profile(
+async fn create_translation_profile(
     app: AppHandle,
     config_state: State<'_, ConfigState>,
     profiles_state: State<'_, ProfilesState>,
+    mutations: State<'_, SettingsMutationState>,
     mut config: AppConfig,
     name: String,
+    expected_revision: u64,
 ) -> Result<profiles::TranslationProfilesStore, String> {
+    let mut revision = mutations.0.lock().await;
     let old_config = config_state.read().unwrap().clone();
-    profiles_state
-        .write()
-        .unwrap()
-        .create_and_activate(name.trim(), &mut config)?;
+    require_current_settings(&old_config, &config, *revision, expected_revision)?;
+    let mut next_profiles = profiles_state.read().unwrap().snapshot();
+    next_profiles.create_and_activate(name.trim(), &mut config)?;
     persist_config_and_sync(
         &app,
         &config_state,
         &profiles_state,
         &old_config,
         &mut config,
+        &mut revision,
+        Some(next_profiles),
     )?;
-    sync_tray_menu(&app)?;
     Ok(profiles_state.read().unwrap().snapshot())
 }
 
 #[tauri::command]
-fn rename_translation_profile(
-    app: AppHandle,
-    profiles_state: State<'_, ProfilesState>,
-    profile_id: String,
-    name: String,
-) -> Result<profiles::TranslationProfilesStore, String> {
-    profiles_state
-        .write()
-        .unwrap()
-        .rename(&profile_id, name.trim())?;
-    sync_tray_menu(&app)?;
-    Ok(profiles_state.read().unwrap().snapshot())
-}
-
-#[tauri::command]
-fn activate_translation_profile(
-    app: AppHandle,
-    profiles_state: State<'_, ProfilesState>,
-    profile_id: String,
-) -> Result<profiles::TranslationProfilesStore, String> {
-    activate_profile_by_id(&app, &profile_id)?;
-    Ok(profiles_state.read().unwrap().snapshot())
-}
-
-#[tauri::command]
-fn delete_translation_profile(
+async fn rename_translation_profile(
     app: AppHandle,
     config_state: State<'_, ConfigState>,
     profiles_state: State<'_, ProfilesState>,
+    mutations: State<'_, SettingsMutationState>,
+    profile_id: String,
+    name: String,
+) -> Result<profiles::TranslationProfilesStore, String> {
+    let mut revision = mutations.0.lock().await;
+    let renamed = {
+        let mut profiles = profiles_state.write().unwrap();
+        let mut renamed = profiles.snapshot();
+        renamed.rename(&profile_id, name.trim())?;
+        *profiles = renamed.snapshot();
+        renamed
+    };
+    *revision += 1;
+    let config = config_state.read().unwrap().clone();
+    emit_config_updated(&app, &config);
+    refresh_tray_menu(&app);
+    Ok(renamed)
+}
+
+#[tauri::command]
+async fn activate_translation_profile(
+    app: AppHandle,
     profile_id: String,
 ) -> Result<profiles::TranslationProfilesStore, String> {
+    activate_profile_by_id(&app, &profile_id).await
+}
+
+#[tauri::command]
+async fn delete_translation_profile(
+    app: AppHandle,
+    config_state: State<'_, ConfigState>,
+    profiles_state: State<'_, ProfilesState>,
+    mutations: State<'_, SettingsMutationState>,
+    profile_id: String,
+) -> Result<profiles::TranslationProfilesStore, String> {
+    let mut revision = mutations.0.lock().await;
     let old_config = config_state.read().unwrap().clone();
     let mut next_config = old_config.clone();
-    profiles_state
-        .write()
-        .unwrap()
-        .delete(&profile_id, &mut next_config)?;
+    let mut next_profiles = profiles_state.read().unwrap().snapshot();
+    next_profiles.delete(&profile_id, &mut next_config)?;
     secrets::hydrate_api_key(&mut next_config)?;
     persist_config_and_sync(
         &app,
@@ -549,8 +607,9 @@ fn delete_translation_profile(
         &profiles_state,
         &old_config,
         &mut next_config,
+        &mut revision,
+        Some(next_profiles),
     )?;
-    sync_tray_menu(&app)?;
     Ok(profiles_state.read().unwrap().snapshot())
 }
 
@@ -824,13 +883,17 @@ async fn realign_translation_window(
 
 #[tauri::command]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn save_config(
+async fn save_config(
     app: AppHandle,
     state: State<'_, ConfigState>,
     profiles_state: State<'_, ProfilesState>,
+    mutations: State<'_, SettingsMutationState>,
     config: AppConfig,
-) -> Result<(), String> {
+    expected_revision: u64,
+) -> Result<SettingsSnapshot, String> {
+    let mut revision = mutations.0.lock().await;
     let old_config = state.read().unwrap().clone();
+    require_current_settings(&old_config, &config, *revision, expected_revision)?;
     let old_hotkey = old_config.hotkey.clone();
     let mut next_config = config;
 
@@ -838,9 +901,16 @@ fn save_config(
         next_config.hotkey.clone_from(&old_hotkey);
     }
     if old_hotkey == next_config.hotkey {
-        persist_config_and_sync(&app, &state, &profiles_state, &old_config, &mut next_config)?;
-        sync_tray_menu(&app)?;
-        return Ok(());
+        persist_config_and_sync(
+            &app,
+            &state,
+            &profiles_state,
+            &old_config,
+            &mut next_config,
+            &mut revision,
+            None,
+        )?;
+        return Ok(settings_snapshot(&state, &profiles_state, *revision));
     }
 
     let new_shortcut = match hotkey::parse_hotkey(&next_config.hotkey) {
@@ -870,9 +940,15 @@ fn save_config(
         return Err(format!("Hotkey save rejected: {}", e));
     }
 
-    if let Err(e) =
-        persist_config_and_sync(&app, &state, &profiles_state, &old_config, &mut next_config)
-    {
+    if let Err(e) = persist_config_and_sync(
+        &app,
+        &state,
+        &profiles_state,
+        &old_config,
+        &mut next_config,
+        &mut revision,
+        None,
+    ) {
         emit_daemon_error(
             &app,
             "config-or-secret-save-failed",
@@ -899,47 +975,108 @@ fn save_config(
         return Err(format!("Failed to save config: {}", e));
     }
 
-    sync_tray_menu(&app)?;
     emit_hotkey_registered(&app, &next_config.hotkey);
-    Ok(())
+    Ok(settings_snapshot(&state, &profiles_state, *revision))
 }
 
 #[tauri::command]
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn save_config(_app: AppHandle, config: AppConfig) -> Result<(), String> {
-    config.save()
+async fn save_config(
+    app: AppHandle,
+    state: State<'_, ConfigState>,
+    profiles_state: State<'_, ProfilesState>,
+    mutations: State<'_, SettingsMutationState>,
+    mut config: AppConfig,
+    expected_revision: u64,
+) -> Result<SettingsSnapshot, String> {
+    let mut revision = mutations.0.lock().await;
+    require_current_settings(
+        &state.read().unwrap(),
+        &config,
+        *revision,
+        expected_revision,
+    )?;
+    commit_profile_config(&state, &profiles_state, &mut config, &mut revision, None)?;
+    publish_config_update(&app, &config);
+    Ok(settings_snapshot(&state, &profiles_state, *revision))
 }
 
 fn persist_config_and_sync(
     app: &AppHandle,
-    state: &State<'_, ConfigState>,
-    profiles_state: &State<'_, ProfilesState>,
+    state: &ConfigState,
+    profiles_state: &ProfilesState,
     old_config: &AppConfig,
     config: &mut AppConfig,
+    revision: &mut u64,
+    next_profiles: Option<profiles::TranslationProfilesStore>,
 ) -> Result<(), String> {
     if !capabilities::automatic_clipboard_supported() {
         config.aura_mode_enabled = false;
     }
     secrets::persist_api_key(config, old_config)?;
-    {
-        let mut current = state.write().unwrap();
-        config.setup_completed = current.setup_completed;
-        config.save()?;
-        profiles_state
-            .write()
-            .unwrap()
-            .sync_active_profile_from_config(config)?;
-        *current = config.clone();
-    }
+    commit_profile_config(state, profiles_state, config, revision, next_profiles)?;
     secrets::remove_replaced_system_key(config, old_config);
     invalidate_readiness_probe_cache(app.state::<ReadinessState>().inner());
+    publish_config_update(app, config);
+    Ok(())
+}
+
+fn commit_profile_config(
+    state: &ConfigState,
+    profiles_state: &ProfilesState,
+    config: &mut AppConfig,
+    revision: &mut u64,
+    next_profiles: Option<profiles::TranslationProfilesStore>,
+) -> Result<(), String> {
+    let mut current = state.write().unwrap();
+    let mut profiles = profiles_state.write().unwrap();
+    let mut next_profiles = next_profiles.unwrap_or_else(|| profiles.snapshot());
+    preserve_runtime_config_fields(config, &current);
+    config.save()?;
+    if let Err(error) = next_profiles.sync_active_profile_from_config(config) {
+        if let Err(restore_error) = current.save() {
+            return Err(format!(
+                "{error} Unable to restore the previous configuration: {restore_error}"
+            ));
+        }
+        return Err(error);
+    }
+    *profiles = next_profiles;
+    *current = config.clone();
+    *revision += 1;
+    Ok(())
+}
+
+fn preserve_runtime_config_fields(config: &mut AppConfig, current: &AppConfig) {
+    config.setup_completed = current.setup_completed;
+    config.settings_window_placement = current.settings_window_placement.clone();
+    config.pinned_translation_placement = current.pinned_translation_placement.clone();
+}
+
+fn persist_global_config_change(
+    state: &ConfigState,
+    revision: &mut u64,
+    apply: impl FnOnce(&mut AppConfig),
+) -> Result<AppConfig, String> {
+    let mut current = state.write().unwrap();
+    let mut next = current.clone();
+    apply(&mut next);
+    next.save()?;
+    *current = next.clone();
+    *revision += 1;
+    Ok(next)
+}
+
+fn publish_config_update(app: &AppHandle, config: &AppConfig) {
     sync_existing_windows(app, config);
-    sync_tray_runtime_status(app, config)?;
     emit_config_updated(app, config);
     // Wake the clipboard monitor so a paused/resumed automatic mode takes effect immediately
     // instead of waiting for the next poll period.
     app.state::<Arc<tokio::sync::Notify>>().notify_waiters();
-    Ok(())
+    if let Err(error) = sync_tray_runtime_status(app, config) {
+        emit_daemon_error(app, "tray-config-sync-failed", error, true);
+    }
+    refresh_tray_menu(app);
 }
 
 fn current_config(app: &AppHandle) -> AppConfig {
@@ -2093,7 +2230,12 @@ async fn read_translation_clipboard(window: WebviewWindow) -> Result<Option<Stri
     Err("当前窗口无法通过此操作读取剪贴板。".to_string())
 }
 
-fn activate_profile_by_id(app: &AppHandle, profile_id: &str) -> Result<(), String> {
+async fn activate_profile_by_id(
+    app: &AppHandle,
+    profile_id: &str,
+) -> Result<profiles::TranslationProfilesStore, String> {
+    let mutations = app.state::<SettingsMutationState>();
+    let mut revision = mutations.0.lock().await;
     let config_state = app.state::<ConfigState>();
     let profiles_state = app.state::<ProfilesState>();
     let old_config = config_state.read().unwrap().clone();
@@ -2111,9 +2253,11 @@ fn activate_profile_by_id(app: &AppHandle, profile_id: &str) -> Result<(), Strin
         &profiles_state,
         &old_config,
         &mut next_config,
+        &mut revision,
+        None,
     )?;
-    sync_tray_menu(app)?;
-    Ok(())
+    let profiles = profiles_state.read().unwrap().snapshot();
+    Ok(profiles)
 }
 
 fn build_tray_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
@@ -2185,26 +2329,38 @@ fn build_tray_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
     .map_err(|e| format!("Failed to build tray menu: {}", e))
 }
 
-/// Applies the tray automatic-translation toggle through the same persistence path as
-/// `save_config`, so the menu, the settings window, and the clipboard monitor cannot drift apart.
-fn toggle_aura_mode_from_tray(app: &AppHandle) -> Result<(), String> {
+/// Change only Aura mode so a tray action cannot restore an older active profile.
+async fn toggle_aura_mode_from_tray(app: &AppHandle) -> Result<(), String> {
     if !capabilities::automatic_clipboard_supported() {
         return Err("当前桌面会话不支持自动剪贴板翻译。".to_string());
     }
-    let config_state = app.state::<ConfigState>();
-    let profiles_state = app.state::<ProfilesState>();
-    let old_config = config_state.read().unwrap().clone();
-    let mut next_config = old_config.clone();
-    next_config.aura_mode_enabled = !old_config.aura_mode_enabled;
+    let mutations = app.state::<SettingsMutationState>();
+    let mut revision = mutations.0.lock().await;
+    let config =
+        persist_global_config_change(&app.state::<ConfigState>(), &mut revision, |config| {
+            config.aura_mode_enabled = !config.aura_mode_enabled;
+        })?;
+    publish_config_update(app, &config);
+    Ok(())
+}
 
-    persist_config_and_sync(
-        app,
-        &config_state,
-        &profiles_state,
-        &old_config,
-        &mut next_config,
-    )?;
-    sync_tray_menu(app)
+#[tauri::command]
+async fn set_window_pinned(
+    app: AppHandle,
+    state: State<'_, ConfigState>,
+    mutations: State<'_, SettingsMutationState>,
+    pinned: bool,
+) -> Result<(), String> {
+    let mut revision = mutations.0.lock().await;
+    if state.read().unwrap().window_pinned == pinned {
+        return Ok(());
+    }
+    let config = persist_global_config_change(&state, &mut revision, |config| {
+        config.window_pinned = pinned;
+    })?;
+    sync_existing_windows(&app, &config);
+    emit_config_updated(&app, &config);
+    Ok(())
 }
 
 fn sync_tray_menu(app: &AppHandle) -> Result<(), String> {
@@ -2214,6 +2370,12 @@ fn sync_tray_menu(app: &AppHandle) -> Result<(), String> {
 
     tray.set_menu(Some(build_tray_menu(app)?))
         .map_err(|e| format!("Failed to refresh the tray menu: {}", e))
+}
+
+fn refresh_tray_menu(app: &AppHandle) {
+    if let Err(error) = sync_tray_menu(app) {
+        emit_daemon_error(app, "tray-menu-sync-failed", error, true);
+    }
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2272,9 +2434,12 @@ fn build_tray(app: &AppHandle) -> Result<(), String> {
                 });
             }
             TRAY_AURA_MODE_ID => {
-                if let Err(err) = toggle_aura_mode_from_tray(app) {
-                    emit_daemon_error(app, "aura-mode-toggle-failed", err, true);
-                }
+                let app_handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = toggle_aura_mode_from_tray(&app_handle).await {
+                        emit_daemon_error(&app_handle, "aura-mode-toggle-failed", err, true);
+                    }
+                });
             }
             "settings" => {
                 let app_handle = app.clone();
@@ -2289,7 +2454,7 @@ fn build_tray(app: &AppHandle) -> Result<(), String> {
                 let app_handle = app.clone();
                 let profile_id = id.trim_start_matches("profile:").to_string();
                 tauri::async_runtime::spawn(async move {
-                    if let Err(err) = activate_profile_by_id(&app_handle, &profile_id) {
+                    if let Err(err) = activate_profile_by_id(&app_handle, &profile_id).await {
                         emit_daemon_error(&app_handle, "profile-activate-failed", err, true);
                     }
                 });
@@ -2486,6 +2651,7 @@ pub fn run() {
         .manage(http_client)
         .manage(guest_trial::GuestTrial::from_environment())
         .manage(config_state.clone())
+        .manage(SettingsMutationState::default())
         .manage(history_state)
         .manage(profiles_state)
         .manage(readiness_state)
@@ -2516,6 +2682,7 @@ pub fn run() {
     builder
         .invoke_handler(tauri::generate_handler![
             get_config,
+            get_settings_snapshot,
             get_provider_defaults,
             get_system_capabilities,
             load_provider_api_key,
@@ -2532,6 +2699,7 @@ pub fn run() {
             probe_provider,
             mark_ui_ready,
             save_config,
+            set_window_pinned,
             trial_translate,
             release_request_reservation,
             save_window_placement,
@@ -2624,6 +2792,70 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod settings_mutation_tests {
+    use super::{
+        preserve_runtime_config_fields, require_current_settings, AppConfig, WindowPlacement,
+    };
+
+    #[test]
+    fn settings_save_requires_the_current_revision_and_active_profile() {
+        let loaded = AppConfig::default();
+        let draft = AppConfig {
+            model: "a new model".to_string(),
+            ..loaded.clone()
+        };
+        assert_eq!(require_current_settings(&loaded, &draft, 3, 3), Ok(()));
+        assert_eq!(
+            require_current_settings(&loaded, &draft, 4, 3),
+            Err("settings_conflict".to_string())
+        );
+
+        let switched = AppConfig {
+            active_profile_id: "another-profile".to_string(),
+            ..loaded
+        };
+        assert_eq!(
+            require_current_settings(&switched, &draft, 4, 4),
+            Err("settings_conflict".to_string())
+        );
+    }
+
+    #[test]
+    fn settings_save_keeps_newer_window_placements_and_setup_completion() {
+        let placement = WindowPlacement {
+            x: 120.0,
+            y: 90.0,
+            width: Some(380.0),
+            height: Some(180.0),
+            monitor: None,
+        };
+        let mut draft = AppConfig {
+            model: "a new model".to_string(),
+            ..AppConfig::default()
+        };
+        let current = AppConfig {
+            settings_window_placement: Some(placement.clone()),
+            pinned_translation_placement: Some(placement),
+            setup_completed: true,
+            ..AppConfig::default()
+        };
+
+        preserve_runtime_config_fields(&mut draft, &current);
+
+        assert_eq!(
+            draft.settings_window_placement,
+            current.settings_window_placement
+        );
+        assert_eq!(
+            draft.pinned_translation_placement,
+            current.pinned_translation_placement
+        );
+        assert!(draft.setup_completed);
+        assert_eq!(draft.model, "a new model");
+    }
 }
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
