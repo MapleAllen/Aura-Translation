@@ -78,6 +78,8 @@ Goals:
 Completed work:
 
 - Added parser tests for valid chunks, `[DONE]`, ignored comment lines, malformed JSON, and CRLF-normalized input.
+- Added finish-reason handling for provider-reported truncation, filtering, tool calls, and interruptions.
+  Incomplete translations record a failed request and keep the original available for editing or retry.
 - Added provider header tests for OpenRouter and DeepSeek behavior.
 - Added request tests confirming Ollama omits auth headers.
 - Added retry-path coverage using sequenced mock responses.

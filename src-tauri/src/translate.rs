@@ -40,6 +40,7 @@ pub fn build_http_client() -> Client {
 #[derive(Debug, Deserialize)]
 struct StreamChoice {
     delta: StreamDelta,
+    finish_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -94,6 +95,7 @@ enum SseLine {
 struct StreamUpdate {
     contents: Vec<String>,
     usage: Option<TranslationUsage>,
+    finish_failure: Option<&'static str>,
 }
 
 #[derive(Clone, Copy)]
@@ -518,6 +520,10 @@ async fn stream_translation<S: TranslationEventSink>(
                         sink.emit_usage(request_id, next_usage);
                     }
 
+                    if let Some(message) = update.finish_failure {
+                        return Err(message.to_string());
+                    }
+
                     for content in update.contents {
                         completion.translated_text.push_str(&content);
                         sink.emit_chunk(request_id, content);
@@ -698,6 +704,11 @@ fn parse_sse_line(line: &str) -> Result<SseLine, String> {
     let parsed = serde_json::from_str::<StreamChunk>(json_str)
         .map_err(|e| format!("Malformed SSE data: {}", e))?;
 
+    let finish_failure = parsed
+        .choices
+        .iter()
+        .filter_map(|choice| choice.finish_reason.as_deref())
+        .find_map(finish_failure_message);
     let contents = parsed
         .choices
         .into_iter()
@@ -708,7 +719,20 @@ fn parse_sse_line(line: &str) -> Result<SseLine, String> {
     Ok(SseLine::Update(StreamUpdate {
         contents,
         usage: parsed.usage,
+        finish_failure,
     }))
+}
+
+fn finish_failure_message(reason: &str) -> Option<&'static str> {
+    match reason {
+        "length" => Some("服务商达到了输出长度上限，译文未完成。请缩短原文后重试。"),
+        "content_filter" => Some("服务商的内容检查中断了翻译。请检查原文后重试。"),
+        "tool_calls" => Some("服务商返回了工具调用，未生成完整译文。请切换模型后重试。"),
+        "error" | "aborted" | "insufficient_system_resource" => {
+            Some("服务商提前中断了翻译。请重试，或切换服务商。")
+        }
+        _ => None,
+    }
 }
 
 /// Cancel an in-flight translation request by its ID.
@@ -1023,6 +1047,7 @@ mod tests {
             SseLine::Update(StreamUpdate {
                 contents: vec!["hello".to_string()],
                 usage: None,
+                finish_failure: None,
             })
         );
     }
@@ -1041,6 +1066,7 @@ mod tests {
             SseLine::Update(StreamUpdate {
                 contents: Vec::new(),
                 usage: None,
+                finish_failure: None,
             })
         );
         assert_eq!(
@@ -1062,8 +1088,26 @@ mod tests {
                     completion_tokens: 7,
                     total_tokens: 18,
                 }),
+                finish_failure: None,
             })
         );
+    }
+
+    #[test]
+    fn distinguishes_known_failed_finish_reasons() {
+        for reason in [
+            "length",
+            "content_filter",
+            "tool_calls",
+            "error",
+            "aborted",
+            "insufficient_system_resource",
+        ] {
+            assert!(finish_failure_message(reason).is_some(), "{reason}");
+        }
+
+        assert_eq!(finish_failure_message("stop"), None);
+        assert_eq!(finish_failure_message("provider-specific"), None);
     }
 
     #[test]
@@ -1082,6 +1126,7 @@ mod tests {
             SseLine::Update(StreamUpdate {
                 contents: vec!["ok".to_string()],
                 usage: None,
+                finish_failure: None,
             })
         );
     }
@@ -1453,6 +1498,89 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(sink.events.len(), 1);
         assert!(matches!(sink.events[0], CapturedEvent::Error(_)));
+    }
+
+    #[tokio::test]
+    async fn a_truncated_provider_stream_emits_one_error_and_no_completion() {
+        let server = MockServer::start().await;
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"部分译文\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}],",
+            "\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7,\"total_tokens\":18}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+
+        let mut sink = TestSink::default();
+        let result = run_request(
+            &mut sink,
+            &server.uri(),
+            &Provider::Ollama,
+            "",
+            RetryConfig::default(),
+        )
+        .await;
+        let message = "服务商达到了输出长度上限，译文未完成。请缩短原文后重试。";
+        assert!(matches!(result, Err(error) if error == message));
+        assert_eq!(
+            sink.events,
+            vec![
+                CapturedEvent::Chunk("部分译文".into()),
+                CapturedEvent::Usage(TranslationUsage {
+                    prompt_tokens: 11,
+                    completion_tokens: 7,
+                    total_tokens: 18,
+                }),
+                CapturedEvent::Error(message.into()),
+            ]
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn normal_stop_completes_with_separate_final_usage() {
+        let server = MockServer::start().await;
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"完整译文。\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7,",
+            "\"total_tokens\":18}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+
+        let mut sink = TestSink::default();
+        let completion = run_request(
+            &mut sink,
+            &server.uri(),
+            &Provider::Ollama,
+            "",
+            RetryConfig::default(),
+        )
+        .await
+        .expect("a natural stop should complete");
+        let usage = TranslationUsage {
+            prompt_tokens: 11,
+            completion_tokens: 7,
+            total_tokens: 18,
+        };
+        assert_eq!(completion.translated_text, "完整译文。");
+        assert!(!completion.cancelled);
+        assert_eq!(completion.usage, Some(usage.clone()));
+        assert_eq!(
+            sink.events,
+            vec![
+                CapturedEvent::Chunk("完整译文。".into()),
+                CapturedEvent::Usage(usage),
+                CapturedEvent::Done,
+            ]
+        );
     }
 
     #[test]
