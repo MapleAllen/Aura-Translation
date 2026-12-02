@@ -753,7 +753,8 @@ fn save_window_placement(
         .map_err(|e| format!("Failed to inspect current monitor: {}", e))?
         .and_then(|monitor| monitor.name().cloned());
 
-    let mut next = state.read().unwrap().clone();
+    let mut current = state.write().unwrap();
+    let mut next = current.clone();
     match kind {
         WindowPlacementKind::Settings => next.settings_window_placement = Some(placement),
         WindowPlacementKind::PinnedTranslation => {
@@ -761,30 +762,46 @@ fn save_window_placement(
         }
     }
     next.save()?;
-    *state.write().unwrap() = next;
+    *current = next;
     Ok(())
 }
 
-/// Records that first-run onboarding finished.
-///
-/// Onboarding is only allowed to conclude after a successful trial translation, so this is a
-/// separate explicit step rather than a side effect of saving settings. Saving an unrelated
-/// setting must never mark setup as done.
+/// Run the sample against the saved profile and only finish setup while it still matches.
 #[tauri::command]
-fn complete_setup(
-    app: AppHandle,
+async fn trial_translate(
     state: State<'_, ConfigState>,
-    profiles_state: State<'_, ProfilesState>,
-) -> Result<(), String> {
-    let old_config = state.read().unwrap().clone();
-    if old_config.setup_completed {
-        return Ok(());
+    client: State<'_, reqwest::Client>,
+    config: AppConfig,
+) -> Result<translate::TrialTranslationResult, String> {
+    let saved = state.read().unwrap().clone();
+    if !same_trial_config(&saved, &config) {
+        return Ok(translate::TrialTranslationResult::config_changed());
     }
 
-    let mut next_config = old_config.clone();
-    next_config.setup_completed = true;
-    persist_config_and_sync(&app, &state, &profiles_state, &old_config, &mut next_config)?;
-    sync_tray_menu(&app)
+    let result = translate::translate_setup_sample(&client, &saved).await;
+
+    let mut current = state.write().unwrap();
+    if !same_trial_config(&current, &saved) {
+        return Ok(translate::TrialTranslationResult::config_changed());
+    }
+    if result.ok && !current.setup_completed {
+        let mut completed = current.clone();
+        completed.setup_completed = true;
+        completed.save()?;
+        *current = completed;
+    }
+    Ok(result)
+}
+
+fn same_trial_config(saved: &AppConfig, expected: &AppConfig) -> bool {
+    saved.active_profile_id == expected.active_profile_id
+        && saved.provider == expected.provider
+        && saved.provider.canonical_base_url(&saved.api_base_url)
+            == expected.provider.canonical_base_url(&expected.api_base_url)
+        && saved.model.trim() == expected.model.trim()
+        && saved.source_lang == expected.source_lang
+        && saved.target_lang == expected.target_lang
+        && (!saved.provider.requires_api_key() || saved.api_key.trim() == expected.api_key.trim())
 }
 
 #[tauri::command]
@@ -904,13 +921,17 @@ fn persist_config_and_sync(
         config.aura_mode_enabled = false;
     }
     secrets::persist_api_key(config, old_config)?;
-    config.save()?;
-    profiles_state
-        .write()
-        .unwrap()
-        .sync_active_profile_from_config(config)?;
+    {
+        let mut current = state.write().unwrap();
+        config.setup_completed = current.setup_completed;
+        config.save()?;
+        profiles_state
+            .write()
+            .unwrap()
+            .sync_active_profile_from_config(config)?;
+        *current = config.clone();
+    }
     secrets::remove_replaced_system_key(config, old_config);
-    *state.write().unwrap() = config.clone();
     invalidate_readiness_probe_cache(app.state::<ReadinessState>().inner());
     sync_existing_windows(app, config);
     sync_tray_runtime_status(app, config)?;
@@ -2511,7 +2532,7 @@ pub fn run() {
             probe_provider,
             mark_ui_ready,
             save_config,
-            complete_setup,
+            trial_translate,
             release_request_reservation,
             save_window_placement,
             realign_translation_window,
@@ -2525,7 +2546,6 @@ pub fn run() {
             guest_trial::get_guest_trial_status,
             guest_trial::guest_trial_translate,
             translate::translate_text,
-            translate::trial_translate,
             translate::cancel_translate
         ])
         .setup(move |app| {
@@ -2608,8 +2628,60 @@ pub fn run() {
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod startup_tests {
-    use super::should_show_settings_on_startup;
-    use crate::config::AppConfig;
+    use super::{same_trial_config, should_show_settings_on_startup};
+    use crate::config::{AppConfig, Provider};
+
+    #[test]
+    fn trial_matches_the_saved_profile_and_translation_settings() {
+        let saved = AppConfig {
+            provider: Provider::OpenRouter,
+            api_base_url: Provider::OpenRouter.default_base_url().to_string(),
+            api_key: "sk-test".to_string(),
+            model: "sample-model".to_string(),
+            ..AppConfig::default()
+        };
+        let expected = AppConfig {
+            api_base_url: " https://openrouter.ai/api/ ".to_string(),
+            api_key: " sk-test ".to_string(),
+            model: " sample-model ".to_string(),
+            notifications_enabled: !saved.notifications_enabled,
+            ..saved.clone()
+        };
+        assert!(same_trial_config(&saved, &expected));
+
+        for changed in [
+            AppConfig {
+                active_profile_id: "another-profile".to_string(),
+                ..saved.clone()
+            },
+            AppConfig {
+                provider: Provider::DeepSeek,
+                ..saved.clone()
+            },
+            AppConfig {
+                api_base_url: "https://example.test/api/v1".to_string(),
+                ..saved.clone()
+            },
+            AppConfig {
+                api_key: "sk-other".to_string(),
+                ..saved.clone()
+            },
+            AppConfig {
+                model: "another-model".to_string(),
+                ..saved.clone()
+            },
+            AppConfig {
+                source_lang: "Japanese".to_string(),
+                ..saved.clone()
+            },
+            AppConfig {
+                target_lang: "English".to_string(),
+                ..saved.clone()
+            },
+        ] {
+            assert!(!same_trial_config(&saved, &changed));
+        }
+    }
 
     #[test]
     fn shows_settings_on_first_launch() {

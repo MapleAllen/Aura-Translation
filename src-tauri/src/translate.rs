@@ -1,4 +1,7 @@
-use crate::{config::Provider, history::TranslationUsage};
+use crate::{
+    config::{AppConfig, Provider},
+    history::TranslationUsage,
+};
 use futures_util::StreamExt;
 use reqwest::{
     header::{HeaderName, HeaderValue},
@@ -884,21 +887,18 @@ pub async fn cancel_translate(window: tauri::WebviewWindow, request_id: u64) -> 
 }
 
 /// Text used by the first-run trial translation.
-pub const TRIAL_SAMPLE_TEXT: &str = "Hello, world!";
+const TRIAL_SAMPLE_TEXT: &str = "Hello, world!";
 
 /// Sink that collects the streamed result instead of emitting events.
 ///
 /// First-run onboarding needs the translated text back at the call site, not through the
 /// translation-window event pipeline, which is not mounted while Settings is in front.
 struct CollectingSink {
-    text: String,
     error: Option<String>,
 }
 
 impl TranslationEventSink for CollectingSink {
-    fn emit_chunk(&mut self, _request_id: u64, content: String) {
-        self.text.push_str(&content);
-    }
+    fn emit_chunk(&mut self, _request_id: u64, _content: String) {}
 
     fn emit_done(&mut self, _request_id: u64) {}
 
@@ -918,13 +918,24 @@ pub struct TrialTranslationResult {
     pub message: String,
     /// The translated sample, present only on success.
     pub translated_text: Option<String>,
+    pub config_changed: bool,
 }
 
-fn trial_failure(message: impl Into<String>) -> TrialTranslationResult {
-    TrialTranslationResult {
-        ok: false,
-        message: message.into(),
-        translated_text: None,
+impl TrialTranslationResult {
+    pub fn config_changed() -> Self {
+        Self {
+            config_changed: true,
+            ..Self::failure("当前配置已切换，请用新配置重新试译。")
+        }
+    }
+
+    fn failure(message: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            message: message.into(),
+            translated_text: None,
+            config_changed: false,
+        }
     }
 }
 
@@ -940,49 +951,29 @@ fn validate_trial_inputs(provider: &Provider, api_key: &str, model: &str) -> Opt
     None
 }
 
-/// Runs one real translation so onboarding ends on a working request rather than a credential
-/// check alone. The provider, model, and credential supplied here are used as-is and nothing is
-/// persisted, so a failed trial cannot leave a half-saved configuration behind.
-#[tauri::command]
-pub async fn trial_translate(
-    client: State<'_, Client>,
-    text: Option<String>,
-    source_lang: String,
-    target_lang: String,
-    api_key: String,
-    model: String,
-    api_base_url: String,
-    provider: Provider,
-) -> Result<TrialTranslationResult, String> {
-    let sample = text
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| TRIAL_SAMPLE_TEXT.to_string());
-
-    if let Some(message) = validate_trial_inputs(&provider, &api_key, &model) {
-        return Ok(trial_failure(message));
+/// Translate a real sample with the same provider settings as ordinary translation.
+pub async fn translate_setup_sample(client: &Client, config: &AppConfig) -> TrialTranslationResult {
+    if let Some(message) = validate_trial_inputs(&config.provider, &config.api_key, &config.model) {
+        return TrialTranslationResult::failure(message);
     }
 
     let request = TranslationRequest {
-        text: &sample,
-        source_lang: &source_lang,
-        target_lang: &target_lang,
-        api_key: &api_key,
-        model: &model,
-        api_base_url: &api_base_url,
-        provider: &provider,
+        text: TRIAL_SAMPLE_TEXT,
+        source_lang: &config.source_lang,
+        target_lang: &config.target_lang,
+        api_key: &config.api_key,
+        model: &config.model,
+        api_base_url: &config.api_base_url,
+        provider: &config.provider,
     };
 
-    let mut sink = CollectingSink {
-        text: String::new(),
-        error: None,
-    };
+    let mut sink = CollectingSink { error: None };
     // The setup trial relies on the managed HTTP deadline and has no user cancel button.
     let (_cancel_tx, cancel_rx) = oneshot::channel::<()>();
 
     let completion = translate_stream_with_sink(
         &mut sink,
-        &client,
+        client,
         cancel_rx,
         request,
         0,
@@ -991,16 +982,17 @@ pub async fn trial_translate(
     .await;
 
     match completion {
-        Ok(completion) if completion.cancelled => Ok(trial_failure("试译已取消。")),
-        Ok(completion) => Ok(TrialTranslationResult {
+        Ok(completion) if completion.cancelled => TrialTranslationResult::failure("试译已取消。"),
+        Ok(completion) => TrialTranslationResult {
             ok: true,
             message: "试译成功。".to_string(),
             translated_text: Some(completion.translated_text),
-        }),
+            config_changed: false,
+        },
         Err(err) if err == EMPTY_TRANSLATION_ERROR => {
-            Ok(trial_failure("服务返回了空结果，请确认模型名称是否正确。"))
+            TrialTranslationResult::failure("服务返回了空结果，请确认模型名称是否正确。")
         }
-        Err(err) => Ok(trial_failure(sink.error.unwrap_or(err))),
+        Err(err) => TrialTranslationResult::failure(sink.error.unwrap_or(err)),
     }
 }
 

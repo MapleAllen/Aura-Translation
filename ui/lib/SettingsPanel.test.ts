@@ -621,6 +621,7 @@ describe('SettingsPanel', () => {
             ok: true,
             message: '试译成功。',
             translated_text: '你好，世界！',
+            config_changed: false,
           });
         default:
           return Promise.resolve(undefined);
@@ -654,14 +655,16 @@ describe('SettingsPanel', () => {
     });
     expect(invokeMock).toHaveBeenCalledWith(
       'trial_translate',
-      expect.objectContaining({
-        model: 'custom-model:7b',
-        apiBaseUrl: 'http://127.0.0.1:8888/custom/v1',
-        apiKey: 'sk-trial',
-        provider: 'deepseek',
-      }),
+      {
+        config: expect.objectContaining({
+          model: 'custom-model:7b',
+          api_base_url: 'http://127.0.0.1:8888/custom/v1',
+          api_key: 'sk-trial',
+          provider: 'deepseek',
+        }),
+      },
     );
-    expect(invokeMock).toHaveBeenCalledWith('complete_setup');
+    expect(invokeMock).not.toHaveBeenCalledWith('complete_setup');
     expect(screen.queryByTestId('onboarding-trial-button')).not.toBeInTheDocument();
     const continueButton = screen.getByRole('button', { name: '开始翻译' });
     await waitFor(() => expect(continueButton).toHaveFocus());
@@ -687,6 +690,7 @@ describe('SettingsPanel', () => {
             ok: false,
             message: 'API error (401): invalid key',
             translated_text: null,
+            config_changed: false,
           });
         default:
           return Promise.resolve(undefined);
@@ -701,6 +705,80 @@ describe('SettingsPanel', () => {
     expect(screen.getByLabelText('API Key', { exact: true })).toBeInTheDocument();
     expect(screen.getByTestId('onboarding-trial-button')).toBeEnabled();
     expect(screen.queryByTestId('onboarding-success')).toBeNull();
+  });
+
+  it('reloads the current profile and readiness when a trial belongs to the previous profile', async () => {
+    const switchedConfig = {
+      ...baseConfig,
+      setup_completed: false,
+      active_profile_id: 'external',
+      model: 'external-model',
+      api_base_url: 'http://127.0.0.1:8001/v1',
+      api_key: '',
+    };
+    const switchedProfileStore = {
+      active_profile_id: switchedConfig.active_profile_id,
+      profiles: [
+        ...baseProfileStore.profiles,
+        { ...baseProfileStore.profiles[0], id: 'external', name: '外部方案' },
+      ],
+    };
+    const changedResult = {
+      ok: false,
+      message: '试译配置已更改。',
+      translated_text: null,
+      config_changed: true,
+    };
+    let switched = false;
+    let finishTrial!: (value: typeof changedResult) => void;
+    const pendingTrial = new Promise<typeof changedResult>((resolve) => { finishTrial = resolve; });
+    const onsaved = vi.fn();
+
+    invokeMock.mockImplementation((command: string) => {
+      switch (command) {
+        case 'get_config':
+          return Promise.resolve(switched ? switchedConfig : { ...baseConfig, setup_completed: false });
+        case 'get_system_capabilities':
+          return Promise.resolve(waylandCapabilities);
+        case 'get_runtime_status':
+          return Promise.resolve(switched ? needsSetupStatus : readyStatus);
+        case 'get_translation_history':
+          return Promise.resolve(baseHistoryEntries);
+        case 'get_translation_profiles':
+          return Promise.resolve(switched ? switchedProfileStore : baseProfileStore);
+        case 'trial_translate':
+          return pendingTrial;
+        default:
+          return Promise.resolve(undefined);
+      }
+    });
+
+    renderPanel({ onsaved });
+    const trialButton = await screen.findByTestId('onboarding-trial-button');
+    expect(screen.getByRole('button', { name: '打开翻译' })).toBeInTheDocument();
+    await fireEvent.click(trialButton);
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('trial_translate', {
+      config: expect.objectContaining({ active_profile_id: 'default' }),
+    }));
+    expect(screen.getByTestId('settings-nav-profiles')).toBeDisabled();
+    expect(screen.getByLabelText('模型', { exact: true })).toBeDisabled();
+
+    switched = true;
+    finishTrial(changedResult);
+
+    expect(await screen.findByTestId('onboarding-trial-message')).toHaveTextContent('当前配置已切换，请用新配置重新试译。');
+    expect(screen.getByLabelText('模型', { exact: true })).toHaveValue(switchedConfig.model);
+    expect(screen.getByLabelText('API 地址', { exact: true })).toHaveValue(switchedConfig.api_base_url);
+    expect(screen.getByLabelText('API Key', { exact: true })).toHaveValue('');
+    expect(screen.queryByRole('button', { name: '打开翻译' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '开始翻译' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('onboarding-success')).not.toBeInTheDocument();
+    expect(screen.queryByText('有未保存的更改')).not.toBeInTheDocument();
+    expect(onsaved).not.toHaveBeenCalled();
+    expect(invokeMock).not.toHaveBeenCalledWith('complete_setup');
+
+    await openSection('profiles');
+    expect(screen.getByTestId('profile-list')).toHaveTextContent('外部方案');
   });
 
   it('saves the background notification preference', async () => {

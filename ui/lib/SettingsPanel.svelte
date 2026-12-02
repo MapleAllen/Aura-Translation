@@ -374,10 +374,15 @@
     }
   }
 
-  async function reloadSelectedProfileConfig() {
+  async function reloadSelectedProfileConfig(refreshProfiles = false) {
     providerChangeId += 1;
     changingProvider = false;
-    applyLoadedConfig(await invoke<AppConfig>('get_config'));
+    const [loaded, nextProfileStore] = await Promise.all([
+      invoke<AppConfig>('get_config'),
+      refreshProfiles ? invoke<TranslationProfilesStore>('get_translation_profiles') : null,
+    ]);
+    applyLoadedConfig(loaded);
+    if (nextProfileStore) profileStore = nextProfileStore;
     profileDraftName = getActiveProfileName(profileStore);
     showApiKey = false;
     probeResult = null;
@@ -454,7 +459,20 @@
     ok: boolean;
     message: string;
     translated_text: string | null;
+    config_changed: boolean;
   };
+
+  async function reloadChangedTrialConfig() {
+    runtimeStatus = null;
+    try {
+      await reloadSelectedProfileConfig(true);
+      trialFeedback = { ok: false, message: '当前配置已切换，请用新配置重新试译。' };
+    } catch (e) {
+      configLoaded = false;
+      panelErrorMessage = '无法加载当前配置。请关闭并重新打开设置。';
+      console.error('Failed to reload the current trial configuration:', { error: e });
+    }
+  }
 
   async function handleTrialTranslation(event: MouseEvent) {
     const trialButton = event.currentTarget;
@@ -472,17 +490,12 @@
       await refreshRuntimeStatus();
 
       const result = await invoke<TrialTranslationResult>('trial_translate', {
-        text: null,
-        sourceLang: nextConfig.source_lang,
-        targetLang: nextConfig.target_lang,
-        apiKey: nextConfig.api_key,
-        model: nextConfig.model,
-        apiBaseUrl: nextConfig.api_base_url,
-        provider: nextConfig.provider,
+        config: nextConfig,
       });
 
-      if (result.ok) {
-        await invoke('complete_setup');
+      if (result.config_changed) {
+        await reloadChangedTrialConfig();
+      } else if (result.ok) {
         config.setup_completed = true;
         trialFeedback = { ok: true, message: result.translated_text || result.message };
         onsaved?.({ ...nextConfig, setup_completed: true });

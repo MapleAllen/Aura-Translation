@@ -53,7 +53,7 @@ Saves are atomic: the config is serialised to `config.json.tmp` then renamed int
 - Test builds substitute a thread-local `HashMap`-backed mock store so unit tests do not touch the real OS keychain
 
 **Onboarding completion**
-- `complete_setup()` is the only command that sets `setup_completed`, and the frontend calls it only after a successful trial translation
+- `trial_translate(config)` sets `setup_completed` after successfully translating the sample with the same profile and translation settings that are still saved
 - Persisting unrelated settings through `save_config` never marks setup as finished
 
 **Frontend mirror**

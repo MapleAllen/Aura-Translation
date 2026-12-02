@@ -40,7 +40,7 @@ macOS also overrides the legacy default hotkey. New configs now use `Cmd+Shift+J
 **Frontend capability consumption**
 - `ui/lib/SettingsPanel.svelte` calls `get_system_capabilities` and disables Aura mode only when `capabilities.aura_mode` is `unsupported`.
 - `ui/lib/TranslationPopup.svelte` result actions only expose copying the translated text.
-- macOS startup auto-opens the Settings window while `setup_completed` is false. The flag is set by `complete_setup` only after a successful trial translation, so a configured user is not re-onboarded and a user who quit mid-setup is.
+- macOS startup opens Settings while `setup_completed` is false. A successful sample translation with the saved profile and settings sets the flag. Users who quit mid-setup return to Settings on their next launch.
 
 **Verification tracking**
 - `docs/macOS-Adaptation-Checklist.md` defines the manual runtime checklist including Aura mode clipboard monitoring and all original Phase 1 checks.

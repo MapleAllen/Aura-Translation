@@ -155,9 +155,8 @@ could leave the stored identity stale and make a later hotkey press collapse the
 - `delete_translation_profile(profile_id) -> Result<TranslationProfilesStore, String>`
 - `mark_ui_ready()`
 - `save_config(config: AppConfig) -> Result<(), String>`
-- `complete_setup() -> Result<(), String>`
 - `translate_text(...)`
-- `trial_translate(...) -> Result<TrialTranslationResult, String>`
+- `trial_translate(config: AppConfig) -> Result<TrialTranslationResult, String>`
 - `cancel_translate(request_id)`
 
 ## Architecture

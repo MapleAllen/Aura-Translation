@@ -33,7 +33,7 @@ Transport failures are rendered by `describe_transport_error()`, which appends t
 
 ### First-run trial translation
 
-`trial_translate` runs one real translation for onboarding and returns the text to the caller instead of streaming it through the translation-window events, which are not mounted while Settings is in front. It uses a `CollectingSink` that reuses the same streaming engine rather than a second request path. Inputs are validated by `validate_trial_inputs()` before any network call, and nothing from the trial is persisted.
+`trial_translate(config)` verifies the requested settings against the saved profile and uses the streaming engine to translate the example. It returns the sample directly to Settings. The app saves the setup flag only when translation succeeds and the tested profile and translation settings still match. The sample stays out of translation history.
 
 Language directionality is controlled by a system prompt: when `source_lang == "auto"`, the prompt asks the model to auto-detect and translate; otherwise it explicitly names both languages.
 

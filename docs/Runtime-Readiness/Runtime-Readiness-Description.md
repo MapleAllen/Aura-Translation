@@ -44,7 +44,7 @@ to open Settings. Linux also opens Settings when the tray is unavailable.
 
 **Desktop consumers**
 - `interaction::is_ready()` exposes `is_translation_ready` as the hotkey readiness gate
-- Settings calls `complete_setup` after a successful example translation to persist the setup flag.
+- The example translation persists the setup flag when the tested profile and translation settings still match the saved configuration.
 - The connection test runs `probe_provider` with the draft configuration. Saving and translating an
   example verifies the provider settings that subsequent translations will use.
 
@@ -91,7 +91,7 @@ the frontend.
   - Uses `get_guest_trial_status` with saved readiness to expose the guest editor while the service
     is unconfigured
   - Calls `probe_provider` with the current form when the user clicks the connection test
-  - Persists the provider settings before the example translation and calls `complete_setup` on success
+  - Saves the provider settings before the example translation. If the active profile or translation settings change during the sample, reloads the current settings and offers a retry.
 
 ## Current Limitations
 
