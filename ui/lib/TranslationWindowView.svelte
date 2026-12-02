@@ -50,6 +50,14 @@
   let openingNewTranslation = false;
   let useCursorAnchor = true;
   let compactSize: LogicalSize | null = null;
+  let collapsedDraft: {
+    value: string;
+    selectionStart: number;
+    selectionEnd: number;
+    selectionDirection: HTMLTextAreaElement['selectionDirection'];
+    scrollTop: number;
+    scrollLeft: number;
+  } | null = null;
   let config: AppConfig = $state(createDefaultAppConfig());
   let pendingPinChange = Promise.resolve();
   let popupElement = $state<HTMLDivElement | null>(null);
@@ -223,7 +231,13 @@
     if (restoreFocus) {
       void tick().then(() => {
         if (visible && isCurrentRequest(requestId) && !editorOpen) {
-          popupElement?.querySelector<HTMLElement>('[data-translation-result-focus]')?.focus();
+          const result = popupElement?.querySelector<HTMLElement>('[data-translation-result-focus]');
+          if (result?.dataset.translationResultFocus === 'reveal') {
+            result.scrollIntoView({ block: 'start' });
+            result.focus({ preventScroll: true });
+          } else {
+            result?.focus();
+          }
         }
       });
     }
@@ -321,6 +335,7 @@
   function resetComparison() {
     comparisonOpen = false;
     compactSize = null;
+    collapsedDraft = null;
   }
 
   async function resizePopup(size: LogicalSize) {
@@ -335,7 +350,20 @@
     try {
       if (comparisonOpen) {
         const restoreSize = compactSize;
+        const input = appState === 'result' && editorOpen && hasDraftChanges
+          ? popupElement.querySelector('textarea')
+          : null;
         resetComparison();
+        if (input) {
+          collapsedDraft = {
+            value: input.value,
+            selectionStart: input.selectionStart,
+            selectionEnd: input.selectionEnd,
+            selectionDirection: input.selectionDirection,
+            scrollTop: input.scrollTop,
+            scrollLeft: input.scrollLeft,
+          };
+        }
         if (appState === 'result') editorOpen = false;
         requestedHeight = null;
         if (restoreSize) await resizePopup(restoreSize);
@@ -343,9 +371,12 @@
         return;
       }
 
+      const draft = collapsedDraft?.value === draftSourceText && hasDraftChanges ? collapsedDraft : null;
+      collapsedDraft = null;
       const previous = new LogicalSize(popupElement.clientWidth, popupElement.clientHeight);
       compactSize = previous;
       comparisonOpen = true;
+      if (draft) editorOpen = true;
       const monitor = await currentMonitor().catch(() => null);
       if (compactSize !== previous) return;
       const workArea = monitor?.workArea.size.toLogical(monitor.scaleFactor);
@@ -355,6 +386,15 @@
         Math.max(previous.width, Math.min(COMPARISON_WIDTH, width)),
         Math.max(previous.height, Math.min(COMPARISON_HEIGHT, height)),
       ));
+      if (!draft) return;
+      await tick();
+      if (!visible || compactSize !== previous || !editorOpen || draft.value !== draftSourceText) return;
+      const input = popupElement?.querySelector('textarea');
+      if (!input || input.readOnly) return;
+      input.focus({ preventScroll: true });
+      input.setSelectionRange(draft.selectionStart, draft.selectionEnd, draft.selectionDirection);
+      input.scrollTop = draft.scrollTop;
+      input.scrollLeft = draft.scrollLeft;
     } catch (error) {
       console.error('Failed to resize the comparison window:', error);
     }
@@ -404,6 +444,7 @@
   }
 
   function showPendingTranslation(text: string, automatic = false) {
+    collapsedDraft = null;
     requestIsAutomatic = automatic;
     translatedTextTriggerText = text;
     draftSourceText = text;

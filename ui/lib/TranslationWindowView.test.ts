@@ -233,8 +233,41 @@ describe('translation window empty entry', () => {
 
     emit('show-existing-translation');
     await fireEvent.click(await screen.findByRole('button', { name: '展开对照' }));
+    expect(await screen.findByRole('textbox', { name: '原文' })).toHaveValue('Keep this unsent edit.');
+  });
+
+  it('restores a dirty comparison draft, selection and scroll after returning from the compact result', async () => {
+    let requestId = 0;
+    invokeMock.mockImplementation(async (command: string, request?: { requestId: number }) => {
+      if (command === 'get_config') return baseConfig;
+      if (command === 'translate_text' && request) requestId = request.requestId;
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    triggerClipboardTranslation('The original source.', 1);
+    await vi.waitFor(() => expect(requestId).toBeGreaterThan(0));
+    emit('translation-chunk', { request_id: requestId, content: '原本的译文。' });
+    emit('translation-done', { request_id: requestId });
+
+    await fireEvent.click(await screen.findByRole('button', { name: '展开对照' }));
     await fireEvent.click(screen.getByRole('button', { name: '编辑原文' }));
-    expect(screen.getByRole('textbox', { name: '原文' })).toHaveValue('Keep this unsent edit.');
+    const editor = screen.getByRole<HTMLTextAreaElement>('textbox', { name: '原文' });
+    const draft = Array.from({ length: 60 }, (_, index) => `Draft line ${index + 1}.`).join('\n');
+    await fireEvent.input(editor, { target: { value: draft } });
+    editor.setSelectionRange(320, 342, 'backward');
+    editor.scrollTop = 418;
+    await fireEvent.click(screen.getByRole('button', { name: '收起对照' }));
+    expect(screen.queryByRole('textbox', { name: '原文' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '复制译文' })).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole('button', { name: '展开对照' }));
+    const resumed = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: '原文' });
+    await vi.waitFor(() => expect(resumed).toHaveFocus());
+    expect(resumed).toHaveValue(draft);
+    expect([resumed.selectionStart, resumed.selectionEnd, resumed.selectionDirection, resumed.scrollTop])
+      .toEqual([320, 342, 'backward', 418]);
+    expect(screen.getByRole('button', { name: '复制上次译文' })).toBeInTheDocument();
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'translate_text')).toHaveLength(1);
   });
 
   it.each(['hotkey', 'history'])('protects a deliberate %s stream while newer automatic requests can replace older ones', async (origin) => {
@@ -525,7 +558,6 @@ describe('translation window empty entry', () => {
     await fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
     expect(invokeMock).not.toHaveBeenCalledWith('start_new_translation');
     await fireEvent.click(screen.getByRole('button', { name: '展开对照' }));
-    await fireEvent.click(screen.getByRole('button', { name: '编辑原文' }));
     expect(await screen.findByRole('textbox', { name: '原文' })).toHaveValue('An unsent edit.');
     await fireEvent.click(screen.getByRole('button', { name: '还原' }));
     await fireEvent.click(screen.getByRole('button', { name: '收起对照' }));
@@ -950,7 +982,6 @@ describe('translation window empty entry', () => {
     expect(screen.getByTestId('translation-output')).toHaveTextContent('请在开会前发给我。');
 
     await fireEvent.click(screen.getByRole('button', { name: '展开对照' }));
-    await fireEvent.click(screen.getByRole('button', { name: '编辑原文' }));
     expect(await screen.findByTestId('translation-source-input')).toHaveValue('An unsent edit');
     expect(attempts).toBe(2);
 

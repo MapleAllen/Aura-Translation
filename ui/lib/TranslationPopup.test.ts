@@ -329,8 +329,12 @@ describe('TranslationPopup', () => {
       vi.stubGlobal('innerWidth', 520);
       await fireEvent.resize(window);
       expect(resultPane).not.toHaveAttribute('data-translation-result-focus');
-      expect(outerScroll).toHaveAttribute('data-translation-result-focus');
+      expect(outerScroll).not.toHaveAttribute('data-translation-result-focus');
       expect(outerScroll).toHaveAccessibleName('原文和译文');
+      expect(outerScroll).toHaveAttribute('tabindex', '0');
+      const resultHeading = screen.getByRole('heading', { name: '译文' });
+      expect(resultHeading).toHaveAttribute('data-translation-result-focus', 'reveal');
+      expect(resultHeading).toHaveAttribute('tabindex', '-1');
     } finally {
       vi.unstubAllGlobals();
     }

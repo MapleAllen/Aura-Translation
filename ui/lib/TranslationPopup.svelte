@@ -76,6 +76,7 @@
   const wideComparison = $derived(comparisonOpen && viewportWidth >= 600);
   const outerResultFocus = $derived(hasReadableTranslation && !wideComparison);
   const paneResultFocus = $derived(hasReadableTranslation && wideComparison);
+  const stackedResultFocus = $derived(comparisonOpen && outerResultFocus);
   const resultLabel = $derived(showingEarlierResult ? '上次译文' : '译文');
   const outerResultLabel = $derived(comparisonOpen || showComposer ? `原文和${resultLabel}` : resultLabel);
   const hasDetails = $derived(Boolean(providerLabel || modelLabel || usage));
@@ -232,14 +233,14 @@
 
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (A long translation needs a keyboard scroll target.) -->
   <div class="translation-scroll" data-translation-scroll data-testid="popup-main-surface"
-    data-translation-result-focus={outerResultFocus ? '' : undefined}
+    data-translation-result-focus={outerResultFocus && !comparisonOpen ? '' : undefined}
     tabindex={outerResultFocus ? 0 : undefined} role={outerResultFocus ? 'region' : undefined}
     aria-label={outerResultFocus ? outerResultLabel : undefined}>
     <div class="translation-content" data-translation-content>
       {#if comparisonOpen}
         <div class="comparison" id="translation-comparison" data-testid="translation-comparison">
           <section class="comparison-pane" aria-label="原文">
-            <div class="pane-scroll">
+            <div class="pane-scroll" class:has-pane-heading={!showComposer}>
               {#if showComposer}
                 {@render sourceEditor()}
               {:else}
@@ -257,10 +258,13 @@
           </section>
           <section class="comparison-pane" aria-labelledby={paneResultFocus ? undefined : 'comparison-result-heading'}>
             <!-- svelte-ignore a11y_no_noninteractive_tabindex (The wide result pane scrolls independently.) -->
-            <div class="pane-scroll" data-translation-result-focus={paneResultFocus ? '' : undefined}
+            <div class="pane-scroll has-pane-heading" data-translation-result-focus={paneResultFocus ? '' : undefined}
               tabindex={paneResultFocus ? 0 : undefined} role={paneResultFocus ? 'region' : undefined}
               aria-label={paneResultFocus ? resultLabel : undefined}>
-              <div class="pane-heading"><h2 id="comparison-result-heading">{resultLabel}</h2></div>
+              <div class="pane-heading">
+                <h2 id="comparison-result-heading" tabindex={stackedResultFocus ? -1 : undefined}
+                  data-translation-result-focus={stackedResultFocus ? 'reveal' : undefined}>{resultLabel}</h2>
+              </div>
               {@render resultContent()}
             </div>
           </section>
@@ -411,6 +415,12 @@
     outline: 2px solid var(--color-aura-accent);
     outline-offset: -2px;
   }
+  [data-translation-result-focus='reveal'] {
+    scroll-margin-block-start: 12px;
+  }
+  [data-translation-result-focus='reveal']:focus {
+    outline-offset: 3px;
+  }
   .translation-content {
     display: grid;
     gap: 12px;
@@ -435,10 +445,11 @@
     border-inline-start: 1px solid var(--color-aura-border);
   }
   .pane-scroll {
+    --pane-top-padding: 12px;
     min-height: 0;
     height: 100%;
     overflow: auto;
-    padding: 12px 16px 16px;
+    padding: var(--pane-top-padding) 16px 16px;
     scrollbar-width: thin;
     scrollbar-color: var(--color-aura-border-accent) transparent;
   }
@@ -463,6 +474,21 @@
   .comparison-open textarea {
     min-height: 130px;
     max-height: 210px;
+  }
+  @media (min-width: 600px) {
+    .pane-scroll.has-pane-heading {
+      padding-block-start: 0;
+    }
+    .pane-heading {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 1;
+      box-sizing: content-box;
+      margin-inline: -16px;
+      padding-inline: 16px;
+      padding-block-start: var(--pane-top-padding);
+      background: var(--color-aura-glass);
+    }
   }
   @media (max-width: 599px) {
     .comparison-open .translation-content {
@@ -651,9 +677,12 @@
     .constrained-height .error-state {
       padding-block: 4px;
     }
-    .constrained-height:not(.comparison-open) .translation-content,
-    .constrained-height .pane-scroll {
+    .constrained-height:not(.comparison-open) .translation-content {
       padding-block: 6px;
+    }
+    .constrained-height .pane-scroll {
+      --pane-top-padding: 6px;
+      padding-block-end: 6px;
     }
     .constrained-height .composer {
       gap: 4px;
