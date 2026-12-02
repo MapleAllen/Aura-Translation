@@ -1,6 +1,6 @@
 # macOS Adaptation Checklist
 
-This checklist is the current macOS adaptation gate. It is not a public release gate yet; it proves that the macOS build can run the currently supported desktop workflows on a real macOS host.
+This checklist covers the macOS adaptation gate and the guest trial checks for a public release.
 
 ## Automated Gates
 
@@ -13,6 +13,19 @@ npm test
 cargo test --manifest-path ./src-tauri/Cargo.toml
 npm run tauri build
 ```
+
+## Guest trial release check
+
+Set the repository variable `AURA_GUEST_TRIAL_URL` to the production HTTPS `/v1/trial` endpoint.
+Run **macOS Adaptation Gate** with `guest_release_candidate` enabled. The workflow checks that
+the archived app starts from a fresh profile and starts the guest translation WebView. The
+workflow artifact contains the app ZIP, its SHA-256 checksum, and the startup trace.
+
+Before publishing, sign with Developer ID and complete Apple notarization. On a Mac with default
+Gatekeeper settings and a clean user account, download the final ZIP, check its checksum, extract
+it, and open the app from Finder. The guest editor should open. Enter a synthetic sentence such
+as `A small green lamp is on the desk.` and submit it. Confirm the Simplified Chinese result
+appears and **复制译文** puts it on the clipboard. [Apple distribution documentation](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
 
 ## Latest Local Run - 2026-06-18
 

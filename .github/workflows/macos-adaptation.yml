@@ -7,6 +7,11 @@ on:
       - codex/**
   pull_request:
   workflow_dispatch:
+    inputs:
+      guest_release_candidate:
+        description: Archive a guest-enabled app and verify its first launch
+        type: boolean
+        default: false
 
 jobs:
   macos-adaptation:
@@ -14,6 +19,16 @@ jobs:
     timeout-minutes: 45
 
     steps:
+      - name: Require a guest endpoint for the release candidate
+        if: ${{ inputs.guest_release_candidate }}
+        env:
+          AURA_GUEST_TRIAL_URL: ${{ vars.AURA_GUEST_TRIAL_URL }}
+        run: |
+          if [[ -z "${AURA_GUEST_TRIAL_URL:-}" ]]; then
+            echo "::error::Set the repository variable AURA_GUEST_TRIAL_URL before building a guest release candidate."
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -45,3 +60,18 @@ jobs:
         env:
           AURA_GUEST_TRIAL_URL: ${{ vars.AURA_GUEST_TRIAL_URL }}
         run: npm run tauri build
+
+      - name: Verify and stage the macOS guest candidate
+        if: ${{ inputs.guest_release_candidate }}
+        run: |
+          bash scripts/release/stage-guest-candidate-macos.sh \
+            "src-tauri/target/release/bundle/macos/Aura Translation.app" \
+            artifacts/macos-guest-candidate
+
+      - name: Upload the macOS guest candidate
+        if: ${{ inputs.guest_release_candidate }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-guest-candidate-${{ runner.arch }}-${{ github.sha }}
+          path: artifacts/macos-guest-candidate/
+          if-no-files-found: error

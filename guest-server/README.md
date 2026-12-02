@@ -70,6 +70,11 @@ The **Linux Desktop Checks** workflow has a manual `guest_release_candidate` opt
 a release `.deb`, checks it with a real request to the bundled endpoint, and uploads the
 verified package, its SHA-256 checksum, and smoke evidence as a workflow artifact.
 
+The **macOS Adaptation Gate** offers the same manual option. It archives the `.app`, launches an
+extracted copy from a fresh profile on the runner, and checks for the guest window and WebView
+startup markers before uploading the ZIP, its checksum, and the startup trace. For public release,
+use the [macOS guest trial checklist](../docs/macOS-Adaptation-Checklist.md#guest-trial-release-check).
+
 On Linux, use the packaged executable with the native desktop smoke check. This mode starts with
 a clean profile and sends one synthetic translation request to the endpoint compiled into the app.
 
