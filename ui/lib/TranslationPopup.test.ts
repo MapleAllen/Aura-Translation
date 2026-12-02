@@ -78,6 +78,37 @@ describe('TranslationPopup', () => {
     expect(screen.getByText('你好，世界')).toBeInTheDocument();
   });
 
+  it('shows the next direction in the personal editor and keeps details tied to the actual result', async () => {
+    const { rerender } = renderPopup({
+      viewState: 'result',
+      sourceText: 'Hello world',
+      draftSourceText: 'Hello again',
+      sourceLangLabel: '英语',
+      targetLangLabel: '中文',
+      draftDirection: '英语 → 日语',
+      providerLabel: 'DeepSeek',
+      modelLabel: 'deepseek-chat',
+      translatedText: '你好，世界',
+      showComposer: true,
+      hasDraftChanges: true,
+    });
+
+    expect(screen.getByTestId('popup-context-row')).toHaveTextContent('英语 → 日语');
+    await fireEvent.click(screen.getByTestId('details-toggle-button'));
+    expect(screen.getByTestId('popup-context-details')).toHaveTextContent('英语 → 中文 · DeepSeek');
+    expect(screen.getByTestId('popup-context-details')).not.toHaveTextContent('日语');
+
+    await rerender({ viewState: 'streaming' });
+    expect(screen.getByTestId('popup-context-row')).toHaveTextContent('英语 → 中文');
+
+    await rerender({ viewState: 'result', showComposer: false });
+    expect(screen.getByTestId('popup-context-row')).toHaveTextContent('英语 → 中文');
+
+    await rerender({ viewState: 'idle', showComposer: true, guest: true });
+    expect(screen.getByTestId('guest-trial-title')).toHaveTextContent('试译一段文字');
+    expect(screen.queryByText('英语 → 日语')).not.toBeInTheDocument();
+  });
+
   it('shows pin state and exposes result actions from the action rail', async () => {
     const onTogglePinned = vi.fn();
     const oncopy = vi.fn();

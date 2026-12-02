@@ -103,7 +103,12 @@
   let translationUsage = $state<TranslationUsage | null>(null);
   let draftSourceText = $state('');
   let translatedTextTriggerText = $state('');
-  let previousTranslation = $state<{ source: string; text: string; usage: TranslationUsage | null } | null>(null);
+  let previousTranslation = $state<{
+    source: string;
+    text: string;
+    usage: TranslationUsage | null;
+    config: AppConfig | null;
+  } | null>(null);
   const previousTranslatedText = $derived.by(() =>
     appState === 'loading' || appState === 'error' ? previousTranslation?.text ?? '' : '',
   );
@@ -137,15 +142,17 @@
     }
   }
 
-  async function loadConfig({ notifyOnFailure = true, dispatchId }: {
+  async function loadConfig({ notifyOnFailure = true, requestId }: {
     notifyOnFailure?: boolean;
-    dispatchId?: number;
+    requestId?: number;
   } = {}) {
+    const priorConfig = config;
     try {
       const loaded = await invoke<AppConfig>('get_config');
-      if (dispatchId !== undefined && preparingDispatchId !== dispatchId) return null;
-      config = cloneAppConfig(loaded);
-      return config;
+      if (requestId !== undefined && !isCurrentRequest(requestId)) return null;
+      // A newer config-updated event may arrive while this particular request reads its snapshot.
+      if (config === priorConfig) config = cloneAppConfig(loaded);
+      return loaded;
     } catch (e) {
       console.error('Failed to load config:', e);
       if (notifyOnFailure) {
@@ -192,6 +199,7 @@
         source: translatedTextTriggerText,
         text: translatedText,
         usage: translationUsage,
+        config: lastRequestConfig,
       };
     }
   }
@@ -217,11 +225,13 @@
       translatedTextTriggerText = previousTranslation.source;
       translatedText = previousTranslation.text;
       translationUsage = previousTranslation.usage;
+      lastRequestConfig = previousTranslation.config;
       previousTranslation = null;
     } else {
       translatedTextTriggerText = '';
       translatedText = '';
       translationUsage = null;
+      lastRequestConfig = null;
     }
     retryAttempt = null;
     editorOpen = true;
@@ -395,27 +405,17 @@
   }
 
   async function startTranslation(
-    requestConfig: AppConfig | null = lastRequestConfig ?? config,
-    textOverride?: string,
+    requestConfig: AppConfig,
+    requestText: string,
+    requestId: number,
     dispatchId?: number,
   ) {
-    const requestText = (textOverride ?? draftSourceText ?? translatedTextTriggerText).trim();
-
-    if (!requestConfig || !requestText) {
-      if (dispatchId !== undefined) void releaseReservation(dispatchId);
-      showTranslationFailure('还没有可重试的翻译请求。');
-      return;
-    }
-
+    lastRequestConfig = cloneAppConfig(requestConfig);
     if (requestConfig.provider !== 'ollama' && !requestConfig.api_key) {
       if (dispatchId !== undefined) void releaseReservation(dispatchId);
       showTranslationFailure('No API key configured. Right-click the tray icon -> Settings.');
       return;
     }
-
-    lastRequestConfig = cloneAppConfig(requestConfig);
-    const requestId = ++currentRequestId;
-    showPendingTranslation(requestText);
 
     try {
       await invoke('translate_text', {
@@ -445,8 +445,9 @@
     void openEditor();
   }
 
-  async function retryTranslation() {
-    if (!draftSourceText.trim()) return;
+  async function submitTranslation(intent: 'draft' | 'retry') {
+    const text = draftSourceText.trim();
+    if (!text) return;
     if (guestMode) {
       await submitGuestTrial();
       return;
@@ -454,10 +455,22 @@
     if (appState === 'loading' || appState === 'streaming') return;
 
     rememberPreviousTranslation();
+    const retryConfig = intent === 'retry' && text === translatedTextTriggerText ? lastRequestConfig : null;
     void cancelCurrentTranslation();
+    const requestId = ++currentRequestId;
+    lastRequestConfig = retryConfig;
+    showPendingTranslation(text);
     showBubble();
     if (editorOpen) popupElement?.querySelector('textarea')?.focus({ preventScroll: true });
-    await startTranslation(cloneAppConfig(lastRequestConfig ?? config), draftSourceText);
+
+    const requestConfig = retryConfig ?? await loadConfig({ notifyOnFailure: false, requestId });
+    if (!isCurrentRequest(requestId)) return;
+    if (!requestConfig) {
+      editorOpen = true;
+      showTranslationFailure('无法加载本次翻译的配置。');
+      return;
+    }
+    await startTranslation(requestConfig, text, requestId);
   }
 
   function resetDraftSource() {
@@ -694,6 +707,7 @@
           useCursorAnchor = true;
           editorOpen = false;
           previousTranslation = null;
+          lastRequestConfig = null;
           if (!config.window_pinned) resetComparison();
 
           // New text: auto-fit may size the window for this content again.
@@ -701,7 +715,7 @@
           requestedHeight = null;
           showPendingTranslation(text);
           showBubble();
-          const loadedConfig = await loadConfig({ notifyOnFailure: false, dispatchId });
+          const loadedConfig = await loadConfig({ notifyOnFailure: false, requestId });
           // The cancellation or newer trigger already released this reservation.
           if (preparingDispatchId !== dispatchId) return;
           preparingDispatchId = undefined;
@@ -713,8 +727,7 @@
             }
             return;
           }
-          lastRequestConfig = cloneAppConfig(loadedConfig);
-          await startTranslation(loadedConfig, text, dispatchId);
+          await startTranslation(loadedConfig, text, requestId, dispatchId);
         }),
       );
 
@@ -724,7 +737,7 @@
           if (!text || !event.payload.config) return;
 
           void cancelCurrentTranslation();
-          currentRequestId += 1;
+          const requestId = ++currentRequestId;
           guestMode = false;
           useCursorAnchor = true;
           editorOpen = false;
@@ -732,10 +745,9 @@
           if (!config.window_pinned) resetComparison();
           userResizedHeight = null;
           requestedHeight = null;
-          translatedTextTriggerText = text;
-          draftSourceText = text;
+          showPendingTranslation(text);
           showBubble();
-          await startTranslation(cloneAppConfig(event.payload.config), text);
+          await startTranslation(event.payload.config, text, requestId);
         }),
       );
 
@@ -928,6 +940,7 @@
         draftSourceText={draftSourceText}
         sourceLangLabel={guestMode ? '自动检测' : languageLabel((lastRequestConfig ?? config).source_lang)}
         targetLangLabel={guestMode ? '简体中文' : languageLabel((lastRequestConfig ?? config).target_lang)}
+        draftDirection={guestMode ? undefined : `${languageLabel(config.source_lang)} → ${languageLabel(config.target_lang)}`}
         providerLabel={lastRequestConfig ? providerLabel(lastRequestConfig.provider) : ''}
         modelLabel={lastRequestConfig?.model ?? ''}
         {retryAttempt}
@@ -947,14 +960,14 @@
         ondraftsourcechange={(value) => {
           draftSourceText = value;
         }}
-        ontranslatedraft={retryTranslation}
+        ontranslatedraft={() => submitTranslation('draft')}
         onresetdraft={resetDraftSource}
         onopeneditor={openEditor}
         onstartnew={canStartNew ? startNewTranslation : undefined}
         ontogglecomparison={toggleComparison}
         onopensettings={guestMode ? openSettings : undefined}
         onTogglePinned={handlePinnedChange}
-        onretry={retryTranslation}
+        onretry={() => submitTranslation('retry')}
         oncancel={handleCancel}
         ondismiss={dismiss}
         oncopy={copyResult}

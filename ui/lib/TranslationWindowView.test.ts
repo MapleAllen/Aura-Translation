@@ -538,6 +538,87 @@ describe('translation window empty entry', () => {
     expect(screen.queryByRole('button', { name: '复制译文' })).not.toBeInTheDocument();
   });
 
+  it('uses the live profile to submit from the editor even if its config event has not arrived', async () => {
+    type Request = { text: string; profileId: string; targetLang: string; requestId: number };
+    const requests: Request[] = [];
+    let activeConfig = baseConfig;
+    invokeMock.mockImplementation(async (command: string, request?: Request) => {
+      if (command === 'get_config') return activeConfig;
+      if (command === 'translate_text' && request) requests.push(request);
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    triggerClipboardTranslation('First text.', 1);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    emit('translation-chunk', { request_id: requests[0].requestId, content: '第一段译文。' });
+    emit('translation-done', { request_id: requests[0].requestId });
+    await screen.findByText('第一段译文。');
+
+    activeConfig = { ...baseConfig, active_profile_id: 'japanese', model: 'new-model', target_lang: 'Japanese' };
+    await fireEvent.click(screen.getByRole('button', { name: '展开对照' }));
+    await fireEvent.click(screen.getByRole('button', { name: '编辑原文' }));
+    const editor = screen.getByRole('textbox', { name: '原文' });
+    await fireEvent.input(editor, { target: { value: 'Edited text.' } });
+    await fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+
+    await vi.waitFor(() => expect(requests[1]).toMatchObject({
+      text: 'Edited text.', profileId: 'japanese', targetLang: 'Japanese', model: 'new-model',
+    }));
+    expect(screen.getByTestId('popup-context-row')).toHaveTextContent('日语');
+    expect(screen.getByTestId('previous-translation-output')).toHaveTextContent('第一段译文。');
+
+    await fireEvent.click(screen.getByRole('button', { name: '取消翻译' }));
+    expect(screen.getByRole('textbox', { name: '原文' })).toHaveValue('Edited text.');
+    await fireEvent.click(screen.getByTestId('details-toggle-button'));
+    expect(screen.getByTestId('popup-context-details')).toHaveTextContent('deepseek-chat');
+    expect(screen.getByTestId('popup-context-details')).not.toHaveTextContent('日语');
+  });
+
+  it('retries unchanged text using the configuration from the failed request', async () => {
+    type Request = { text: string; targetLang: string; requestId: number };
+    const requests: Request[] = [];
+    invokeMock.mockImplementation(async (command: string, request?: Request) => {
+      if (command === 'get_config') return baseConfig;
+      if (command === 'translate_text' && request) requests.push(request);
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    triggerClipboardTranslation('Retry this text.', 1);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    emit('translation-error', { request_id: requests[0].requestId, message: 'Provider request timed out after 45s' });
+    const retry = await screen.findByRole('button', { name: '重试' });
+    emit('config-updated', { ...baseConfig, active_profile_id: 'japanese', target_lang: 'Japanese' });
+    invokeMock.mockClear();
+    await fireEvent.click(retry);
+
+    expect(invokeMock).not.toHaveBeenCalledWith('get_config');
+    expect(requests[1]).toMatchObject({ text: 'Retry this text.', targetLang: 'Chinese', profileId: 'default' });
+  });
+
+  it('does not send a draft after its pending profile read is cancelled', async () => {
+    const pendingConfig: { resolve?: (config: typeof baseConfig) => void } = {};
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'get_config') return baseConfig;
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    emit('show-empty-translation');
+    const editor = await screen.findByRole('textbox', { name: '原文' });
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === 'get_config') return new Promise((resolve) => { pendingConfig.resolve = resolve; });
+    });
+    await fireEvent.input(editor, { target: { value: 'Keep this draft.' } });
+    await fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+    await fireEvent.click(screen.getByRole('button', { name: '取消翻译' }));
+    expect(pendingConfig.resolve).toBeTypeOf('function');
+    pendingConfig.resolve?.(baseConfig);
+    await tick();
+
+    expect(invokeMock).not.toHaveBeenCalledWith('translate_text', expect.anything());
+    expect(editor).toHaveValue('Keep this draft.');
+    expect(editor).not.toHaveAttribute('readonly');
+  });
+
   it('lets a failed clipboard request be edited before retrying an incomplete translation', async () => {
     const requests: Array<{ text: string; requestId: number }> = [];
     invokeMock.mockImplementation(async (command: string, request?: (typeof requests)[number]) => {

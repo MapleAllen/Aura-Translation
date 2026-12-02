@@ -8,6 +8,7 @@
     draftSourceText: string;
     sourceLangLabel: string;
     targetLangLabel: string;
+    draftDirection?: string;
     providerLabel: string;
     modelLabel: string;
     retryAttempt: number | null;
@@ -39,7 +40,7 @@
   };
 
   let {
-    viewState, sourceText, draftSourceText, sourceLangLabel, targetLangLabel, providerLabel,
+    viewState, sourceText, draftSourceText, sourceLangLabel, targetLangLabel, draftDirection, providerLabel,
     modelLabel, retryAttempt, translatedText, previousTranslatedText = '', errorMessage, showComposer,
     comparisonOpen = false, hasDraftChanges, usage,
     windowPinned, keepWindowHeight = false, guest = false, maxCharacters = 500, canSubmit = true, ondraftsourcechange,
@@ -80,6 +81,7 @@
       ? `${sourceLangLabel || '自动检测'} → ${targetLangLabel || '目标语言'}`
       : '翻译',
   );
+  const headerDirection = $derived(editingPersonal && !busy ? draftDirection ?? direction : direction);
   const isGuestIntro = $derived(guest && showComposer && !comparisonOpen && !showingPrevious);
   const copied = $derived(copiedResult?.text === copyableText && copiedResult?.previous === showingPrevious);
 
@@ -200,7 +202,7 @@
       {:else if isGuestIntro}
         <h1 data-tauri-drag-region data-testid="guest-trial-title">试译一段文字</h1>
       {:else}
-        <span class="language-direction" data-tauri-drag-region data-testid="popup-context-row">{direction}</span>
+        <span class="language-direction" data-tauri-drag-region data-testid="popup-context-row">{headerDirection}</span>
       {/if}
     </div>
     <div class="window-actions">

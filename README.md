@@ -13,7 +13,7 @@ The app is designed for desktop reading and writing workflows: copy text, transl
 - **Bidirectional language pairs**: 11 languages with one-click source/target swap.
 - **Floating translation bubble**: Minimal result window appears near the cursor and auto-sizes to translated text.
 - **On-demand comparison**: Open the source and result side by side, or stacked in a narrow window. Pin either view to keep it visible while working in another app.
-- **Inline draft composer**: Revise the source text inline and press `Cmd/Ctrl+Enter` to translate again. Available whether or not the window is pinned.
+- **Inline draft composer**: Revise the source text inline and press `Cmd/Ctrl+Enter` to translate it with the current profile. Available whether or not the window is pinned.
 - **Separate settings window**: Provider, language pair, hotkey, Aura mode, pin behavior, profiles, and history live outside the translation bubble.
 - **Named translation profiles**: Save multiple provider/language setups and switch from Settings or the tray menu.
 - **Translation-first bubble**: The translation and its copy action are the visual subject; language, model, and token usage live behind a details toggle.

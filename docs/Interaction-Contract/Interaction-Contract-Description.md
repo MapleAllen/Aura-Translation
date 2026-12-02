@@ -34,6 +34,10 @@ language, model, provider, base-URL, or profile change. The identity is persiste
 `TranslationRuntimeState::last_request_identity` and written by both `trigger_translation()` and
 the clipboard monitor.
 
+A submission from the popup editor reads the active profile. The retry action repeats the failed
+request with its original configuration when the text is unchanged. While editing, the popup header
+shows the active language direction. Result details show the direction used for that translation.
+
 ### Hotkey decision
 
 `decide_hotkey(HotkeyContext) -> HotkeyOutcome` is the single decision point for both automatic and
