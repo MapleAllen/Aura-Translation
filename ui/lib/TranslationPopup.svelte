@@ -203,7 +203,7 @@
 {/snippet}
 
 <section class="translation-panel" class:comparison-open={comparisonOpen}
-  class:constrained-height={keepWindowHeight && (editingPersonal || showRecovery)}
+  class:constrained-height={keepWindowHeight && (editingPersonal || showRecovery || comparisonOpen)}
   data-translation-frame aria-label={guest ? 'Aura 在线试译' : 'Aura 翻译'}>
   <header class="translation-header" class:has-error={errorInHeader} data-testid="popup-status-bar">
     <div class="translation-heading" data-tauri-drag-region data-testid="window-drag-handle"
