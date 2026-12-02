@@ -60,6 +60,8 @@ Completed work:
 
 - Added retry handling for transport errors and HTTP 5xx.
 - Added `translation-retry` events.
+- Added a shared 45-second deadline for each personal-provider translation, including retries and
+  streamed output. Cancellation also stops an in-progress error response read.
 - Added provider-specific headers for DeepSeek, OpenRouter, and Ollama.
 - Added trailing-slash-safe completion URL building.
 

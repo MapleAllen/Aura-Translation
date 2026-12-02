@@ -21,7 +21,7 @@ pub type CancellationRegistry = Arc<Mutex<HashMap<u64, oneshot::Sender<()>>>>;
 /// How long to wait for the TCP/TLS connection to a provider.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Total deadline for one HTTP attempt, including the response body.
+/// Default deadline for provider I/O, including the response body.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Builds the shared HTTP client with explicit timeouts.
@@ -100,6 +100,7 @@ struct StreamUpdate {
 struct RetryConfig {
     max_retries: u8,
     base_retry_ms: u64,
+    total_timeout: Duration,
 }
 
 impl Default for RetryConfig {
@@ -107,6 +108,7 @@ impl Default for RetryConfig {
         Self {
             max_retries: 3,
             base_retry_ms: 200,
+            total_timeout: REQUEST_TIMEOUT,
         }
     }
 }
@@ -390,200 +392,143 @@ pub async fn translate_text(
     result.map(|_| ())
 }
 
-/// Internal streaming logic, separated to cleanly handle cancellation cleanup.
+/// Bounds the entire translation and owns the single terminal event.
 async fn translate_stream_with_sink<S: TranslationEventSink>(
     sink: &mut S,
     client: &Client,
-    mut cancel_rx: oneshot::Receiver<()>,
+    cancel_rx: oneshot::Receiver<()>,
     request: TranslationRequest<'_>,
     request_id: u64,
     retry_config: RetryConfig,
 ) -> Result<StreamCompletion, String> {
+    let mut completion = StreamCompletion {
+        translated_text: String::new(),
+        cancelled: false,
+        usage: None,
+    };
+
+    let result = tokio::select! {
+        biased;
+        _ = cancel_rx => {
+            completion.cancelled = true;
+            Ok(())
+        }
+        _ = tokio::time::sleep(retry_config.total_timeout) => {
+            Err(format!("Provider request timed out after {:?}", retry_config.total_timeout))
+        }
+        result = stream_translation(sink, client, request, request_id, retry_config, &mut completion) => result,
+    };
+
+    match result {
+        Ok(()) => {
+            sink.emit_done(request_id);
+            if !completion.cancelled && !completion.translated_text.is_empty() {
+                sink.notify_background_success();
+            }
+            Ok(completion)
+        }
+        Err(message) => {
+            sink.emit_error(request_id, message.clone());
+            sink.notify_background_error(&message);
+            Err(message)
+        }
+    }
+}
+
+async fn stream_translation<S: TranslationEventSink>(
+    sink: &mut S,
+    client: &Client,
+    request: TranslationRequest<'_>,
+    request_id: u64,
+    retry_config: RetryConfig,
+    completion: &mut StreamCompletion,
+) -> Result<(), String> {
     let body = build_chat_request_body(&request);
     let url = build_chat_completions_url(request.api_base_url);
-    let mut received_output = false;
-    let mut translated_text = String::new();
-    let mut usage: Option<TranslationUsage> = None;
-
-    let response = {
-        let mut attempt = 0;
-        loop {
-            let headers = match provider_headers(request.provider, request.api_key) {
-                Ok(headers) => headers,
-                Err(err) => {
-                    sink.emit_error(request_id, err.clone());
-                    sink.notify_background_error(&err);
-                    return Err(err);
-                }
-            };
-
-            let mut http_request = client.post(&url).header("Content-Type", "application/json");
-            for (name, value) in headers {
-                http_request = http_request.header(name, value);
-            }
-            http_request = http_request.json(&body);
-
-            // Check cancellation while waiting for the HTTP response
-            let outcome = tokio::select! {
-                _ = &mut cancel_rx => {
-                    sink.emit_done(request_id);
-                    return Ok(StreamCompletion {
-                        translated_text,
-                        cancelled: true,
-                        usage,
-                    });
-                }
-                result = http_request.send() => result,
-            };
-
-            let failure = match outcome {
-                Ok(resp) => {
-                    if resp.status().is_success() {
-                        break Ok(resp);
-                    }
-                    let status = resp.status();
-                    let error_body = resp.text().await.unwrap_or_default();
-                    let msg = format!("API error ({}): {}", status, error_body);
-                    if !is_retryable_status(status) {
-                        sink.emit_error(request_id, msg.clone());
-                        sink.notify_background_error(&msg);
-                        return Err(msg);
-                    }
-                    msg
-                }
-                Err(err) => {
-                    let msg = describe_transport_error(&err);
-                    if !is_retryable_transport_error(&err) {
-                        sink.emit_error(request_id, msg.clone());
-                        sink.notify_background_error(&msg);
-                        return Err(msg);
-                    }
-                    msg
-                }
-            };
-
-            if attempt >= retry_config.max_retries {
-                sink.emit_error(request_id, failure.clone());
-                sink.notify_background_error(&failure);
-                break Err(failure);
-            }
-
-            let delay = retry_config.base_retry_ms * 3u64.pow(attempt as u32);
-            sink.emit_retry(request_id, attempt + 1);
-            sink.notify_background_retry(attempt + 1);
-
-            // Check cancellation during the backoff delay
-            tokio::select! {
-                _ = &mut cancel_rx => {
-                    sink.emit_done(request_id);
-                    return Ok(StreamCompletion {
-                        translated_text,
-                        cancelled: true,
-                        usage,
-                    });
-                }
-                _ = tokio::time::sleep(tokio::time::Duration::from_millis(delay)) => {}
-            }
-
-            attempt += 1;
+    let mut attempt = 0;
+    let response = loop {
+        let headers = provider_headers(request.provider, request.api_key)?;
+        let mut http_request = client.post(&url).header("Content-Type", "application/json");
+        for (name, value) in headers {
+            http_request = http_request.header(name, value);
         }
-    }?;
+
+        let failure = match http_request.json(&body).send().await {
+            Ok(response) if response.status().is_success() => break response,
+            Ok(response) => {
+                let status = response.status();
+                let error_body = response.text().await.unwrap_or_default();
+                let message = format!("API error ({}): {}", status, error_body);
+                if !is_retryable_status(status) {
+                    return Err(message);
+                }
+                message
+            }
+            Err(error) => {
+                let message = describe_transport_error(&error);
+                if !is_retryable_transport_error(&error) {
+                    return Err(message);
+                }
+                message
+            }
+        };
+
+        if attempt >= retry_config.max_retries {
+            return Err(failure);
+        }
+
+        let delay = retry_config.base_retry_ms * 3u64.pow(attempt as u32);
+        attempt += 1;
+        sink.emit_retry(request_id, attempt);
+        sink.notify_background_retry(attempt);
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+    };
 
     let mut stream = response.bytes_stream();
     let mut buffer = Vec::new();
 
-    loop {
-        tokio::select! {
-            // Check for cancellation signal
-            _ = &mut cancel_rx => {
-                sink.emit_done(request_id);
-                return Ok(StreamCompletion {
-                    translated_text,
-                    cancelled: true,
-                    usage,
-                });
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|error| {
+            if error.is_timeout() {
+                format!(
+                    "Provider request timed out after {}s",
+                    REQUEST_TIMEOUT.as_secs()
+                )
+            } else {
+                format!("Stream error: {}", error)
             }
-            // Process next SSE chunk
-            chunk_opt = stream.next() => {
-                match chunk_opt {
-                    Some(chunk_result) => {
-                        let chunk = match chunk_result {
-                            Ok(chunk) => chunk,
-                            Err(err) => {
-                                let msg = if err.is_timeout() {
-                                    format!(
-                                        "Provider request timed out after {}s",
-                                        REQUEST_TIMEOUT.as_secs()
-                                    )
-                                } else {
-                                    format!("Stream error: {}", err)
-                                };
-                                sink.emit_error(request_id, msg.clone());
-                                sink.notify_background_error(&msg);
-                                return Err(msg);
-                            }
-                        };
+        })?;
 
-                        // HTTP chunks can split UTF-8 characters. Assemble complete SSE lines
-                        // as bytes and normalize CRLF before decoding.
-                        buffer.extend(chunk.iter().copied().filter(|byte| *byte != b'\r'));
-                        let mut processed = 0;
-                        for bytes in buffer.split_inclusive(|byte| *byte == b'\n') {
-                            if !bytes.ends_with(b"\n") {
-                                break;
-                            }
-                            processed += bytes.len();
-                            let line = String::from_utf8_lossy(bytes);
-                            match parse_sse_line(line.trim()) {
-                                Ok(SseLine::Ignore) => {}
-                                Ok(SseLine::Done) => {
-                                    sink.emit_done(request_id);
-                                    if received_output {
-                                        sink.notify_background_success();
-                                    }
-                                    return Ok(StreamCompletion {
-                                        translated_text,
-                                        cancelled: false,
-                                        usage,
-                                    });
-                                }
-                                Ok(SseLine::Update(update)) => {
-                                    if let Some(next_usage) = update.usage {
-                                        usage = Some(next_usage.clone());
-                                        sink.emit_usage(request_id, next_usage);
-                                    }
-
-                                    for content in update.contents {
-                                        received_output = true;
-                                        translated_text.push_str(&content);
-                                        sink.emit_chunk(request_id, content);
-                                    }
-                                }
-                                Err(msg) => {
-                                    sink.emit_error(request_id, msg.clone());
-                                    sink.notify_background_error(&msg);
-                                    return Err(msg);
-                                }
-                            }
-                        }
-                        buffer.drain(..processed);
+        // HTTP chunks can split UTF-8 characters. Assemble complete SSE lines
+        // as bytes and normalize CRLF before decoding.
+        buffer.extend(chunk.iter().copied().filter(|byte| *byte != b'\r'));
+        let mut processed = 0;
+        for bytes in buffer.split_inclusive(|byte| *byte == b'\n') {
+            if !bytes.ends_with(b"\n") {
+                break;
+            }
+            processed += bytes.len();
+            let line = String::from_utf8_lossy(bytes);
+            match parse_sse_line(line.trim())? {
+                SseLine::Ignore => {}
+                SseLine::Done => return Ok(()),
+                SseLine::Update(update) => {
+                    if let Some(next_usage) = update.usage {
+                        completion.usage = Some(next_usage.clone());
+                        sink.emit_usage(request_id, next_usage);
                     }
-                    None => {
-                        // Stream ended without [DONE] sentinel
-                        sink.emit_done(request_id);
-                        if received_output {
-                            sink.notify_background_success();
-                        }
-                        return Ok(StreamCompletion {
-                            translated_text,
-                            cancelled: false,
-                            usage,
-                        });
+
+                    for content in update.contents {
+                        completion.translated_text.push_str(&content);
+                        sink.emit_chunk(request_id, content);
                     }
                 }
             }
         }
+        buffer.drain(..processed);
     }
+
+    Ok(())
 }
 
 async fn record_history_success(
@@ -913,7 +858,7 @@ mod tests {
     use std::sync::{Arc, Mutex as StdMutex};
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::oneshot;
     use wiremock::{
         matchers::{header, method, path},
@@ -985,6 +930,30 @@ mod tests {
             "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{}\"}}}}]}}\n\ndata: [DONE]\n",
             content
         )
+    }
+
+    async fn accept_translation_request(listener: TcpListener) -> BufReader<TcpStream> {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        let mut content_length = 0;
+        let mut header = String::new();
+        loop {
+            assert!(socket.read_line(&mut header).await.unwrap() > 0);
+            if header == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    content_length = value.trim().parse().unwrap();
+                }
+            }
+            header.clear();
+        }
+        socket
+            .read_exact(&mut vec![0; content_length])
+            .await
+            .unwrap();
+        socket
     }
 
     fn test_request<'a>(
@@ -1127,26 +1096,7 @@ mod tests {
         let emoji_split = body.find('🌿').unwrap() + 2;
 
         let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = BufReader::new(socket);
-            let mut content_length = 0;
-            let mut header = String::new();
-            loop {
-                assert!(socket.read_line(&mut header).await.unwrap() > 0);
-                if header == "\r\n" {
-                    break;
-                }
-                if let Some((name, value)) = header.split_once(':') {
-                    if name.eq_ignore_ascii_case("content-length") {
-                        content_length = value.trim().parse().unwrap();
-                    }
-                }
-                header.clear();
-            }
-            socket
-                .read_exact(&mut vec![0; content_length])
-                .await
-                .unwrap();
+            let mut socket = accept_translation_request(listener).await;
             socket
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
                 .await
@@ -1175,6 +1125,7 @@ mod tests {
             RetryConfig {
                 max_retries: 0,
                 base_retry_ms: 1,
+                ..RetryConfig::default()
             },
             Client::builder()
                 .no_proxy()
@@ -1231,6 +1182,7 @@ mod tests {
             RetryConfig {
                 max_retries: 0,
                 base_retry_ms: 1,
+                ..RetryConfig::default()
             },
         )
         .await
@@ -1266,6 +1218,7 @@ mod tests {
             RetryConfig {
                 max_retries: 0,
                 base_retry_ms: 1,
+                ..RetryConfig::default()
             },
         )
         .await
@@ -1295,6 +1248,7 @@ mod tests {
             RetryConfig {
                 max_retries: 0,
                 base_retry_ms: 1,
+                ..RetryConfig::default()
             },
         )
         .await
@@ -1326,6 +1280,7 @@ mod tests {
             RetryConfig {
                 max_retries: 3,
                 base_retry_ms: 1,
+                ..RetryConfig::default()
             },
         )
         .await;
@@ -1348,6 +1303,7 @@ mod tests {
             .respond_with(SequenceResponder::new(vec![
                 ResponseTemplate::new(500).set_body_string("temporary"),
                 ResponseTemplate::new(502).set_body_string("temporary"),
+                ResponseTemplate::new(503).set_body_string("temporary"),
                 ResponseTemplate::new(200).set_body_string(sse_body("重试成功")),
             ]))
             .mount(&server)
@@ -1362,18 +1318,20 @@ mod tests {
             RetryConfig {
                 max_retries: 3,
                 base_retry_ms: 1,
+                ..RetryConfig::default()
             },
         )
         .await
         .expect("request should eventually succeed");
 
         let requests = server.received_requests().await.unwrap();
-        assert_eq!(requests.len(), 3);
+        assert_eq!(requests.len(), 4);
         assert_eq!(
             sink.events,
             vec![
                 CapturedEvent::Retry(1),
                 CapturedEvent::Retry(2),
+                CapturedEvent::Retry(3),
                 CapturedEvent::Chunk("重试成功".into()),
                 CapturedEvent::Done
             ]
@@ -1408,6 +1366,7 @@ mod tests {
             RetryConfig {
                 max_retries: 0,
                 base_retry_ms: 1,
+                ..RetryConfig::default()
             },
         )
         .await;
@@ -1415,6 +1374,58 @@ mod tests {
         cancel_task.await.unwrap();
         assert!(result.is_ok());
         assert_eq!(sink.events, vec![CapturedEvent::Done]);
+    }
+
+    #[tokio::test]
+    async fn cancellation_releases_an_incomplete_http_error_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_base_url = format!("http://{}", listener.local_addr().unwrap());
+        let (body_started_tx, body_started_rx) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            let mut socket = accept_translation_request(listener).await;
+            socket
+                .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 40\r\n\r\nretry")
+                .await
+                .unwrap();
+            body_started_tx.send(()).unwrap();
+
+            // Keep the body incomplete and check whether the client releases the connection.
+            match socket.read(&mut [0]).await {
+                Ok(0) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+                outcome => panic!("expected the client to close the error response: {outcome:?}"),
+            }
+        });
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        let cancel = async move {
+            body_started_rx.await.unwrap();
+            // Let reqwest enter the body read after the response headers arrive.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            cancel_tx.send(()).unwrap();
+        };
+        let client = Client::builder().no_proxy().build().unwrap();
+        let mut sink = TestSink::default();
+        let translation = translate_stream_with_sink(
+            &mut sink,
+            &client,
+            cancel_rx,
+            test_request(&api_base_url, &Provider::Ollama, ""),
+            7,
+            RetryConfig::default(),
+        );
+
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(translation, cancel)
+        })
+        .await
+        .expect("cancellation should stop the incomplete body read");
+
+        assert!(result.unwrap().cancelled);
+        assert_eq!(sink.events, vec![CapturedEvent::Done]);
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("the HTTP connection should close")
+            .unwrap();
     }
 
     #[tokio::test]
@@ -1434,6 +1445,7 @@ mod tests {
             RetryConfig {
                 max_retries: 0,
                 base_retry_ms: 1,
+                ..RetryConfig::default()
             },
         )
         .await;
@@ -1486,6 +1498,7 @@ mod tests {
             RetryConfig {
                 max_retries: 0,
                 base_retry_ms: 1,
+                ..RetryConfig::default()
             },
             Client::builder()
                 .timeout(Duration::from_millis(250))
@@ -1512,6 +1525,49 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, CapturedEvent::Error(_))),
             "the frontend must be told the request failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn retries_share_one_translation_deadline() {
+        let server = MockServer::start().await;
+        let response_delay = Duration::from_millis(400);
+        Mock::given(method("POST"))
+            .respond_with(SequenceResponder::new(vec![
+                ResponseTemplate::new(503)
+                    .set_delay(response_delay)
+                    .set_body_string("temporary"),
+                ResponseTemplate::new(200)
+                    .set_delay(response_delay)
+                    .set_body_string(sse_body("late")),
+            ]))
+            .mount(&server)
+            .await;
+
+        let retry_config = RetryConfig {
+            base_retry_ms: 1,
+            total_timeout: Duration::from_millis(600),
+            ..RetryConfig::default()
+        };
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let (sink, result) = tokio::time::timeout(
+            Duration::from_secs(2),
+            run_request_with_client(&server.uri(), &Provider::Ollama, "", retry_config, client),
+        )
+        .await
+        .expect("the full translation budget must expire before the individual HTTP attempt");
+
+        // Each response fits on its own, but the retry must use the first attempt's deadline.
+        let message = "Provider request timed out after 600ms".to_string();
+        assert!(matches!(result, Err(error) if error == message));
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        assert_eq!(
+            sink.events,
+            vec![CapturedEvent::Retry(1), CapturedEvent::Error(message)]
         );
     }
 }
