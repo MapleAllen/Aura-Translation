@@ -132,7 +132,7 @@
 
     {#if entries.length > 0}
       {#if confirmingClear}
-        <div class="flex flex-wrap items-center gap-2" data-testid="clear-confirm-group">
+        <div class="flex shrink-0 items-center gap-2 whitespace-nowrap" data-testid="clear-confirm-group">
           <button
             class="aura-console-button"
             data-variant="primary"
@@ -153,7 +153,7 @@
         </div>
       {:else}
         <button
-          class="aura-console-button"
+          class="aura-console-button shrink-0 whitespace-nowrap"
           type="button"
           data-testid="clear-all-button"
           onclick={enterClearConfirm}
