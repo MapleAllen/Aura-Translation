@@ -166,11 +166,12 @@ describe('translation window empty entry', () => {
     expect(isVisibleMock).not.toHaveBeenCalled();
   });
 
-  it('updates ordinary result visibility over soft collapse and recall without querying it', async () => {
+  it('preserves ordinary result actions over soft collapse and recall without querying visibility', async () => {
     let requestId = 0;
     invokeMock.mockImplementation(async (command: string, request?: { requestId: number }) => {
       if (command === 'get_config') return baseConfig;
       if (command === 'translate_text' && request) requestId = request.requestId;
+      if (command === 'start_new_translation') emit('show-empty-translation', { preserve_position: true });
     });
     render(TranslationWindowView);
     await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
@@ -178,19 +179,29 @@ describe('translation window empty entry', () => {
     await vi.waitFor(() => expect(requestId).toBeGreaterThan(0));
     emit('translation-chunk', { request_id: requestId, content: '可反复召回的译文。' });
     emit('translation-done', { request_id: requestId });
-    expect(await screen.findByRole('button', { name: '新翻译' })).toBeEnabled();
+    const newTranslationButton = await screen.findByRole('button', { name: '新翻译' });
 
     for (let cycle = 0; cycle < 2; cycle += 1) {
       emit('translation-soft-collapsed');
       await tick();
-      expect(screen.queryByRole('button', { name: '新翻译' })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '新翻译' })).toBe(newTranslationButton);
+      const hiddenShortcut = new KeyboardEvent('keydown', {
+        key: 'n', ctrlKey: true, bubbles: true, cancelable: true,
+      });
+      await fireEvent(window, hiddenShortcut);
+      await fireEvent.click(newTranslationButton);
+      expect(hiddenShortcut.defaultPrevented).toBe(false);
+      expect(invokeMock).not.toHaveBeenCalledWith('start_new_translation');
       emit('show-existing-translation');
-      expect(await screen.findByRole('button', { name: '新翻译' })).toBeEnabled();
+      expect(screen.getByRole('button', { name: '新翻译' })).toBe(newTranslationButton);
       expect(screen.getByTestId('translation-output')).toHaveTextContent('可反复召回的译文。');
     }
     expect(isVisibleMock).not.toHaveBeenCalled();
     expect(invokeMock).not.toHaveBeenCalledWith('cancel_translate', expect.anything());
     expect(invokeMock.mock.calls.filter(([command]) => command === 'translate_text')).toHaveLength(1);
+    await fireEvent.click(newTranslationButton);
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'start_new_translation')).toHaveLength(1);
+    expect(await screen.findByRole('textbox', { name: '原文' })).toHaveValue('');
   });
 
   it('keeps an unsent comparison edit both collapsed and hidden when automatic clipboard events arrive', async () => {

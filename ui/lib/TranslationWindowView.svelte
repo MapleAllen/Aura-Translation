@@ -124,7 +124,7 @@
     (!requestIsAutomatic && (appState === 'loading' || appState === 'streaming')),
   );
   const canStartNew = $derived.by(() =>
-    visible && !guestMode && appState === 'result' && !comparisonOpen && !editorOpen && !hasDraftChanges,
+    !guestMode && appState === 'result' && !comparisonOpen && !editorOpen && !hasDraftChanges,
   );
 
   function pushNotification(notification: AppNotification) {
@@ -303,7 +303,7 @@
   }
 
   async function startNewTranslation() {
-    if (!canStartNew || openingNewTranslation) return;
+    if (!visible || !canStartNew || openingNewTranslation) return;
     openingNewTranslation = true;
     try {
       await invoke('start_new_translation');
@@ -594,7 +594,7 @@
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
-    if (canStartNew && !event.isComposing && (event.metaKey || event.ctrlKey) &&
+    if (visible && canStartNew && !event.isComposing && (event.metaKey || event.ctrlKey) &&
         !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
       event.preventDefault();
       if (!event.repeat) void startNewTranslation();
@@ -665,7 +665,7 @@
   }
 
   function scheduleAutoSize() {
-    if (autoSizeTimeoutId !== null) return;
+    if (!visible || autoSizeTimeoutId !== null) return;
     autoSizeTimeoutId = setTimeout(() => {
       autoSizeTimeoutId = null;
       void applyAutoSize();
