@@ -89,7 +89,7 @@ try {
     -Text 'Good morning. This is a release smoke test.'
 
   $ollamaBaseUrl = if ([string]::IsNullOrWhiteSpace($env:AURA_SMOKE_OLLAMA_BASE_URL)) {
-    'http://localhost:11434'
+    'http://localhost:11434/v1'
   } else {
     $env:AURA_SMOKE_OLLAMA_BASE_URL
   }

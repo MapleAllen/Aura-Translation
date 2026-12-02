@@ -625,11 +625,12 @@ async fn replay_translation_history_entry(
     request_config.model = entry.model;
     request_config.source_lang = entry.source_lang;
     request_config.target_lang = entry.target_lang;
-    request_config.api_base_url = if entry.api_base_url.trim().is_empty() {
-        entry.provider.default_base_url().to_string()
+    let api_base_url = if entry.api_base_url.trim().is_empty() {
+        entry.provider.default_base_url()
     } else {
-        entry.api_base_url
+        entry.provider.canonical_base_url(&entry.api_base_url)
     };
+    request_config.api_base_url = api_base_url.to_string();
     request_config.api_key = replay_api_key;
     if let Some(profile_id) = entry.profile_id {
         request_config.active_profile_id = profile_id;
@@ -1108,7 +1109,7 @@ fn readiness_probe_fingerprint(config: &AppConfig) -> String {
     format!(
         "{:?}\n{}\n{}\n{}",
         config.provider,
-        config.api_base_url.trim(),
+        config.provider.canonical_base_url(&config.api_base_url),
         config.model.trim(),
         config.api_key.trim()
     )

@@ -132,7 +132,7 @@ pub async fn probe_provider(client: &Client, config: &AppConfig) -> ProviderProb
     });
 
     let mut request = client
-        .post(build_chat_completions_url(&config.api_base_url))
+        .post(config.provider.chat_completions_url(&config.api_base_url))
         .header("Content-Type", "application/json");
     for (name, value) in headers {
         request = request.header(name, value);
@@ -244,10 +244,6 @@ fn preview_body(body: &str, max_chars: usize) -> String {
     }
 }
 
-fn build_chat_completions_url(api_base_url: &str) -> String {
-    format!("{}/chat/completions", api_base_url.trim_end_matches('/'))
-}
-
 fn provider_headers(
     provider: &Provider,
     api_key: &str,
@@ -352,13 +348,13 @@ mod tests {
     async fn provider_probe_handles_multibyte_error_body_preview() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/chat/completions"))
+            .and(path("/proxy/v2/chat/completions"))
             .respond_with(ResponseTemplate::new(500).set_body_string("错误".repeat(90)))
             .mount(&server)
             .await;
 
         let mut config = deepseek_config();
-        config.api_base_url = server.uri();
+        config.api_base_url = format!("{}/proxy/v2/", server.uri());
 
         let result = probe_provider(&Client::new(), &config).await;
 

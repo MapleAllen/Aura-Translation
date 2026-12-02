@@ -18,9 +18,23 @@ impl Provider {
     pub fn default_base_url(&self) -> &'static str {
         match self {
             Provider::DeepSeek => "https://api.deepseek.com",
-            Provider::OpenRouter => "https://openrouter.ai/api",
-            Provider::Ollama => "http://localhost:11434",
+            Provider::OpenRouter => "https://openrouter.ai/api/v1",
+            Provider::Ollama => "http://localhost:11434/v1",
         }
+    }
+
+    /// Upgrade only the built-in bases shipped before they included the API version.
+    pub fn canonical_base_url<'a>(&self, base_url: &'a str) -> &'a str {
+        let base_url = base_url.trim().trim_end_matches('/');
+        match (self, base_url) {
+            (Self::OpenRouter, "https://openrouter.ai/api")
+            | (Self::Ollama, "http://localhost:11434") => self.default_base_url(),
+            _ => base_url,
+        }
+    }
+
+    pub fn chat_completions_url(&self, base_url: &str) -> String {
+        format!("{}/chat/completions", self.canonical_base_url(base_url))
     }
 
     /// Returns the default model list for this provider.
@@ -198,6 +212,7 @@ impl<'de> Deserialize<'de> for AppConfig {
         let provider = helper.provider;
         let api_base_url = helper
             .api_base_url
+            .map(|base_url| provider.canonical_base_url(&base_url).to_string())
             .unwrap_or_else(|| provider.default_base_url().to_string());
         let available_models = helper
             .available_models
@@ -524,7 +539,7 @@ mod tests {
             aura_guard_enabled: false,
             window_pinned: true,
             provider: Provider::Ollama,
-            api_base_url: "http://localhost:11434".to_string(),
+            api_base_url: "http://localhost:11434/v1".to_string(),
             available_models: vec!["mistral".to_string(), "llama3".to_string()],
             settings_window_placement: Some(WindowPlacement {
                 x: 120.0,
@@ -553,7 +568,7 @@ mod tests {
         assert!(restored.window_pinned);
         assert!(restored.setup_completed);
         assert!(!restored.notifications_enabled);
-        assert_eq!(restored.api_base_url, "http://localhost:11434");
+        assert_eq!(restored.api_base_url, "http://localhost:11434/v1");
         assert_eq!(restored.available_models, vec!["mistral", "llama3"]);
         assert_eq!(
             restored.settings_window_placement.unwrap().width,
@@ -573,12 +588,99 @@ mod tests {
         );
         assert_eq!(
             Provider::OpenRouter.default_base_url(),
-            "https://openrouter.ai/api"
+            "https://openrouter.ai/api/v1"
         );
         assert_eq!(
             Provider::Ollama.default_base_url(),
-            "http://localhost:11434"
+            "http://localhost:11434/v1"
         );
+    }
+
+    #[test]
+    fn persisted_stock_urls_load_with_the_same_identity_as_current_defaults() {
+        for (provider, old_url) in [
+            (Provider::Ollama, "http://localhost:11434/"),
+            (Provider::OpenRouter, "https://openrouter.ai/api"),
+        ] {
+            let legacy: AppConfig = serde_json::from_value(serde_json::json!({
+                "provider": provider,
+                "api_base_url": old_url,
+            }))
+            .unwrap();
+            let current: AppConfig = serde_json::from_value(serde_json::json!({
+                "provider": provider,
+            }))
+            .unwrap();
+            assert_eq!(legacy.api_base_url, provider.default_base_url());
+            assert_eq!(
+                crate::interaction::RequestIdentity::from_config("sample", &legacy),
+                crate::interaction::RequestIdentity::from_config("sample", &current)
+            );
+        }
+    }
+
+    #[test]
+    fn stock_chat_completion_urls_accept_legacy_and_versioned_bases() {
+        for (provider, legacy, expected) in [
+            (
+                Provider::Ollama,
+                "http://localhost:11434/",
+                "http://localhost:11434/v1/chat/completions",
+            ),
+            (
+                Provider::OpenRouter,
+                "https://openrouter.ai/api/",
+                "https://openrouter.ai/api/v1/chat/completions",
+            ),
+            (
+                Provider::DeepSeek,
+                "https://api.deepseek.com/",
+                "https://api.deepseek.com/chat/completions",
+            ),
+        ] {
+            assert_eq!(provider.chat_completions_url(legacy), expected);
+            assert_eq!(
+                provider.chat_completions_url(provider.default_base_url()),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn preserves_custom_base_paths_and_loopback_hosts() {
+        for (provider, input, expected_base) in [
+            (
+                Provider::Ollama,
+                "http://localhost:11434/local-compat/",
+                "http://localhost:11434/local-compat",
+            ),
+            (
+                Provider::Ollama,
+                "http://127.0.0.1:11434/",
+                "http://127.0.0.1:11434",
+            ),
+            (
+                Provider::OpenRouter,
+                "https://openrouter.ai/api/custom/",
+                "https://openrouter.ai/api/custom",
+            ),
+            (
+                Provider::OpenRouter,
+                "http://[::1]:8080/proxy/v2/",
+                "http://[::1]:8080/proxy/v2",
+            ),
+        ] {
+            let config: AppConfig = serde_json::from_value(serde_json::json!({
+                "provider": provider,
+                "api_base_url": input,
+            }))
+            .unwrap();
+            assert_eq!(config.api_base_url, expected_base);
+            assert_eq!(
+                provider.chat_completions_url(input),
+                format!("{expected_base}/chat/completions")
+            );
+        }
     }
 
     #[test]

@@ -399,6 +399,7 @@ pub async fn translate_text(
     provider: Provider,
     profile_id: Option<String>,
 ) -> Result<(), String> {
+    let api_base_url = provider.canonical_base_url(&api_base_url);
     let lifetime = crate::translation_window_lifetime(&window)
         .ok_or_else(|| ABANDONED_TRANSLATION.to_owned())?;
     let (registration, cancel_rx) = match lifetime.window.requests.register(request_id) {
@@ -426,7 +427,7 @@ pub async fn translate_text(
         &target_lang,
         provider.as_str(),
         &model,
-        &api_base_url,
+        api_base_url,
         profile_id.as_deref(),
     );
     let recorded = crate::record_request_identity(
@@ -452,7 +453,7 @@ pub async fn translate_text(
         target_lang: &target_lang,
         api_key: &api_key,
         model: &model,
-        api_base_url: &api_base_url,
+        api_base_url,
         provider: &provider,
     };
 
@@ -483,7 +484,7 @@ pub async fn translate_text(
                 &target_lang,
                 &provider,
                 &model,
-                &api_base_url,
+                api_base_url,
                 profile_id.as_deref(),
                 completion.usage.clone(),
             )
@@ -501,7 +502,7 @@ pub async fn translate_text(
                 &target_lang,
                 &provider,
                 &model,
-                &api_base_url,
+                api_base_url,
                 profile_id.as_deref(),
             )
             .await
@@ -575,7 +576,7 @@ async fn stream_translation<S: TranslationEventSink>(
     completion: &mut StreamCompletion,
 ) -> Result<(), String> {
     let body = build_chat_request_body(&request);
-    let url = build_chat_completions_url(request.api_base_url);
+    let url = request.provider.chat_completions_url(request.api_base_url);
     let mut attempt = 0;
     let response = loop {
         let headers = provider_headers(request.provider, request.api_key)?;
@@ -759,10 +760,6 @@ fn build_system_prompt(source_lang: &str, target_lang: &str) -> String {
             source_lang, target_lang
         )
     }
-}
-
-fn build_chat_completions_url(api_base_url: &str) -> String {
-    format!("{}/chat/completions", api_base_url.trim_end_matches('/'))
 }
 
 fn provider_headers(
@@ -1422,14 +1419,6 @@ mod tests {
     }
 
     #[test]
-    fn trims_trailing_slash_from_base_url() {
-        assert_eq!(
-            build_chat_completions_url("http://localhost:11434/"),
-            "http://localhost:11434/chat/completions"
-        );
-    }
-
-    #[test]
     fn openrouter_headers_include_referer_and_title() {
         let headers = provider_headers(&Provider::OpenRouter, "sk-openrouter").unwrap();
         assert_eq!(headers.len(), 3);
@@ -1473,7 +1462,7 @@ mod tests {
     async fn openrouter_requests_include_required_headers() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/chat/completions"))
+            .and(path("/proxy/v2/chat/completions"))
             .and(header("authorization", "Bearer sk-openrouter"))
             .and(header(
                 "http-referer",
@@ -1487,7 +1476,7 @@ mod tests {
         let mut sink = TestSink::default();
         run_request(
             &mut sink,
-            &server.uri(),
+            &format!("{}/proxy/v2/", server.uri()),
             &Provider::OpenRouter,
             "sk-openrouter",
             RetryConfig {

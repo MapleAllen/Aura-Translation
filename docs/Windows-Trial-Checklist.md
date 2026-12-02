@@ -34,7 +34,7 @@ Required CI gates:
 Release sign-off extras:
 
 - DeepSeek live smoke passes with `AURA_SMOKE_DEEPSEEK_API_KEY`
-- Ollama live smoke passes against `http://localhost:11434` or `AURA_SMOKE_OLLAMA_BASE_URL`
+- Ollama live smoke passes against `http://localhost:11434/v1` or `AURA_SMOKE_OLLAMA_BASE_URL`
 
 ## Manual Verification
 

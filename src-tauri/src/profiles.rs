@@ -42,7 +42,10 @@ impl TranslationProfile {
             source_lang: config.source_lang.clone(),
             target_lang: config.target_lang.clone(),
             provider: config.provider.clone(),
-            api_base_url: config.api_base_url.clone(),
+            api_base_url: config
+                .provider
+                .canonical_base_url(&config.api_base_url)
+                .to_string(),
             available_models: config.available_models.clone(),
         }
     }
@@ -54,7 +57,10 @@ impl TranslationProfile {
         config.source_lang = self.source_lang.clone();
         config.target_lang = self.target_lang.clone();
         config.provider = self.provider.clone();
-        config.api_base_url = self.api_base_url.clone();
+        config.api_base_url = self
+            .provider
+            .canonical_base_url(&self.api_base_url)
+            .to_string();
         config.available_models = self.available_models.clone();
         config.active_profile_id = self.id.clone();
     }
@@ -298,6 +304,26 @@ mod tests {
         assert_eq!(store.profiles.len(), 2);
         assert_eq!(store.active_profile_id, config.active_profile_id);
         assert_eq!(store.profiles[0].name, "Japanese");
+    }
+
+    #[test]
+    fn legacy_profiles_activate_with_a_canonical_base_url() {
+        let mut config = config();
+        let mut profile = TranslationProfile::from_config("old", "Saved Ollama", &config);
+        profile.provider = Provider::Ollama;
+        profile.api_base_url = "http://localhost:11434/".into();
+        let persisted = serde_json::to_value(&profile).unwrap();
+
+        let mut store = TranslationProfilesStore {
+            active_profile_id: profile.id.clone(),
+            profiles: vec![serde_json::from_value(persisted).unwrap()],
+        };
+        store.ensure_seeded_from_config(&mut config).unwrap();
+        assert_eq!(config.api_base_url, "http://localhost:11434/v1");
+
+        store.profiles[0].api_base_url = "http://localhost:11434/proxy/v2".into();
+        store.ensure_seeded_from_config(&mut config).unwrap();
+        assert_eq!(config.api_base_url, "http://localhost:11434/proxy/v2");
     }
 
     #[test]
