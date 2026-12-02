@@ -221,6 +221,19 @@
     }
   }
 
+  async function revealFirstStreamedResult(requestId: number) {
+    await tick();
+    if (!visible || !editorOpen || !isCurrentRequest(requestId) || appState !== 'streaming') return;
+
+    const result = popupElement?.querySelector<HTMLElement>('.translation-output');
+    const viewport = result?.closest<HTMLElement>('.pane-scroll[data-translation-result-focus], [data-translation-scroll]');
+    if (!result || !viewport) return;
+
+    const resultTop = result.getBoundingClientRect().top;
+    const bounds = viewport.getBoundingClientRect();
+    if (resultTop >= bounds.bottom) viewport.scrollTop += resultTop - bounds.top;
+  }
+
   function showCompletedTranslation() {
     const requestId = currentRequestId;
     const focused = document.activeElement;
@@ -847,17 +860,16 @@
       );
 
       unlisteners.push(
-        await listen<TranslationChunkPayload>('translation-chunk', (event) => {
-          if (!isCurrentRequest(event.payload.request_id)) return;
+        await listen<TranslationChunkPayload>('translation-chunk', ({ payload }) => {
+          if (!isCurrentRequest(payload.request_id) || (appState !== 'loading' && appState !== 'streaming')) return;
 
-          if (appState === 'loading') {
+          translatedText += payload.content;
+          if (appState === 'loading' && payload.content.trim()) {
             appState = 'streaming';
+            retryAttempt = null;
+            if (visible && editorOpen) void revealFirstStreamedResult(payload.request_id);
           }
-          retryAttempt = null;
-          if (appState === 'streaming') {
-            translatedText += event.payload.content;
-            scheduleAutoSize();
-          }
+          if (appState === 'streaming') scheduleAutoSize();
         }),
       );
 

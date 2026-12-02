@@ -645,6 +645,55 @@ describe('translation window empty entry', () => {
     }
   });
 
+  it.each([
+    { name: 'fully clipped', resultTop: 133, expectedScroll: 93 },
+    { name: 'partly visible', resultTop: 100, expectedScroll: 0 },
+  ])('reveals the first streamed result only when $name', async ({ resultTop, expectedScroll }) => {
+    let requestId = 0;
+    invokeMock.mockImplementation(async (command: string, request?: { requestId: number }) => {
+      if (command === 'get_config') return { ...baseConfig, window_pinned: true };
+      if (command === 'translate_text' && request) requestId = request.requestId;
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    emit('show-empty-translation');
+    const editor = await screen.findByRole('textbox', { name: '原文' });
+    await fireEvent.input(editor, { target: { value: 'The documents are on my desk.' } });
+    await fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+    await vi.waitFor(() => expect(requestId).toBeGreaterThan(0));
+
+    const viewport = screen.getByTestId('popup-main-surface');
+    const originalBounds = HTMLElement.prototype.getBoundingClientRect;
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === viewport) return new DOMRect(0, 40, 392, 76);
+      if (this.matches('.translation-output')) return new DOMRect(0, resultTop, 392, 26);
+      return originalBounds.call(this);
+    });
+
+    try {
+      const cancel = screen.getByRole('button', { name: '取消翻译' });
+      emit('translation-chunk', { request_id: requestId, content: '\n  ' });
+      await tick();
+      expect(screen.getByTestId('popup-loading-state')).toBeInTheDocument();
+      expect(screen.queryByTestId('translation-output')).not.toBeInTheDocument();
+      expect(viewport.scrollTop).toBe(0);
+
+      emit('translation-chunk', { request_id: requestId, content: '文件' });
+      await vi.waitFor(() => expect(viewport.scrollTop).toBe(expectedScroll));
+      expect(screen.getByTestId('translation-output').textContent).toBe('\n  文件');
+      expect(editor).toHaveFocus();
+      expect(screen.getByRole('button', { name: '取消翻译' })).toBe(cancel);
+
+      viewport.scrollTop = 14;
+      emit('translation-chunk', { request_id: requestId, content: '在我的桌上。' });
+      await tick();
+      expect(viewport.scrollTop).toBe(14);
+      expect(screen.getByTestId('translation-output').textContent).toBe('\n  文件在我的桌上。');
+    } finally {
+      bounds.mockRestore();
+    }
+  });
+
   it.each(['waiting', 'streaming'])('returns to the original source when cancelling a %s clipboard request', async (phase) => {
     const requests: Array<{ text: string; requestId: number }> = [];
     const cancelledStart: { reject?: (error: string) => void } = {};
