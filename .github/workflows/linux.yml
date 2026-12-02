@@ -17,6 +17,8 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      TAURI_DRIVER_VERSION: '2.0.5'
 
     steps:
       - name: Require a guest endpoint for the release candidate
@@ -45,6 +47,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          key: tauri-driver-${{ env.TAURI_DRIVER_VERSION }}
 
       - name: Install Linux dependencies
         run: |
@@ -65,48 +68,12 @@ jobs:
       - name: Test Rust
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
-      - name: Build Debian package
+      - name: Build personal-provider Debian package
         if: ${{ !inputs.guest_release_candidate }}
         env:
-          AURA_GUEST_TRIAL_URL: ${{ vars.AURA_GUEST_TRIAL_URL }}
           TAURI_LINUX_AYATANA_APPINDICATOR: 'true'
           CARGO_PROFILE_DEV_DEBUG: '0'
-        run: npm run tauri build -- --debug -- --locked
-
-      - name: Start the packaged app on X11
-        if: ${{ !inputs.guest_release_candidate }}
-        env:
-          AURA_GUEST_TRIAL_URL: ${{ vars.AURA_GUEST_TRIAL_URL }}
-        run: |
-          smoke_dir="$(mktemp -d)"
-          package=(src-tauri/target/debug/bundle/deb/*.deb)
-          dpkg-deb -x "${package[0]}" "$smoke_dir"
-          export XDG_CONFIG_HOME="$smoke_dir/config"
-          export XDG_CACHE_HOME="$smoke_dir/cache"
-          export XDG_DATA_HOME="$smoke_dir/data"
-          export GDK_BACKEND=x11
-          export XDG_SESSION_TYPE=x11
-          export AURA_TRACE=1
-          log="$smoke_dir/startup.log"
-          expected="ui-ready:settings"
-          if [[ -n "${AURA_GUEST_TRIAL_URL:-}" ]]; then expected="ui-ready:translation"; fi
-
-          if ! timeout --kill-after=5s 45s dbus-run-session -- xvfb-run -a bash -euc '
-            "$1" >"$2" 2>&1 &
-            app_pid=$!
-            trap "kill $app_pid 2>/dev/null || true" EXIT
-            for attempt in {1..120}; do
-              if grep -Fq -- "$3" "$2"; then
-                exit 0
-              fi
-              kill -0 "$app_pid"
-              sleep 0.25
-            done
-            exit 1
-          ' bash "$smoke_dir/usr/bin/aura-translation" "$log" "$expected"; then
-            cat "$log"
-            exit 1
-          fi
+        run: env -u AURA_GUEST_TRIAL_URL npm run tauri build -- --debug --bundles deb -- --locked
 
       - name: Build guest-enabled release package
         if: ${{ inputs.guest_release_candidate }}
@@ -116,10 +83,41 @@ jobs:
         run: npm run tauri build -- --bundles deb -- --locked
 
       - name: Install native WebDriver tools
-        if: ${{ inputs.guest_release_candidate }}
         run: |
           sudo apt-get install -y webkit2gtk-driver xclip
-          cargo install tauri-driver --version 2.0.5 --locked
+          if [[ ! -x "${CARGO_HOME:-$HOME/.cargo}/bin/tauri-driver" ]]; then
+            cargo install tauri-driver --version "$TAURI_DRIVER_VERSION" --locked
+          fi
+
+      - name: Verify the installed personal-provider package on X11
+        if: ${{ !inputs.guest_release_candidate }}
+        env:
+          GDK_BACKEND: x11
+          XDG_SESSION_TYPE: x11
+        shell: bash
+        run: |
+          shopt -s nullglob
+          packages=(src-tauri/target/debug/bundle/deb/*.deb)
+          if [[ ${#packages[@]} -ne 1 ]]; then
+            echo "::error::Expected exactly one personal-provider Debian package."
+            exit 1
+          fi
+          sudo apt-get install -y "$PWD/${packages[0]}"
+
+          smoke_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$smoke_dir"' EXIT
+          export XDG_RUNTIME_DIR="$smoke_dir/runtime"
+          install -d -m 700 "$XDG_RUNTIME_DIR"
+          unset AURA_GUEST_TRIAL_URL AURA_GUEST_TRIAL_URL_OVERRIDE
+          if ! timeout --kill-after=5s 90s dbus-run-session -- xvfb-run -a \
+            python3 scripts/release/smoke-personal-desktop.py \
+            --binary /usr/bin/aura-translation --artifacts "$smoke_dir/evidence" \
+            --clipboard-reader xclip; then
+            if [[ -f "$smoke_dir/evidence/desktop.log" ]]; then
+              cat "$smoke_dir/evidence/desktop.log"
+            fi
+            exit 1
+          fi
 
       - name: Verify and stage the guest release candidate
         if: ${{ inputs.guest_release_candidate }}

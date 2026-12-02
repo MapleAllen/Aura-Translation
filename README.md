@@ -101,7 +101,7 @@ sudo apt install build-essential libwebkit2gtk-4.1-dev libayatana-appindicator3-
 To build a Debian package for the current Linux architecture:
 
 ```bash
-TAURI_LINUX_AYATANA_APPINDICATOR=true npm run tauri build
+TAURI_LINUX_AYATANA_APPINDICATOR=true npm run tauri build -- --bundles deb -- --locked
 ```
 
 ### First-Time Setup
@@ -113,9 +113,10 @@ TAURI_LINUX_AYATANA_APPINDICATOR=true npm run tauri build
 5. Change the language pair, shortcut, or other preferences any time in Settings. Aura stores API keys in the system credential store by default.
 
 To enable guest translation in a distribution, set `AURA_GUEST_TRIAL_URL` to the hosted HTTPS
-`/v1/trial` endpoint before building. GitHub Actions reads the repository variable of the same
-name. Leave it unset to open Settings on first launch. The build rejects malformed endpoints,
-including URLs containing credentials, a query, or a fragment. The upstream key stays on the server.
+`/v1/trial` endpoint before building. The guest release candidate workflows read the repository
+variable of the same name. Leave it unset to open Settings on first launch. The build rejects
+malformed endpoints, including URLs containing credentials, a query, or a fragment. The upstream
+key stays on the server.
 See the [guest service runbook](guest-server/README.md).
 
 ### Usage
@@ -162,6 +163,23 @@ npm run tauri build
 ```
 
 The production installer is emitted under `src-tauri/target/release/bundle/`.
+
+The regular Ubuntu 24.04 CI job installs the debug Debian package with APT and opens it under X11
+with a clean profile. It checks Ollama setup and the example, submits a new translation, and
+verifies the desktop clipboard and history. The test uses a simulated provider on loopback and
+needs no API key. To run the smoke test locally, use a package built without a bundled guest URL
+and make `xvfb-run`, `dbus-run-session`, `tauri-driver`, `WebKitWebDriver`, and `xclip` available:
+
+```bash
+smoke_dir="$(mktemp -d)"
+dpkg-deb -x /path/to/aura-translation.deb "$smoke_dir"
+install -d -m 700 "$smoke_dir/runtime"
+XDG_RUNTIME_DIR="$smoke_dir/runtime" GDK_BACKEND=x11 XDG_SESSION_TYPE=x11 \
+  dbus-run-session -- xvfb-run -a \
+  python3 scripts/release/smoke-personal-desktop.py \
+  --binary "$smoke_dir/usr/bin/aura-translation" --artifacts "$smoke_dir/smoke" \
+  --clipboard-reader xclip
+```
 
 The Linux guest smoke uses a local simulated gateway and a clean desktop profile. With
 `tauri-driver` and `WebKitWebDriver` available, run it against a package built without a bundled
