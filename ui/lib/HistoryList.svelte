@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { LANGUAGES } from './languages';
+  import { LANGUAGES, languageTag } from './languages';
   import {
     formatHistoryTimestamp,
     formatTokenCount,
@@ -207,7 +207,7 @@
                   <span class="font-mono">{formatTokenCount(entry.usage.total_tokens)} token</span>
                 {/if}
               </div>
-              <p class="mt-2 truncate text-sm text-aura-text">
+              <p class="mt-2 truncate text-sm text-aura-text select-text" lang={languageTag(entry.source_lang)} dir="auto">
                 {entry.source_text}
               </p>
             </div>
@@ -262,16 +262,19 @@
             >
               <div>
                 <p class="aura-section-title">原文</p>
-                <p class="mt-2 whitespace-pre-wrap break-words text-xs leading-6 text-aura-text-dim">
+                <p class="aura-passage mt-2 whitespace-pre-wrap wrap-anywhere text-xs leading-6 text-aura-text-dim"
+                  lang={languageTag(entry.source_lang)} dir="auto">
                   {entry.source_text}
                 </p>
               </div>
 
               <div>
                 <p class="aura-section-title">{entry.status === 'success' ? '译文' : '错误'}</p>
-                <p class={`mt-2 whitespace-pre-wrap break-words text-xs leading-6 ${
-                  entry.status === 'success' ? 'text-aura-text' : 'text-aura-error/90'
-                }`}>
+                <p class={`mt-2 whitespace-pre-wrap wrap-anywhere text-xs leading-6 ${
+                  entry.status === 'success' ? 'aura-passage text-aura-text' : 'text-aura-error/90'
+                }`}
+                  lang={entry.status === 'success' ? languageTag(entry.target_lang) : undefined}
+                  dir={entry.status === 'success' ? 'auto' : undefined}>
                   {entry.status === 'success' ? entry.translated_text : (entry.error_message ?? '翻译失败。')}
                 </p>
               </div>

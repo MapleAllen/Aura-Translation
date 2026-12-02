@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import HistoryList from './HistoryList.svelte';
 import type { TranslationHistoryEntry } from './translationHistory';
@@ -58,6 +58,69 @@ describe('HistoryList operator log view', () => {
 
     await fireEvent.click(screen.getByTestId('history-toggle-entry-1'));
     expect(screen.queryByTestId('history-details-entry-1')).not.toBeInTheDocument();
+  });
+
+  it('uses the stored languages and keeps multilingual text exact when copied', async () => {
+    const source = 'يرجى مراجعة التقرير (PR-42).';
+    const result = 'Check the report (PR-42).\nثم أرسل النتيجة.';
+    const oncopy = vi.fn();
+    render(HistoryList, {
+      entries: [{
+        ...sampleEntry,
+        source_text: source,
+        translated_text: result,
+        source_lang: 'Arabic',
+        target_lang: 'English',
+      }],
+      oncopy,
+    });
+
+    const preview = screen.getByText(source);
+    expect(preview).toHaveAttribute('lang', 'ar');
+    expect(preview).toHaveAttribute('dir', 'auto');
+    expect(preview).toHaveClass('select-text');
+
+    await fireEvent.click(screen.getByTestId('history-toggle-entry-1'));
+    const details = within(screen.getByTestId('history-details-entry-1'));
+    const original = details.getByText(source);
+    const translation = details.getByText('Check the report (PR-42). ثم أرسل النتيجة.');
+    expect(original).toHaveAttribute('lang', 'ar');
+    expect(translation).toHaveAttribute('lang', 'en');
+    for (const passage of [original, translation]) {
+      expect(passage).toHaveAttribute('dir', 'auto');
+      expect(passage).toHaveClass('aura-passage', 'wrap-anywhere');
+    }
+
+    await fireEvent.click(screen.getByTestId('history-copy-entry-1'));
+    expect(oncopy).toHaveBeenCalledWith(result);
+  });
+
+  it('marks automatic and unmapped languages unknown and keeps the error in the interface language', async () => {
+    const errorMessage = '服务商提前中断了翻译。';
+    render(HistoryList, {
+      entries: [
+        { ...sampleEntry, source_lang: 'auto', target_lang: 'Legacy Unknown' },
+        {
+          ...sampleEntry,
+          id: 'error-entry',
+          target_lang: 'Arabic',
+          status: 'error',
+          translated_text: '',
+          error_message: errorMessage,
+        },
+      ],
+    });
+
+    await fireEvent.click(screen.getByTestId('history-toggle-entry-1'));
+    const details = within(screen.getByTestId('history-details-entry-1'));
+    expect(details.getByText(sampleEntry.source_text)).toHaveAttribute('lang', '');
+    expect(details.getByText(sampleEntry.translated_text)).toHaveAttribute('lang', '');
+    expect(screen.getByTestId('history-list')).toHaveTextContent('Legacy Unknown');
+
+    await fireEvent.click(screen.getByTestId('history-toggle-error-entry'));
+    const error = screen.getByText(errorMessage);
+    expect(error).not.toHaveAttribute('lang');
+    expect(error).not.toHaveAttribute('dir', 'auto');
   });
 
   it('keeps row actions available from the summary line', async () => {
