@@ -659,14 +659,14 @@ describe('SettingsPanel', () => {
   });
   it('saves and tests the same normalized provider settings before opening the first translation', async () => {
     let trialCalls = 0;
-    persisted = snapshot({ ...baseConfig, setup_completed: false });
+    persisted = snapshot({ ...baseConfig, target_lang: 'Arabic', setup_completed: false });
     overrideCommand('trial_translate', () => {
       trialCalls += 1;
       setPersisted({ ...persisted, config: { ...persisted.config, setup_completed: true } }, false);
       return Promise.resolve({
         ok: true,
         message: '试译成功。',
-        translated_text: '你好，世界！',
+        translated_text: 'مرحبًا بالعالم!',
         config_changed: false,
       });
     });
@@ -686,7 +686,12 @@ describe('SettingsPanel', () => {
     expect(trialButton).not.toBeDisabled();
     await fireEvent.click(trialButton);
 
-    expect(await screen.findByTestId('onboarding-success')).toBeInTheDocument();
+    const feedback = await screen.findByTestId('onboarding-success');
+    const sample = within(feedback).getByText('مرحبًا بالعالم!');
+    expect(sample).toHaveAttribute('lang', 'ar');
+    expect(sample).toHaveAttribute('dir', 'auto');
+    expect(feedback).not.toHaveAttribute('lang');
+    expect(within(feedback).getByText('示例试译成功')).not.toHaveAttribute('lang');
     expect(trialCalls).toBe(1);
     // Settings are persisted first so the trial exercises exactly what the hotkey will use.
     expect(invokeMock).toHaveBeenCalledWith('save_config', {
@@ -705,6 +710,7 @@ describe('SettingsPanel', () => {
           api_base_url: 'http://127.0.0.1:8888/custom/v1',
           api_key: 'sk-trial',
           provider: 'deepseek',
+          target_lang: 'Arabic',
         }),
       },
     );
@@ -729,7 +735,8 @@ describe('SettingsPanel', () => {
     await fireEvent.click(await screen.findByTestId('onboarding-trial-button'));
 
     expect(invokeMock).not.toHaveBeenCalledWith('complete_setup');
-    expect(await screen.findByTestId('onboarding-trial-message')).toHaveTextContent('认证失败');
+    const failure = await screen.findByTestId('onboarding-trial-message');
+    expect(within(failure).getByText(/认证失败/)).not.toHaveAttribute('lang');
     expect(screen.getByLabelText('API Key', { exact: true })).toBeInTheDocument();
     expect(screen.getByTestId('onboarding-trial-button')).toBeEnabled();
     expect(screen.queryByTestId('onboarding-success')).toBeNull();
@@ -778,7 +785,8 @@ describe('SettingsPanel', () => {
     setPersisted(snapshot(switchedConfig, switchedProfileStore, needsSetupStatus, 3));
     finishTrial(changedResult);
 
-    expect(await screen.findByTestId('onboarding-trial-message')).toHaveTextContent('当前配置已切换，请用新配置重新试译。');
+    const stale = await screen.findByTestId('onboarding-trial-message');
+    expect(within(stale).getByText('当前配置已切换，请用新配置重新试译。')).not.toHaveAttribute('lang');
     expect(screen.getByLabelText('模型', { exact: true })).toHaveValue(switchedConfig.model);
     expect(screen.getByLabelText('API 地址', { exact: true })).toHaveValue(switchedConfig.api_base_url);
     expect(screen.getByLabelText('API Key', { exact: true })).toHaveValue('');

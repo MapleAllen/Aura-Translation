@@ -7,6 +7,7 @@
   import ProfileManager from './ProfileManager.svelte';
   import type { AppConfig, Provider } from './appConfig';
   import { cloneAppConfig, createDefaultAppConfig } from './appConfig';
+  import { languageTag } from './languages';
   import {
     formatTranslationError,
     shouldShowPlaintextApiKeyWarning,
@@ -102,7 +103,7 @@
   let overlappingChanges = $state(false);
 
   let trialRunning = $state(false);
-  let trialFeedback = $state<{ ok: boolean; message: string } | null>(null);
+  let trialFeedback = $state<TrialFeedback | null>(null);
   let continueButton = $state<HTMLButtonElement>();
 
   const profileStore = $derived(activeSettings?.profiles ?? null);
@@ -597,6 +598,10 @@
     config_changed: boolean;
   };
 
+  type TrialFeedback =
+    | { ok: true; message: string; translationLanguage: string | undefined }
+    | { ok: false; message: string };
+
   async function persistDraft(expectedRevision: number) {
     const submitted = configForCurrentPlatform(config);
     const snapshot = await invoke<SettingsSnapshot>('save_config', { config: submitted, expectedRevision });
@@ -629,7 +634,11 @@
       if (result.config_changed || (latest && !sameFields(nextConfig, latest.config, [...PROBE_FIELDS, ...LANGUAGE_FIELDS]))) {
         trialFeedback = { ok: false, message: '当前配置已切换，请用新配置重新试译。' };
       } else if (result.ok && latest) {
-        trialFeedback = { ok: true, message: result.translated_text || result.message };
+        trialFeedback = {
+          ok: true,
+          message: result.translated_text || result.message,
+          translationLanguage: result.translated_text ? languageTag(nextConfig.target_lang) : undefined,
+        };
         onsaved?.(latest.config);
         await tick();
         if (visible && (document.activeElement === trialButton || document.activeElement === document.body)) {
@@ -877,7 +886,11 @@
               data-testid={trialFeedback.ok ? 'onboarding-success' : 'onboarding-trial-message'}
             >
               <strong>{trialFeedback.ok ? '示例试译成功' : '示例试译失败'}</strong>
-              <span>{trialFeedback.message}</span>
+              {#if trialFeedback.ok && trialFeedback.translationLanguage !== undefined}
+                <span class="aura-passage" lang={trialFeedback.translationLanguage} dir="auto">{trialFeedback.message}</span>
+              {:else}
+                <span>{trialFeedback.message}</span>
+              {/if}
             </p>
           {/if}
 
