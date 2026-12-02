@@ -23,6 +23,7 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Default deadline for provider I/O, including the response body.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+const EMPTY_TRANSLATION_ERROR: &str = "翻译服务未返回译文。请重试。";
 
 /// Builds the shared HTTP client with explicit timeouts.
 ///
@@ -95,6 +96,7 @@ enum SseLine {
 struct StreamUpdate {
     contents: Vec<String>,
     usage: Option<TranslationUsage>,
+    stopped: bool,
     finish_failure: Option<&'static str>,
 }
 
@@ -362,7 +364,7 @@ pub async fn translate_text(
     }
 
     match &result {
-        Ok(completion) if !completion.cancelled && !completion.translated_text.is_empty() => {
+        Ok(completion) if !completion.cancelled => {
             if let Err(err) = record_history_success(
                 history.inner().clone(),
                 &text,
@@ -430,10 +432,18 @@ async fn translate_stream_with_sink<S: TranslationEventSink>(
         result = stream_translation(sink, client, request, request_id, retry_config, &mut completion) => result,
     };
 
+    let result = result.and_then(|()| {
+        if !completion.cancelled && completion.translated_text.trim().is_empty() {
+            Err(EMPTY_TRANSLATION_ERROR.to_string())
+        } else {
+            Ok(())
+        }
+    });
+
     match result {
         Ok(()) => {
             sink.emit_done(request_id);
-            if !completion.cancelled && !completion.translated_text.is_empty() {
+            if !completion.cancelled {
                 sink.notify_background_success();
             }
             Ok(completion)
@@ -497,6 +507,7 @@ async fn stream_translation<S: TranslationEventSink>(
 
     let mut stream = response.bytes_stream();
     let mut buffer = Vec::new();
+    let mut stopped = false;
 
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|error| {
@@ -533,6 +544,8 @@ async fn stream_translation<S: TranslationEventSink>(
                         return Err(message.to_string());
                     }
 
+                    // Keep reading after a normal stop for any final usage.
+                    stopped |= update.stopped;
                     for content in update.contents {
                         completion.translated_text.push_str(&content);
                         sink.emit_chunk(request_id, content);
@@ -543,7 +556,11 @@ async fn stream_translation<S: TranslationEventSink>(
         buffer.drain(..processed);
     }
 
-    Ok(())
+    if stopped {
+        Ok(())
+    } else {
+        Err("Stream error: provider stream ended without a completion signal".to_string())
+    }
 }
 
 async fn record_history_success(
@@ -713,6 +730,10 @@ fn parse_sse_line(line: &str) -> Result<SseLine, String> {
     let parsed = serde_json::from_str::<StreamChunk>(json_str)
         .map_err(|e| format!("Malformed SSE data: {}", e))?;
 
+    let stopped = parsed
+        .choices
+        .iter()
+        .any(|choice| choice.finish_reason.as_deref() == Some("stop"));
     let finish_failure = parsed
         .choices
         .iter()
@@ -728,6 +749,7 @@ fn parse_sse_line(line: &str) -> Result<SseLine, String> {
     Ok(SseLine::Update(StreamUpdate {
         contents,
         usage: parsed.usage,
+        stopped,
         finish_failure,
     }))
 }
@@ -870,16 +892,14 @@ pub async fn trial_translate(
 
     match completion {
         Ok(completion) if completion.cancelled => Ok(trial_failure("试译已取消。")),
-        Ok(completion) if !completion.translated_text.trim().is_empty() => {
-            Ok(TrialTranslationResult {
-                ok: true,
-                message: "试译成功。".to_string(),
-                translated_text: Some(completion.translated_text),
-            })
+        Ok(completion) => Ok(TrialTranslationResult {
+            ok: true,
+            message: "试译成功。".to_string(),
+            translated_text: Some(completion.translated_text),
+        }),
+        Err(err) if err == EMPTY_TRANSLATION_ERROR => {
+            Ok(trial_failure("服务返回了空结果，请确认模型名称是否正确。"))
         }
-        Ok(_) => Ok(trial_failure(
-            "服务返回了空结果，请确认模型名称是否正确。",
-        )),
         Err(err) => Ok(trial_failure(sink.error.unwrap_or(err))),
     }
 }
@@ -1056,6 +1076,7 @@ mod tests {
             SseLine::Update(StreamUpdate {
                 contents: vec!["hello".to_string()],
                 usage: None,
+                stopped: false,
                 finish_failure: None,
             })
         );
@@ -1075,6 +1096,7 @@ mod tests {
             SseLine::Update(StreamUpdate {
                 contents: Vec::new(),
                 usage: None,
+                stopped: false,
                 finish_failure: None,
             })
         );
@@ -1097,6 +1119,7 @@ mod tests {
                     completion_tokens: 7,
                     total_tokens: 18,
                 }),
+                stopped: false,
                 finish_failure: None,
             })
         );
@@ -1135,6 +1158,7 @@ mod tests {
             SseLine::Update(StreamUpdate {
                 contents: vec!["ok".to_string()],
                 usage: None,
+                stopped: false,
                 finish_failure: None,
             })
         );
@@ -1550,14 +1574,90 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn normal_stop_completes_with_separate_final_usage() {
+    async fn clean_eof_without_completion_emits_one_error_after_partial_text() {
+        let server = MockServer::start().await;
+        let partial = "data: {\"choices\":[{\"delta\":{\"content\":\"部分译文\"},\"finish_reason\":null}]}\n\n";
+        let usage = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7,\"total_tokens\":18}}\n\n";
+        Mock::given(method("POST"))
+            .respond_with(SequenceResponder::new(vec![
+                ResponseTemplate::new(200).set_body_string(partial),
+                ResponseTemplate::new(200).set_body_string(format!("{partial}{usage}data: [DONE]")),
+            ]))
+            .mount(&server)
+            .await;
+
+        for final_usage in [
+            None,
+            Some(TranslationUsage {
+                prompt_tokens: 11,
+                completion_tokens: 7,
+                total_tokens: 18,
+            }),
+        ] {
+            let mut sink = TestSink::default();
+            let result = run_request(
+                &mut sink,
+                &server.uri(),
+                &Provider::Ollama,
+                "",
+                RetryConfig::default(),
+            )
+            .await;
+
+            let message = result.err().expect("EOF is not a completion signal");
+            assert_eq!(
+                message,
+                "Stream error: provider stream ended without a completion signal"
+            );
+            let mut expected = vec![CapturedEvent::Chunk("部分译文".into())];
+            expected.extend(final_usage.map(CapturedEvent::Usage));
+            expected.push(CapturedEvent::Error(message));
+            assert_eq!(sink.events, expected);
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn terminal_signals_with_no_readable_text_emit_one_error() {
+        let server = MockServer::start().await;
+        let whitespace_stop = "data: {\"choices\":[{\"delta\":{\"content\":\" \\n\\t\\u3000\"},\"finish_reason\":\"stop\"}]}\n\n";
+        Mock::given(method("POST"))
+            .respond_with(SequenceResponder::new(vec![
+                ResponseTemplate::new(200).set_body_string("data: [DONE]\n\n"),
+                ResponseTemplate::new(200).set_body_string(whitespace_stop),
+            ]))
+            .mount(&server)
+            .await;
+
+        for intermediate_chunk in [None, Some(" \n\t\u{3000}")] {
+            let mut sink = TestSink::default();
+            let result = run_request(
+                &mut sink,
+                &server.uri(),
+                &Provider::Ollama,
+                "",
+                RetryConfig::default(),
+            )
+            .await;
+
+            let message = "翻译服务未返回译文。请重试。";
+            assert!(matches!(result, Err(error) if error == message));
+            let mut expected = Vec::new();
+            expected.extend(intermediate_chunk.map(|text| CapturedEvent::Chunk(text.into())));
+            expected.push(CapturedEvent::Error(message.into()));
+            assert_eq!(sink.events, expected);
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn normal_stop_at_eof_completes_with_separate_final_usage() {
         let server = MockServer::start().await;
         let body = concat!(
-            "data: {\"choices\":[{\"delta\":{\"content\":\"完整译文。\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"  完整译文。\\n\"},\"finish_reason\":null}]}\n\n",
             "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
             "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7,",
             "\"total_tokens\":18}}\n\n",
-            "data: [DONE]\n\n",
         );
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(200).set_body_string(body))
@@ -1579,13 +1679,13 @@ mod tests {
             completion_tokens: 7,
             total_tokens: 18,
         };
-        assert_eq!(completion.translated_text, "完整译文。");
+        assert_eq!(completion.translated_text, "  完整译文。\n");
         assert!(!completion.cancelled);
         assert_eq!(completion.usage, Some(usage.clone()));
         assert_eq!(
             sink.events,
             vec![
-                CapturedEvent::Chunk("完整译文。".into()),
+                CapturedEvent::Chunk("  完整译文。\n".into()),
                 CapturedEvent::Usage(usage),
                 CapturedEvent::Done,
             ]

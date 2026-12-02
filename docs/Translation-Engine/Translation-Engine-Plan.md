@@ -80,6 +80,8 @@ Completed work:
 - Added parser tests for valid chunks, `[DONE]`, ignored comment lines, malformed JSON, and CRLF-normalized input.
 - Added finish-reason handling for provider-reported truncation, filtering, tool calls, and interruptions.
   Incomplete translations record a failed request and keep the original available for editing or retry.
+- Added coverage for early EOF, EOF after a normal `stop` with trailing usage, and completed
+  responses that contain only whitespace.
 - Added provider header tests for OpenRouter and DeepSeek behavior.
 - Added request tests confirming Ollama omits auth headers.
 - Added retry-path coverage using sequenced mock responses.
@@ -89,7 +91,6 @@ Completed work:
 Remaining features:
 
 - Add coverage for multi-line payload fragments split across several TCP chunks.
-- Add coverage for stream termination without `[DONE]` when some chunks were already emitted.
 - Add coverage for registry cleanup behavior at the command layer, not only inside the stream core.
 
 ---
