@@ -496,6 +496,32 @@ describe('SettingsPanel', () => {
     });
   });
 
+  it('waits for provider defaults before creating a translation profile', async () => {
+    const defaults = deferred<{ base_url: string; models: string[] }>();
+    overrideCommand('get_provider_defaults', () => defaults.promise);
+    persisted = withBothProfiles(baseConfig, 1);
+    renderPanel();
+
+    await openSection('provider');
+    await fireEvent.change(await screen.findByLabelText('服务商', { exact: true }), { target: { value: 'ollama' } });
+    await openSection('profiles');
+    await fireEvent.input(screen.getByPlaceholderText('配置方案名称'), { target: { value: 'Local provider' } });
+
+    const create = screen.getByRole('button', { name: '另存为新方案' });
+    expect(create).toBeDisabled();
+    expect(screen.getByRole('button', { name: '启用' })).toBeEnabled();
+    await fireEvent.click(create);
+    expect(invokeMock).not.toHaveBeenCalledWith('create_translation_profile', expect.anything());
+
+    defaults.resolve({ base_url: 'http://localhost:11434/v1', models: ['qwen2.5'] });
+    await waitFor(() => expect(create).toBeEnabled());
+    await fireEvent.click(create);
+    expect(invokeMock).toHaveBeenCalledWith('create_translation_profile', expect.objectContaining({
+      name: 'Local provider',
+      config: expect.objectContaining({ provider: 'ollama', model: 'qwen2.5', api_base_url: 'http://localhost:11434/v1' }),
+    }));
+  });
+
   it('creates and renames a translation profile while global edits wait for Save', async () => {
     overrideCommand('create_translation_profile', (payload) => {
       const profile = {

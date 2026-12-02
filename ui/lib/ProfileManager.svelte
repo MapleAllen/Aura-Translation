@@ -97,7 +97,8 @@
     <button
       class="aura-console-button"
       type="button"
-      onclick={() => oncreate?.()}
+      onclick={oncreate}
+      disabled={!oncreate}
     >
       另存为新方案
     </button>

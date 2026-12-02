@@ -429,7 +429,7 @@
       return;
     }
 
-    if (!activeSettings || settingsConflict) return;
+    if (!activeSettings || settingsConflict || changingProvider) return;
     await applyProfileAction(
       () => invoke<SettingsSnapshot>('create_translation_profile', {
         config: configForCurrentPlatform(config),
@@ -1005,7 +1005,7 @@
             store={profileStore}
             draftName={profileDraftName}
             ondraftnamechange={(value) => (profileDraftName = value)}
-            oncreate={createProfile}
+            oncreate={changingProvider ? undefined : createProfile}
             onrename={renameActiveProfile}
             onactivate={activateProfile}
             ondelete={deleteProfile}
