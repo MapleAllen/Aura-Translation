@@ -141,6 +141,9 @@ Tauri creates the hidden translation window during startup and lazily creates th
 - `invoke('get_guest_trial_status')`
 - `invoke('probe_provider', { config })`
 - `invoke('open_translation_editor')`
+- `invoke('start_new_translation')` opens a blank source editor from a completed compact result
+  with a configured provider. The new action and `Cmd/Ctrl+N` are available when there is no
+  draft edit to preserve.
 - `invoke('save_config', { config })`
 - `invoke('save_window_placement', { kind, placement })`
 - `invoke('realign_translation_window')`

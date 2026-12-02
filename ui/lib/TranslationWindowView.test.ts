@@ -231,6 +231,60 @@ describe('translation window empty entry', () => {
     ));
   });
 
+  it('starts a blank personal translation from a result by button or shortcut and preserves unsent edits', async () => {
+    const submissions: string[] = [];
+    let activeRequestId = 0;
+    invokeMock.mockImplementation(async (command: string, payload?: { text: string; requestId: number }) => {
+      if (command === 'get_config') return baseConfig;
+      if (command === 'start_new_translation') emit('show-empty-translation', { preserve_position: true });
+      if (command === 'translate_text' && payload) {
+        submissions.push(payload.text);
+        activeRequestId = payload.requestId;
+      }
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    emit('show-empty-translation');
+
+    async function translate(source: string, result: string) {
+      const editor = await screen.findByRole('textbox', { name: '原文' });
+      await fireEvent.input(editor, { target: { value: source } });
+      await fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+      emit('translation-chunk', { request_id: activeRequestId, content: result });
+      emit('translation-done', { request_id: activeRequestId });
+      expect(await screen.findByText(result)).toBeInTheDocument();
+    }
+
+    await translate('First passage.', '第一段。');
+    await fireEvent.click(screen.getByRole('button', { name: '展开对照' }));
+    await fireEvent.click(screen.getByRole('button', { name: '编辑原文' }));
+    const edited = await screen.findByRole('textbox', { name: '原文' });
+    await fireEvent.input(edited, { target: { value: 'An unsent edit.' } });
+    await fireEvent.click(screen.getByRole('button', { name: '收起对照' }));
+    expect(screen.queryByRole('button', { name: '新翻译' })).not.toBeInTheDocument();
+    await fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
+    expect(invokeMock).not.toHaveBeenCalledWith('start_new_translation');
+    await fireEvent.click(screen.getByRole('button', { name: '展开对照' }));
+    await fireEvent.click(screen.getByRole('button', { name: '编辑原文' }));
+    expect(await screen.findByRole('textbox', { name: '原文' })).toHaveValue('An unsent edit.');
+    await fireEvent.click(screen.getByRole('button', { name: '还原' }));
+    await fireEvent.click(screen.getByRole('button', { name: '收起对照' }));
+
+    await fireEvent.click(screen.getByRole('button', { name: '新翻译' }));
+    const blank = await screen.findByRole('textbox', { name: '原文' });
+    expect(blank).toHaveValue('');
+    await vi.waitFor(() => expect(blank).toHaveFocus());
+    expect(screen.queryByText('第一段。')).not.toBeInTheDocument();
+    expect(submissions).toEqual(['First passage.']);
+    expect(invokeMock).not.toHaveBeenCalledWith('read_translation_clipboard');
+
+    await translate('Second passage.', '第二段。');
+    await fireEvent.keyDown(window, { key: 'n', metaKey: true });
+    expect(await screen.findByRole('textbox', { name: '原文' })).toHaveValue('');
+    expect(submissions).toEqual(['First passage.', 'Second passage.']);
+    expect(invokeMock.mock.calls.filter(([command]) => command === 'start_new_translation')).toHaveLength(2);
+  });
+
   it('marks the UI ready only after every listener is registered', async () => {
     // Reporting readiness while listeners were still attaching let the backend emit a trigger into
     // a window with no listener yet, which left that request's reservation pending forever.
@@ -387,6 +441,9 @@ describe('translation window empty entry', () => {
     await fireEvent.click(screen.getByTestId('guest-trial-submit'));
     expect(await screen.findByTestId('translation-output')).toHaveTextContent('请在开会前发给我。');
     expect(screen.queryByTestId('translation-source-input')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '新翻译' })).not.toBeInTheDocument();
+    await fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
+    expect(invokeMock).not.toHaveBeenCalledWith('start_new_translation');
     expect(invokeMock).toHaveBeenLastCalledWith('guest_trial_translate', {
       text: 'Send it before the meeting.',
       sourceLang: 'auto',

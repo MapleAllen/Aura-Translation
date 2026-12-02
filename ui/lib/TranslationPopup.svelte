@@ -27,6 +27,7 @@
     ontranslatedraft?: () => void;
     onresetdraft?: () => void;
     onopeneditor?: () => void;
+    onstartnew?: () => void;
     ontogglecomparison?: () => void;
     onopensettings?: () => void;
     onTogglePinned?: (windowPinned: boolean) => void;
@@ -41,7 +42,8 @@
     modelLabel, retryAttempt, translatedText, previousTranslatedText = '', errorMessage, showComposer,
     comparisonOpen = false, hasDraftChanges, usage,
     windowPinned, guest = false, maxCharacters = 500, canSubmit = true, ondraftsourcechange,
-    onpastesource, ontranslatedraft, onresetdraft, onopeneditor, ontogglecomparison, onopensettings, onTogglePinned,
+    onpastesource, ontranslatedraft, onresetdraft, onopeneditor, onstartnew, ontogglecomparison,
+    onopensettings, onTogglePinned,
     onretry, oncancel, ondismiss, oncopy,
   }: Props = $props();
 
@@ -245,6 +247,10 @@
   {#if comparisonOpen || copyableText}
     <footer class="translation-footer" data-testid="popup-result-actions">
       <div class="secondary-actions">
+        {#if onstartnew}
+          <button class="text-button" type="button" aria-keyshortcuts="Control+N Meta+N"
+            title="新翻译（Cmd/Ctrl+N）" onclick={onstartnew}>新翻译</button>
+        {/if}
         {#if ontogglecomparison}
           <button class="text-button" type="button" data-testid="source-toggle-button"
             aria-expanded={comparisonOpen} aria-controls={comparisonOpen ? 'translation-comparison' : undefined}

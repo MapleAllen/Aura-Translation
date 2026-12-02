@@ -1594,20 +1594,31 @@ async fn show_empty_translation_window(app: AppHandle) {
         return;
     }
 
+    if let Err(err) = handoff_empty_translation(&window, &runtime, false).await {
+        emit_daemon_error(&app, "translation-window-emit-failed", err.to_string(), true);
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct EmptyTranslationPayload {
+    preserve_position: bool,
+}
+
+async fn handoff_empty_translation(
+    window: &WebviewWindow,
+    runtime: &RuntimeState,
+    preserve_position: bool,
+) -> tauri::Result<()> {
     // The UI clears the current result on this event. Retire its identity under the reservation
     // lock after the handoff succeeds, so a later hotkey can translate the source again.
     // A pending translation keeps its reservation until its own dispatch or abandonment.
-    let handoff = {
-        let mut state = runtime.lock().await;
-        let emitted = window.emit("show-empty-translation", ());
-        if emitted.is_ok() {
-            state.translation.discard_displayed_request();
-        }
-        emitted
-    };
-    if let Err(err) = handoff {
-        emit_daemon_error(&app, "translation-window-emit-failed", err.to_string(), true);
-    }
+    let mut state = runtime.lock().await;
+    window.emit(
+        "show-empty-translation",
+        EmptyTranslationPayload { preserve_position },
+    )?;
+    state.translation.discard_displayed_request();
+    Ok(())
 }
 
 async fn show_guest_trial_window(app: AppHandle) {
@@ -1697,6 +1708,24 @@ async fn handle_tray_primary_action(app: AppHandle) {
 #[tauri::command]
 async fn open_translation_editor(app: AppHandle) {
     handle_tray_primary_action(app).await;
+}
+
+#[tauri::command]
+async fn start_new_translation(
+    window: WebviewWindow,
+    runtime: State<'_, RuntimeState>,
+) -> Result<(), String> {
+    if window.label() != TRANSLATION_WINDOW_LABEL {
+        return Err("请在翻译浮窗内新建翻译。".to_string());
+    }
+    if !readiness::is_translation_ready(&current_config(window.app_handle())) {
+        return Err("请先配置自己的翻译服务。".to_string());
+    }
+
+    invalidate_translation_blur(&window);
+    handoff_empty_translation(&window, runtime.inner(), true)
+        .await
+        .map_err(|err| format!("无法打开空白翻译编辑器：{err}"))
 }
 
 #[tauri::command]
@@ -2174,6 +2203,7 @@ pub fn run() {
             save_window_placement,
             realign_translation_window,
             open_translation_editor,
+            start_new_translation,
             open_translation_settings,
             dismiss_translation_window,
             hide_translation_on_blur,

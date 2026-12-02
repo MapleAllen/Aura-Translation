@@ -44,6 +44,8 @@
   let guestMaxCharacters = $state(500);
   let editorOpen = $state(false);
   let comparisonOpen = $state(false);
+  let openingNewTranslation = false;
+  let useCursorAnchor = true;
   let compactSize: LogicalSize | null = null;
   let config: AppConfig = $state(createDefaultAppConfig());
   let popupElement = $state<HTMLDivElement | null>(null);
@@ -100,6 +102,10 @@
     appState === 'loading' || appState === 'error' ? previousTranslation?.text ?? '' : '',
   );
   const previousSourceText = $derived(previousTranslation?.source ?? translatedTextTriggerText);
+  const hasDraftChanges = $derived(draftSourceText.trim() !== previousSourceText.trim());
+  const canStartNew = $derived.by(() =>
+    visible && !guestMode && appState === 'result' && !comparisonOpen && !editorOpen && !hasDraftChanges,
+  );
 
   function pushNotification(notification: AppNotification) {
     notifications = [notification, ...notifications.filter((item) => item.scope !== notification.scope)]
@@ -239,10 +245,11 @@
     popupElement?.querySelector('textarea')?.focus();
   }
 
-  async function openFreshEditor(asGuest = false) {
+  async function openFreshEditor(asGuest = false, preservePosition = false) {
     void cancelCurrentTranslation();
     currentRequestId += 1;
     guestMode = asGuest;
+    useCursorAnchor = !preservePosition;
     resetComparison();
     translatedTextTriggerText = '';
     draftSourceText = asGuest ? guestTrialExample : '';
@@ -259,6 +266,22 @@
     await openEditor();
   }
 
+  async function startNewTranslation() {
+    if (!canStartNew || openingNewTranslation) return;
+    openingNewTranslation = true;
+    try {
+      await invoke('start_new_translation');
+    } catch {
+      pushNotification(createDaemonErrorNotification({
+        code: 'new-translation-failed',
+        message: '无法打开新的翻译编辑区。请重试，或检查翻译服务设置。',
+        recoverable: true,
+      }));
+    } finally {
+      openingNewTranslation = false;
+    }
+  }
+
   function resetComparison() {
     comparisonOpen = false;
     compactSize = null;
@@ -268,7 +291,7 @@
     // A native configure event can arrive after setSize resolves on GTK.
     ignoreResizesUntil = performance.now() + 300;
     await getCurrentWindow().setSize(size);
-    if (!guestMode) await invoke('realign_translation_window');
+    if (!guestMode && useCursorAnchor) await invoke('realign_translation_window');
   }
 
   async function toggleComparison() {
@@ -522,6 +545,12 @@
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
+    if (canStartNew && !event.isComposing && (event.metaKey || event.ctrlKey) &&
+        !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
+      event.preventDefault();
+      if (!event.repeat) void startNewTranslation();
+      return;
+    }
     if (event.key !== 'Escape') return;
     // Never swallow Escape while an input method editor is composing, or typing Chinese would
     // close the window mid-word.
@@ -632,6 +661,7 @@
           void cancelCurrentTranslation();
           const requestId = ++currentRequestId;
           guestMode = false;
+          useCursorAnchor = true;
           editorOpen = false;
           previousTranslation = null;
           if (!config.window_pinned) resetComparison();
@@ -665,6 +695,7 @@
           void cancelCurrentTranslation();
           currentRequestId += 1;
           guestMode = false;
+          useCursorAnchor = true;
           editorOpen = false;
           previousTranslation = null;
           if (!config.window_pinned) resetComparison();
@@ -710,7 +741,9 @@
       );
 
       unlisteners.push(
-        await listen('show-empty-translation', () => openFreshEditor()),
+        await listen<{ preserve_position: boolean } | undefined>('show-empty-translation', ({ payload }) =>
+          openFreshEditor(false, payload?.preserve_position),
+        ),
       );
 
       unlisteners.push(
@@ -875,7 +908,7 @@
         {errorMessage}
         showComposer={editorOpen}
         {comparisonOpen}
-        hasDraftChanges={draftSourceText.trim() !== previousSourceText.trim()}
+        {hasDraftChanges}
         usage={translationUsage}
         windowPinned={config.window_pinned}
         guest={guestMode}
@@ -888,6 +921,7 @@
         ontranslatedraft={retryTranslation}
         onresetdraft={resetDraftSource}
         onopeneditor={openEditor}
+        onstartnew={canStartNew ? startNewTranslation : undefined}
         ontogglecomparison={toggleComparison}
         onopensettings={guestMode ? openSettings : undefined}
         onTogglePinned={handlePinnedChange}
