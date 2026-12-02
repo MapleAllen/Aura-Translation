@@ -108,9 +108,9 @@ TAURI_LINUX_AYATANA_APPINDICATOR=true npm run tauri build
 
 1. On a build connected to the guest service, launch Aura to try a translation into Simplified Chinese. Edit or replace the example, then click **试译** or press `Cmd/Ctrl+Enter`. Guest requests accept up to 500 characters.
 2. Choose **使用自己的翻译服务** in the trial window or **设置** from the tray to connect your own provider. Builds without a guest service open Settings on first launch.
-3. Enter an API key for DeepSeek/OpenRouter-style providers. Ollama does not require one.
-4. Pick the default language pair, hotkey, Aura mode preference, pin behavior, and optional named profiles.
-5. Save settings. Aura stores preferences in the OS config directory and stores API keys in the system credential store by default.
+3. Select a provider and enter the exact model ID. Use the supplied **API 地址** or enter your provider's base URL. DeepSeek and OpenRouter require an API key. Local Ollama uses an installed model.
+4. Click **保存并试译示例**. Once the example succeeds, click **开始翻译** to enter your own text.
+5. Change the language pair, shortcut, or other preferences any time in Settings. Aura stores API keys in the system credential store by default.
 
 To enable guest translation in a distribution, set `AURA_GUEST_TRIAL_URL` to the hosted HTTPS
 `/v1/trial` endpoint before building. GitHub Actions reads the repository variable of the same

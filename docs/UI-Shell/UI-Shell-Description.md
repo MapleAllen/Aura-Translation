@@ -66,9 +66,10 @@ during initialization abandons the handoff and frees its reservation.
 - First open defaults to the bottom-right of the current work area.
 - Later opens restore the last saved position and size, clamped back into a visible monitor region if display layout changes.
 - Settings are loaded on open and saved through `save_config`.
-- Incomplete setups open directly to Translation service. The provider, model, and credential
-  fields sit next to the connection test, which uses the current draft settings. Saving and
-  translating the example calls `complete_setup` after a successful translation.
+- Incomplete setups open directly to Translation service. Enter an exact provider model ID and
+  API base address, or use the supplied defaults. Connection tests use the current draft settings.
+  Save and translate the example to verify access. After a successful example, **开始翻译** opens
+  the source editor.
 - When a provider is unconfigured and online guest trial is enabled, the header offers a return to
   the guest editor. Opening or switching windows leaves the draft available without submitting it.
 - Settings also calls `get_system_capabilities` so features can be disabled or configured based on system/permission capabilities before the user saves preferences.

@@ -1,11 +1,13 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import { tick } from 'svelte';
   import HistoryList from './HistoryList.svelte';
   import LanguageSelector from './LanguageSelector.svelte';
   import ProfileManager from './ProfileManager.svelte';
   import type { AppConfig, Provider } from './appConfig';
   import { cloneAppConfig, createDefaultAppConfig } from './appConfig';
   import {
+    formatTranslationError,
     shouldShowPlaintextApiKeyWarning,
     usesSystemCredentialStorage,
   } from './notifications';
@@ -73,9 +75,13 @@
 
   let trialRunning = $state(false);
   let trialFeedback = $state<{ ok: boolean; message: string } | null>(null);
+  let continueButton = $state<HTMLButtonElement>();
 
   const showGuestEntry = $derived(guestAvailable && runtimeStatus?.can_translate_now === false);
-  const showManualEntry = $derived(capabilities.manual_translation_in_settings && !!runtimeStatus?.can_translate_now);
+  const showSetupContinue = $derived(activeSection === 'provider' && trialFeedback?.ok === true);
+  const showManualEntry = $derived(
+    capabilities.manual_translation_in_settings && !!runtimeStatus?.can_translate_now && !showSetupContinue,
+  );
   const needsProviderSetup = $derived(!config.setup_completed || runtimeStatus?.can_translate_now === false);
   const globalShortcutReady = $derived(capabilities.global_shortcut === 'ready');
   const providerCanTest = $derived(
@@ -167,6 +173,9 @@
 
   function configForCurrentPlatform(value: AppConfig): AppConfig {
     const next = cloneAppConfig(value);
+    next.api_base_url = next.api_base_url.trim();
+    next.model = next.model.trim();
+    next.api_key = next.api_key.trim();
     if (capabilities.aura_mode !== 'ready') {
       next.aura_mode_enabled = false;
     }
@@ -181,10 +190,10 @@
    */
   function snapshotConfig(value: AppConfig): string {
     return JSON.stringify({
-      api_key: value.api_key,
+      api_key: value.api_key.trim(),
       api_key_storage: value.api_key_storage,
       active_profile_id: value.active_profile_id,
-      model: value.model,
+      model: value.model.trim(),
       source_lang: value.source_lang,
       target_lang: value.target_lang,
       hotkey: value.hotkey,
@@ -192,7 +201,7 @@
       aura_guard_enabled: value.aura_guard_enabled,
       window_pinned: value.window_pinned,
       provider: value.provider,
-      api_base_url: value.api_base_url,
+      api_base_url: value.api_base_url.trim(),
       available_models: value.available_models,
       notifications_enabled: value.notifications_enabled,
     });
@@ -244,6 +253,17 @@
 
   function credentialError(error: unknown): string | undefined {
     return typeof error === 'string' && error.startsWith('系统凭据库') ? error : undefined;
+  }
+
+  function describeSaveError(error: unknown) {
+    return String(error ?? '').startsWith('Hotkey save rejected:')
+      ? '无法保存设置，请修正快捷键后重试。'
+      : credentialError(error) ?? '无法保存到本地 Aura 配置。';
+  }
+
+  function clearProviderFeedback() {
+    probeResult = null;
+    trialFeedback = null;
   }
 
   async function openTranslationEditor() {
@@ -412,7 +432,7 @@
   async function handleProviderProbe() {
     testingProvider = true;
     probeResult = null;
-    const testedConfig = cloneAppConfig(config);
+    const testedConfig = configForCurrentPlatform(config);
     const testedSettings = snapshotConfig(testedConfig);
 
     try {
@@ -436,15 +456,18 @@
     translated_text: string | null;
   };
 
-  async function handleTrialTranslation() {
+  async function handleTrialTranslation(event: MouseEvent) {
+    const trialButton = event.currentTarget;
     trialRunning = true;
-    trialFeedback = null;
+    clearProviderFeedback();
     panelErrorMessage = '';
     saveErrorMessage = '';
+    let saved = false;
 
     try {
       const nextConfig = configForCurrentPlatform(config);
       await invoke('save_config', { config: nextConfig });
+      saved = true;
       savedConfigSnapshot = snapshotConfig(nextConfig);
       await refreshRuntimeStatus();
 
@@ -463,14 +486,22 @@
         config.setup_completed = true;
         trialFeedback = { ok: true, message: result.translated_text || result.message };
         onsaved?.({ ...nextConfig, setup_completed: true });
+        await tick();
+        if (visible && (document.activeElement === trialButton || document.activeElement === document.body)) {
+          continueButton?.focus();
+        }
       } else {
-        trialFeedback = { ok: false, message: result.message };
+        trialFeedback = { ok: false, message: formatTranslationError(result.message) };
       }
     } catch (e) {
-      trialFeedback = {
-        ok: false,
-        message: credentialError(e) ?? '试译失败，请检查服务地址、模型和凭据后重试。',
-      };
+      if (saved) {
+        trialFeedback = {
+          ok: false,
+          message: credentialError(e) ?? '试译流程未完成。请重试。',
+        };
+      } else {
+        saveErrorMessage = describeSaveError(e);
+      }
       console.error('Failed to run the trial translation:', { error: e });
     } finally {
       trialRunning = false;
@@ -492,10 +523,7 @@
       onsaved?.(nextConfig);
       hotkeyInputMessage = '';
     } catch (e) {
-      const message = String(e ?? '');
-      saveErrorMessage = message.startsWith('Hotkey save rejected:')
-        ? '无法保存设置，请修正快捷键后重试。'
-        : credentialError(e) ?? '无法保存到本地 Aura 配置。';
+      saveErrorMessage = describeSaveError(e);
       console.error('Failed to save config:', { error: e });
     } finally {
       saving = false;
@@ -526,7 +554,7 @@
         <h1 data-tauri-drag-region>设置</h1>
       </div>
       {#if showGuestEntry || showManualEntry}
-        <button class="aura-console-button window-action" type="button" onclick={openTranslationEditor}>
+        <button class="aura-console-button window-action" type="button" onclick={openTranslationEditor} disabled={trialRunning}>
           {showGuestEntry ? '返回在线试译' : '打开翻译'}
         </button>
       {/if}
@@ -543,6 +571,7 @@
           type="button"
           data-testid={`settings-nav-${section.id}`}
           aria-pressed={activeSection === section.id}
+          disabled={trialRunning}
           onclick={() => selectSection(section.id)}
         >
           {section.label}
@@ -564,7 +593,7 @@
             <h2 id="connection-heading">连接设置</h2>
             {#if needsProviderSetup}
               <p class="description">
-                {config.provider === 'ollama' ? '启动本地 Ollama 并选择已安装的模型。' : '选择服务商并填写 API Key，即可测试连接。'}
+                {config.provider === 'ollama' ? '启动本地 Ollama，填写已安装的模型名称。' : '选择服务商，填写模型 ID 和 API Key。'}
               </p>
             {/if}
           </div>
@@ -585,27 +614,46 @@
             </label>
             <label class="field">
               <span>模型</span>
-              <select
+              <input
+                type="text"
                 bind:value={config.model}
-                onchange={() => { probeResult = null; trialFeedback = null; }}
+                oninput={clearProviderFeedback}
+                list="provider-models"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
                 disabled={changingProvider || trialRunning}
-                class="aura-console-select"
-              >
+                class="aura-console-input"
+              />
+              <datalist id="provider-models">
                 {#each config.available_models as model (model)}
-                  <option value={model}>{model}</option>
+                  <option value={model}></option>
                 {/each}
-              </select>
+              </datalist>
+            </label>
+            <label class="field full-field">
+              <span>API 地址</span>
+              <input
+                type="url"
+                bind:value={config.api_base_url}
+                oninput={clearProviderFeedback}
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                disabled={changingProvider || trialRunning}
+                class="aura-console-input"
+              />
             </label>
 
             {#if config.provider !== 'ollama'}
-              <div class="field credential-field">
+              <div class="field full-field">
                 <label for="api-key">API Key</label>
                 <div class="credential-input">
                   <input
                     id="api-key"
                     type={showApiKey ? 'text' : 'password'}
                     bind:value={config.api_key}
-                    oninput={() => { probeResult = null; trialFeedback = null; }}
+                    oninput={clearProviderFeedback}
                     placeholder="sk-..."
                     autocomplete="off"
                     spellcheck="false"
@@ -634,18 +682,13 @@
           </div>
 
           <div class="provider-actions">
-            <button
-              class="aura-console-button"
-              type="button"
-              disabled={!providerCanTest || testingProvider || trialRunning}
-              data-testid="probe-provider-button"
-              onclick={handleProviderProbe}
-            >
-              {testingProvider ? '测试中…' : '测试连接'}
-            </button>
-            {#if needsProviderSetup || trialRunning || trialFeedback}
+            {#if showSetupContinue}
+              <button class="aura-console-button" data-variant="primary" type="button"
+                bind:this={continueButton} onclick={openTranslationEditor}>开始翻译</button>
+            {:else if needsProviderSetup || trialRunning || trialFeedback}
               <button
                 class="aura-console-button"
+                data-variant="primary"
                 type="button"
                 disabled={!providerCanTest || trialRunning || saving || testingProvider}
                 data-testid="onboarding-trial-button"
@@ -654,6 +697,15 @@
                 {trialRunning ? '试译中…' : '保存并试译示例'}
               </button>
             {/if}
+            <button
+              class="aura-console-button"
+              type="button"
+              disabled={!providerCanTest || testingProvider || trialRunning || saving}
+              data-testid="probe-provider-button"
+              onclick={handleProviderProbe}
+            >
+              {testingProvider ? '测试中…' : '测试连接'}
+            </button>
           </div>
 
           {#if probeResult}
@@ -829,7 +881,7 @@
       >{saveStatusLabel}</p>
       <button
         class="aura-console-button"
-        data-variant="primary"
+        data-variant={activeSection === 'provider' && (needsProviderSetup || showSetupContinue) ? undefined : 'primary'}
         type="button"
         disabled={!configLoaded || changingProvider || saving || trialRunning}
         onclick={saveConfig}
@@ -991,7 +1043,7 @@
     font-weight: 450;
   }
 
-  .credential-field {
+  .full-field {
     grid-column: 1 / -1;
   }
 

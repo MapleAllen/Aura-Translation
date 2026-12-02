@@ -137,7 +137,7 @@ describe('SettingsPanel', () => {
         case 'get_provider_defaults':
           if (payload?.provider === 'ollama') {
             return Promise.resolve({
-              base_url: 'http://localhost:11434',
+              base_url: 'http://localhost:11434/v1',
               models: ['qwen2.5'],
             });
           }
@@ -223,7 +223,7 @@ describe('SettingsPanel', () => {
             api_key_storage: 'system',
             model: 'qwen2.5',
             provider: 'ollama',
-            api_base_url: 'http://localhost:11434',
+            api_base_url: 'http://localhost:11434/v1',
             available_models: ['qwen2.5'],
           });
         case 'get_runtime_status':
@@ -238,7 +238,7 @@ describe('SettingsPanel', () => {
         case 'get_provider_defaults':
           if (payload?.provider === 'ollama') {
             return Promise.resolve({
-              base_url: 'http://localhost:11434',
+              base_url: 'http://localhost:11434/v1',
               models: ['qwen2.5'],
             });
           }
@@ -601,7 +601,7 @@ describe('SettingsPanel', () => {
     await fireEvent.click(screen.getByTestId('clear-confirm-commit'));
     expect(invokeMock).toHaveBeenCalledWith('clear_translation_history');
   });
-  it('marks setup complete only after a successful trial translation', async () => {
+  it('saves and tests the same normalized provider settings before opening the first translation', async () => {
     let trialCalls = 0;
     invokeMock.mockImplementation((command: string) => {
       switch (command) {
@@ -630,18 +630,43 @@ describe('SettingsPanel', () => {
     renderPanel();
 
     const trialButton = await screen.findByTestId('onboarding-trial-button');
+    await fireEvent.input(screen.getByLabelText('模型', { exact: true }), {
+      target: { value: ' custom-model:7b ' },
+    });
+    await fireEvent.input(screen.getByLabelText('API 地址', { exact: true }), {
+      target: { value: 'http://127.0.0.1:8888/custom/v1' },
+    });
+    await fireEvent.input(screen.getByLabelText('API Key', { exact: true }), {
+      target: { value: '  sk-trial  ' },
+    });
     expect(trialButton).not.toBeDisabled();
     await fireEvent.click(trialButton);
 
     expect(await screen.findByTestId('onboarding-success')).toBeInTheDocument();
     expect(trialCalls).toBe(1);
     // Settings are persisted first so the trial exercises exactly what the hotkey will use.
-    expect(invokeMock).toHaveBeenCalledWith('save_config', expect.anything());
+    expect(invokeMock).toHaveBeenCalledWith('save_config', {
+      config: expect.objectContaining({
+        model: 'custom-model:7b',
+        api_base_url: 'http://127.0.0.1:8888/custom/v1',
+        api_key: 'sk-trial',
+      }),
+    });
     expect(invokeMock).toHaveBeenCalledWith(
       'trial_translate',
-      expect.objectContaining({ model: 'deepseek-chat', provider: 'deepseek' }),
+      expect.objectContaining({
+        model: 'custom-model:7b',
+        apiBaseUrl: 'http://127.0.0.1:8888/custom/v1',
+        apiKey: 'sk-trial',
+        provider: 'deepseek',
+      }),
     );
     expect(invokeMock).toHaveBeenCalledWith('complete_setup');
+    expect(screen.queryByTestId('onboarding-trial-button')).not.toBeInTheDocument();
+    const continueButton = screen.getByRole('button', { name: '开始翻译' });
+    await waitFor(() => expect(continueButton).toHaveFocus());
+    await fireEvent.click(continueButton);
+    expect(invokeMock).toHaveBeenCalledWith('open_translation_editor');
   });
 
   it('keeps setup incomplete when the trial translation fails', async () => {
@@ -672,7 +697,7 @@ describe('SettingsPanel', () => {
     await fireEvent.click(await screen.findByTestId('onboarding-trial-button'));
 
     expect(invokeMock).not.toHaveBeenCalledWith('complete_setup');
-    expect(await screen.findByTestId('onboarding-trial-message')).toHaveTextContent('401');
+    expect(await screen.findByTestId('onboarding-trial-message')).toHaveTextContent('认证失败');
     expect(screen.getByLabelText('API Key', { exact: true })).toBeInTheDocument();
     expect(screen.getByTestId('onboarding-trial-button')).toBeEnabled();
     expect(screen.queryByTestId('onboarding-success')).toBeNull();
