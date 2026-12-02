@@ -825,19 +825,20 @@ fn describe_transport_error(err: &reqwest::Error) -> String {
 }
 
 fn parse_sse_line(line: &str) -> Result<SseLine, String> {
-    if line.is_empty() {
+    let Some(payload) = line.strip_prefix("data:") else {
+        return Ok(SseLine::Ignore);
+    };
+    let payload = payload.strip_prefix(' ').unwrap_or(payload);
+
+    if payload.is_empty() {
         return Ok(SseLine::Ignore);
     }
 
-    if line == "data: [DONE]" {
+    if payload == "[DONE]" {
         return Ok(SseLine::Done);
     }
 
-    let Some(json_str) = line.strip_prefix("data: ") else {
-        return Ok(SseLine::Ignore);
-    };
-
-    let parsed = serde_json::from_str::<StreamChunk>(json_str)
+    let parsed = serde_json::from_str::<StreamChunk>(payload)
         .map_err(|e| format!("Malformed SSE data: {}", e))?;
 
     let stopped = parsed
@@ -1348,6 +1349,45 @@ mod tests {
                 finish_failure: None,
             })
         );
+    }
+
+    #[tokio::test]
+    async fn streams_data_frames_with_or_without_a_separator_space() {
+        let server = MockServer::start().await;
+        let content = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"绿灯在桌上。\"}}]}\n\n",
+            "data:\n\n",
+            "data:{\"choices\":[{\"delta\":{\"content\":\"蓝灯在门边。\"}}]}\n\n",
+        );
+        Mock::given(method("POST"))
+            .respond_with(SequenceResponder::new(vec![
+                ResponseTemplate::new(200).set_body_string(format!("{content}data: [DONE]\n\n")),
+                ResponseTemplate::new(200).set_body_string(format!("{content}data:[DONE]\n\n")),
+            ]))
+            .mount(&server)
+            .await;
+
+        for _ in 0..2 {
+            let mut sink = TestSink::default();
+            let completion = run_request(
+                &mut sink,
+                &server.uri(),
+                &Provider::Ollama,
+                "",
+                RetryConfig::default(),
+            )
+            .await
+            .expect("both SSE data field forms should complete the translation");
+            assert_eq!(completion.translated_text, "绿灯在桌上。蓝灯在门边。");
+            assert_eq!(
+                sink.events,
+                vec![
+                    CapturedEvent::Chunk("绿灯在桌上。".into()),
+                    CapturedEvent::Chunk("蓝灯在门边。".into()),
+                    CapturedEvent::Done,
+                ]
+            );
+        }
     }
 
     #[tokio::test]
