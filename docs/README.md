@@ -17,6 +17,7 @@ This directory contains current module descriptions, implementation plans, and r
 
 ## Release Checklists
 
+- [Guest Trial Release Handoff](Guest-Trial-Release-Handoff.md)
 - [macOS Adaptation Checklist](macOS-Adaptation-Checklist.md)
 - [Windows Trial Checklist](Windows-Trial-Checklist.md)
 
