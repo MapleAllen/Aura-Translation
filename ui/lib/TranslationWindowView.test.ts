@@ -344,6 +344,7 @@ describe('translation window empty entry', () => {
     expect(await screen.findByRole('textbox', { name: '原文' })).toHaveValue('');
     expect(submissions).toEqual(['First passage.', 'Second passage.']);
     expect(invokeMock.mock.calls.filter(([command]) => command === 'start_new_translation')).toHaveLength(2);
+    expect(invokeMock).not.toHaveBeenCalledWith('cancel_translate', expect.anything());
   });
 
   it('marks the UI ready only after every listener is registered', async () => {
@@ -415,9 +416,15 @@ describe('translation window empty entry', () => {
 
   it.each(['waiting', 'streaming'])('returns to the original source when cancelling a %s clipboard request', async (phase) => {
     const requests: Array<{ text: string; requestId: number }> = [];
+    const cancelledStart: { reject?: (error: string) => void } = {};
     invokeMock.mockImplementation(async (command: string, request?: (typeof requests)[number]) => {
       if (command === 'get_config') return baseConfig;
-      if (command === 'translate_text' && request) requests.push(request);
+      if (command === 'translate_text' && request) {
+        requests.push(request);
+        if (phase === 'waiting' && requests.length === 1) {
+          await new Promise<void>((_, reject) => { cancelledStart.reject = reject; });
+        }
+      }
     });
     render(TranslationWindowView);
     await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
@@ -447,6 +454,9 @@ describe('translation window empty entry', () => {
 
     await fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
     expect(requests.map((request) => request.text)).toEqual([source, source]);
+    cancelledStart.reject?.('本次翻译已被取消或替换。');
+    await tick();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     emit('translation-chunk', { request_id: requests[1].requestId, content: '保留整句话。' });
     emit('translation-done', { request_id: requests[1].requestId });
     await fireEvent.click(await screen.findByRole('button', { name: '复制译文' }));

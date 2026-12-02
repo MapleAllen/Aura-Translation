@@ -12,13 +12,13 @@ The module targets any **OpenAI-compatible endpoint**, including self-hosted ope
 
 ## Current Implementation
 
-When the user triggers the hotkey, the root page (`+page.svelte`) invokes the `translate_text` Tauri command with arguments: `text`, `source_lang`, `target_lang`, `api_key`, `model`, `request_id`, `api_base_url`, and `provider`. The Rust handler in `translate.rs` builds a JSON body for the `/chat/completions` endpoint with `"stream": true` and a temperature of `0.3`. A shared `reqwest::Client` (stored in `tauri::State` and created once at app startup) sends the POST request, reusing connection pools across invocations. The auth header format is provider-specific: `Bearer` for DeepSeek/OpenRouter, `Bearer` + referer headers for OpenRouter, and none for local Ollama.
+`TranslationWindowView.svelte` invokes `translate_text` with the source, language pair, provider settings, and request ID. The Rust handler builds a JSON body for `/chat/completions` with `"stream": true` and a temperature of `0.3`. A shared `reqwest::Client` reuses connection pools across requests. DeepSeek and OpenRouter use bearer authentication, OpenRouter also gets referer headers, and local Ollama needs no auth header.
 
 Before the HTTP call, the command registers a `tokio::sync::oneshot` cancellation channel by `request_id`. A byte buffer assembles complete SSE lines before decoding them as UTF-8. Each non-empty `delta.content` becomes a `translation-chunk` event, and usage frames can arrive after the provider's last text.
 
-The engine completes a translation after a `data: [DONE]` frame or after a clean end of the response following `finish_reason: "stop"`. Completion also requires readable text. A stream that closes without either completion signal, a blank output, or an explicit unsuccessful finish reason emits `translation-error` and records a failed request. Cancelling a request emits `translation-done` as an acknowledgement. The translation window keeps the original available, and history only stores a successful result after normal completion.
+The engine completes a translation after a `data: [DONE]` frame or after a clean end of the response following `finish_reason: "stop"`. Completion also requires readable text. A stream that closes without either completion signal, a blank output, or an explicit unsuccessful finish reason emits `translation-error` and records a failed request. The translation window keeps the original available, and history only stores a successful result after normal completion.
 
-A separate `cancel_translate` Tauri command accepts a `request_id`, looks up the corresponding sender in the registry, sends the cancellation signal, and removes the entry.
+`cancel_translate` keeps the highest cancelled request ID for the calling window. Under the same lock it signals active requests up to that ID. If cancellation arrives before registration, those requests stop before contacting the provider or writing history. A new native window starts a fresh sequence, and translation events are delivered only to the window that started the request.
 
 Transient network errors (connection failures, timeouts, HTTP 5xx) are retried with exponential back-off: 1 initial request plus up to 3 retries with delays of 200 ms, 600 ms, and 1800 ms. A `translation-retry { request_id, attempt }` event is emitted before each retry so the UI can indicate activity. HTTP 4xx errors (auth failure, bad request) are surfaced immediately without retry.
 
@@ -56,9 +56,9 @@ Language directionality is controlled by a system prompt: when `source_lang == "
 
 **Request cancellation**
 - Each request is assigned a `request_id: u64` by the frontend
-- A `oneshot::Sender` is stored in the `CancellationRegistry` keyed by `request_id`
+- Each native window scopes its cancellation registry and stores active senders by `request_id`
 - The entire request runs under `tokio::select!`, with a cancellation receiver and the shared deadline
-- Cancellation acknowledges the request and leaves the source available for another attempt
+- Cancellation of an active stream emits `translation-done` as an acknowledgement and leaves the source available for another attempt
 - Registry entries are cleaned up on completion, error, or cancellation
 - `cancel_translate(request_id)` Tauri command triggers cancellation from the frontend
 
@@ -77,15 +77,15 @@ Language directionality is controlled by a system prompt: when `source_lang == "
 
 ## Architecture
 
-Stateful async service module with two Tauri commands (`translate_text`, `cancel_translate`) and two shared `tauri::State` resources (`reqwest::Client` for connection pooling, `CancellationRegistry` for in-flight request tracking). Uses `reqwest` for HTTP, `futures_util::StreamExt` for async stream iteration, and `tokio::select!` for cooperative cancellation.
+The service uses Tauri commands, a shared `reqwest::Client`, and cancellation state owned by each native translation window. Rust reads the stream through `futures_util::StreamExt` and checks cancellation with `tokio::select!`.
 
 ### Rust Backend (`src-tauri/src/`)
 
 - `translate.rs`
-  - `CancellationRegistry` type alias: `Arc<Mutex<HashMap<u64, oneshot::Sender<()>>>>` — exported for registration in `lib.rs`
-  - `translate_text(app, client, registry, text, source_lang, target_lang, api_key, model, request_id, api_base_url, provider) -> Result<(), String>`: primary Tauri command; sets up cancellation channel, delegates to `translate_stream`, cleans up registry on completion
+  - The cancellation registry keeps active senders and the highest cancelled request ID
+  - `translate_text` registers a live request, delegates to the streaming engine, and releases its registration at completion
   - `translate_stream_with_sink` owns the deadline, cancellation, and final event for `stream_translation`
-  - `cancel_translate(registry, request_id) -> Result<(), String>`: Tauri command; removes and signals the cancellation sender for the given request ID
+  - `cancel_translate` cancels a request within its translation window
   - `StreamChunk` / `StreamChoice` / `StreamDelta`: private deserialization structs for the OpenAI-compatible SSE JSON format
   - A byte buffer keeps incomplete SSE lines across network chunks
 
@@ -93,7 +93,7 @@ Stateful async service module with two Tauri commands (`translate_text`, `cancel
 
 - `src-tauri/src/lib.rs`
   - `translate::translate_text` and `translate::cancel_translate`: both registered in the `invoke_handler` at builder construction.
-  - `reqwest::Client` and `CancellationRegistry`: registered as managed Tauri state via `.manage()` at builder construction.
+  - `reqwest::Client` is registered as managed Tauri state. The window lifecycle owns its cancellation registry.
 - `ui/lib/TranslationWindowView.svelte`
   - `invoke('translate_text', { text, sourceLang, targetLang, apiKey, model, requestId, apiBaseUrl, provider })`: caller passes runtime arguments including a monotonically incrementing request ID; the call is awaited to detect command-level errors.
   - `invoke('cancel_translate', { requestId })`: called when the user clicks the cancel button, changes language mid-stream, or triggers a new translation while one is in progress.

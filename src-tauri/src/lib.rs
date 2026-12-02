@@ -29,7 +29,7 @@ use tauri::{
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tokio::sync::{oneshot, watch, Mutex};
-use translate::CancellationRegistry;
+use translate::{CancellationRegistry, RegisteredTranslation};
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -103,7 +103,7 @@ struct TranslationWindowGeneration(AtomicU32);
 #[derive(Default)]
 struct UiReadyState {
     creation: Mutex<()>,
-    windows: RwLock<HashMap<String, watch::Sender<WindowReadiness>>>,
+    windows: RwLock<HashMap<String, Arc<WindowState>>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -113,32 +113,51 @@ struct WindowReadiness {
     dismissals: u64,
 }
 
+struct WindowState {
+    readiness: watch::Sender<WindowReadiness>,
+    requests: CancellationRegistry,
+}
+
+impl Default for WindowState {
+    fn default() -> Self {
+        let (readiness, _) = watch::channel(WindowReadiness::default());
+        Self {
+            readiness,
+            requests: CancellationRegistry::default(),
+        }
+    }
+}
+
+impl WindowState {
+    fn close(&self) {
+        self.readiness.send_modify(|state| state.destroyed = true);
+        self.requests.close();
+    }
+}
+
 #[derive(Clone)]
 struct WindowLifetime {
-    readiness: watch::Receiver<WindowReadiness>,
+    window: Arc<WindowState>,
     dismissals: u64,
 }
 
 impl WindowLifetime {
-    fn new(readiness: watch::Receiver<WindowReadiness>) -> Self {
-        let dismissals = readiness.borrow().dismissals;
-        Self {
-            readiness,
-            dismissals,
-        }
+    fn new(window: Arc<WindowState>) -> Self {
+        let dismissals = window.readiness.borrow().dismissals;
+        Self { window, dismissals }
     }
 
     fn accepts_handoff(&self) -> bool {
-        let state = self.readiness.borrow();
+        let state = self.window.readiness.borrow();
         !state.destroyed && state.dismissals == self.dismissals
     }
 
     fn same_window(&self, other: &Self) -> bool {
-        self.readiness.same_channel(&other.readiness)
+        Arc::ptr_eq(&self.window, &other.window)
     }
 
     async fn wait_until_ready(&self) -> bool {
-        let mut readiness = self.readiness.clone();
+        let mut readiness = self.window.readiness.subscribe();
         loop {
             let state = *readiness.borrow_and_update();
             if state.destroyed || state.dismissals != self.dismissals {
@@ -155,18 +174,26 @@ impl WindowLifetime {
 }
 
 fn current_window_lifetime(window: &WebviewWindow) -> Option<WindowLifetime> {
-    let readiness = window
+    let state = window
         .app_handle()
         .state::<UiReadyState>()
         .windows
         .read()
         .unwrap()
         .get(window.label())
-        .map(watch::Sender::subscribe)?;
+        .cloned()?;
     // Looking up by label only could return a replacement's state for an old IPC sender.
     // Query the sender's actual native dispatcher after taking the snapshot.
     window.is_visible().ok()?;
-    Some(WindowLifetime::new(readiness))
+    Some(WindowLifetime::new(state))
+}
+
+fn translation_window_lifetime(window: &WebviewWindow) -> Option<WindowLifetime> {
+    if window.label() == TRANSLATION_WINDOW_LABEL {
+        current_window_lifetime(window)
+    } else {
+        None
+    }
 }
 
 struct WindowHandoff {
@@ -239,26 +266,23 @@ async fn clear_pending_dispatch(app: &AppHandle, dispatch_id: u32) {
 /// clipboard monitor, an in-window draft re-translation, and a history replay. Reserving here
 /// rather than at the hotkey or monitor entry means the stored identity always describes a request
 /// that was really sent.
-pub async fn record_request_identity(
-    window: &WebviewWindow,
+async fn record_request_identity(
+    app: &AppHandle,
+    lifetime: WindowLifetime,
+    registration: &RegisteredTranslation<'_>,
     identity: interaction::RequestIdentity,
     dispatch_id: Option<u32>,
 ) -> Result<bool, String> {
-    if window.label() != TRANSLATION_WINDOW_LABEL {
-        return Ok(false);
-    }
-    let Some(lifetime) = current_window_lifetime(window) else {
-        return Ok(false);
-    };
-    let runtime = window
-        .app_handle()
+    let runtime = app
         .try_state::<RuntimeState>()
         .ok_or_else(|| "runtime state is unavailable".to_string())?
         .inner()
         .clone();
 
     let mut state = runtime.lock().await;
-    Ok(state.translation.record(identity, dispatch_id, lifetime))
+    Ok(registration
+        .while_active(|| state.translation.record(identity, dispatch_id, lifetime))
+        .unwrap_or(false))
 }
 
 /// Releases a reservation whose request the frontend decided not to dispatch.
@@ -309,7 +333,7 @@ impl TranslationRuntimeState {
             self.last_request_identity
                 .as_ref()
                 .filter(|(_, previous)| {
-                    previous.same_window(lifetime) && !previous.readiness.borrow().destroyed
+                    previous.same_window(lifetime) && !previous.window.readiness.borrow().destroyed
                 })
                 .map(|(identity, _)| identity),
             &identity,
@@ -1153,16 +1177,16 @@ async fn ensure_window(app: &AppHandle, label: &str) -> Result<WindowHandoff, St
     let state = app.state::<UiReadyState>();
     let _creation = state.creation.lock().await;
     if let Some(window) = app.get_webview_window(label) {
-        let readiness = state
+        let window_state = state
             .windows
             .read()
             .unwrap()
             .get(label)
-            .map(watch::Sender::subscribe)
+            .cloned()
             .ok_or_else(|| format!("Window state is missing for '{label}'."))?;
         return Ok(WindowHandoff {
             window,
-            lifetime: WindowLifetime::new(readiness),
+            lifetime: WindowLifetime::new(window_state),
         });
     }
 
@@ -1182,12 +1206,12 @@ async fn ensure_window(app: &AppHandle, label: &str) -> Result<WindowHandoff, St
     } else {
         builder
     };
-    let (sender, readiness) = watch::channel(WindowReadiness::default());
+    let window_state = Arc::new(WindowState::default());
     state
         .windows
         .write()
         .unwrap()
-        .insert(label.to_owned(), sender.clone());
+        .insert(label.to_owned(), window_state.clone());
     let window = match builder.build() {
         Ok(window) => window,
         Err(error) => {
@@ -1196,17 +1220,17 @@ async fn ensure_window(app: &AppHandle, label: &str) -> Result<WindowHandoff, St
         }
     };
 
-    attach_window_event_forwarders(app, &window, sender);
+    attach_window_event_forwarders(app, &window, window_state.clone());
     Ok(WindowHandoff {
         window,
-        lifetime: WindowLifetime::new(readiness),
+        lifetime: WindowLifetime::new(window_state),
     })
 }
 
 fn attach_window_event_forwarders(
     app: &AppHandle,
     window: &WebviewWindow,
-    readiness: watch::Sender<WindowReadiness>,
+    window_state: Arc<WindowState>,
 ) {
     let label = window.label().to_string();
     let forwarded = window.clone();
@@ -1231,12 +1255,12 @@ fn attach_window_event_forwarders(
             }
         }
         WindowEvent::Destroyed => {
-            readiness.send_modify(|state| state.destroyed = true);
+            window_state.close();
             let state = app_handle.state::<UiReadyState>();
             let mut windows = state.windows.write().unwrap();
             if windows
                 .get(&label)
-                .is_some_and(|current| current.same_channel(&readiness))
+                .is_some_and(|current| Arc::ptr_eq(current, &window_state))
             {
                 windows.remove(&label);
             }
@@ -1299,7 +1323,7 @@ fn update_live_window(window: &WebviewWindow, update: impl FnOnce(&mut WindowRea
     if window.is_visible().is_err() {
         return false;
     }
-    if let Some(sender) = window
+    if let Some(window_state) = window
         .app_handle()
         .state::<UiReadyState>()
         .windows
@@ -1307,7 +1331,7 @@ fn update_live_window(window: &WebviewWindow, update: impl FnOnce(&mut WindowRea
         .unwrap()
         .get(window.label())
     {
-        sender.send_modify(update);
+        window_state.readiness.send_modify(update);
         true
     } else {
         false
@@ -2418,7 +2442,6 @@ pub fn run() {
     // Captured first so cold-start traces measure from process entry, not from builder setup.
     let process_start = ProcessStart(Instant::now());
     let http_client = translate::build_http_client();
-    let cancel_registry: CancellationRegistry = Arc::new(Mutex::new(HashMap::new()));
     let (mut config, config_load_issues) = AppConfig::load_with_issues();
     if !capabilities::automatic_clipboard_supported() {
         config.aura_mode_enabled = false;
@@ -2440,7 +2463,6 @@ pub fn run() {
     let mut builder = tauri::Builder::default()
         .manage(http_client)
         .manage(guest_trial::GuestTrial::from_environment())
-        .manage(cancel_registry)
         .manage(config_state.clone())
         .manage(history_state)
         .manage(profiles_state)
@@ -2630,15 +2652,15 @@ mod startup_tests {
 
 #[cfg(test)]
 mod translation_runtime_tests {
-    use super::{AppConfig, TranslationRuntimeState, WindowLifetime, WindowReadiness};
+    use super::{AppConfig, TranslationRuntimeState, WindowLifetime, WindowState};
     use crate::interaction::RequestIdentity;
     use std::sync::atomic::Ordering;
-    use tokio::sync::watch;
+    use std::sync::Arc;
     use tokio::time::{timeout, Duration};
 
-    fn window_lifetime() -> (watch::Sender<WindowReadiness>, WindowLifetime) {
-        let (sender, receiver) = watch::channel(WindowReadiness::default());
-        (sender, WindowLifetime::new(receiver))
+    fn window_lifetime() -> (Arc<WindowState>, WindowLifetime) {
+        let state = Arc::new(WindowState::default());
+        (state.clone(), WindowLifetime::new(state))
     }
 
     fn identity(text: &str) -> RequestIdentity {
@@ -2693,8 +2715,10 @@ mod translation_runtime_tests {
         assert!(state.reserve(source.clone(), &old).is_none());
 
         let waiter = tokio::spawn(async move { old.wait_until_ready().await });
-        closed.send_modify(|state| state.destroyed = true);
-        replacement.send_modify(|state| state.ready = true);
+        closed.close();
+        replacement
+            .readiness
+            .send_modify(|state| state.ready = true);
 
         let new_ticket = state.reserve(source.clone(), &current).unwrap();
         state.release(old_ticket.id);
@@ -2706,7 +2730,7 @@ mod translation_runtime_tests {
         assert!(current.wait_until_ready().await);
         assert!(state.record(source.clone(), Some(new_ticket.id), current.clone()));
 
-        replacement.send_modify(|state| state.destroyed = true);
+        replacement.close();
         let (_window, next) = window_lifetime();
         assert!(state.reserve(source, &next).is_some());
     }
@@ -2720,10 +2744,10 @@ mod translation_runtime_tests {
         assert!(state.record(displayed.clone(), None, old.clone()));
         let cancelled = state.reserve(source.clone(), &old).unwrap();
 
-        window.send_modify(|state| state.dismissals += 1);
+        window.readiness.send_modify(|state| state.dismissals += 1);
         assert!(!old.wait_until_ready().await);
-        let current = WindowLifetime::new(window.subscribe());
-        window.send_modify(|state| state.ready = true);
+        let current = WindowLifetime::new(window.clone());
+        window.readiness.send_modify(|state| state.ready = true);
         assert!(current.wait_until_ready().await);
         assert!(!state.record(source.clone(), Some(cancelled.id), current.clone()));
         assert!(state.reserve(displayed, &current).is_none());

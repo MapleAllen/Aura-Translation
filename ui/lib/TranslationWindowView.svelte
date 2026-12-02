@@ -373,7 +373,7 @@
       await releaseReservation(dispatchId);
       return;
     }
-    if (!guestMode && currentRequestId > 0) {
+    if (!guestMode && (appState === 'loading' || appState === 'streaming')) {
       try {
         await invoke('cancel_translate', { requestId: currentRequestId });
       } catch (e) {
