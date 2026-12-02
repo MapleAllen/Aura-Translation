@@ -651,25 +651,26 @@ async fn create_translation_profile(
     config_state: State<'_, ConfigState>,
     profiles_state: State<'_, ProfilesState>,
     mutations: State<'_, SettingsMutationState>,
-    mut config: AppConfig,
+    config: AppConfig,
     name: String,
     expected_revision: u64,
-) -> Result<profiles::TranslationProfilesStore, String> {
+) -> Result<SettingsSnapshot, String> {
     let mut revision = mutations.0.lock().await;
     let old_config = config_state.read().unwrap().clone();
     require_current_settings(&old_config, &config, *revision, expected_revision)?;
     let mut next_profiles = profiles_state.read().unwrap().snapshot();
-    next_profiles.create_and_activate(name.trim(), &mut config)?;
+    let mut next_config = old_config.clone();
+    next_profiles.create_and_activate(name.trim(), &config, &mut next_config)?;
     persist_config_and_sync(
         &app,
         &config_state,
         &profiles_state,
         &old_config,
-        &mut config,
+        &mut next_config,
         &mut revision,
         Some(next_profiles),
     )?;
-    Ok(profiles_state.read().unwrap().snapshot())
+    Ok(settings_snapshot(&config_state, &profiles_state, *revision))
 }
 
 #[tauri::command]

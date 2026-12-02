@@ -185,15 +185,18 @@ impl TranslationProfilesStore {
     pub fn create_and_activate(
         &mut self,
         name: &str,
+        draft: &AppConfig,
         config: &mut AppConfig,
     ) -> Result<(), String> {
         if name.trim().is_empty() {
             return Err("Profile names cannot be empty.".to_string());
         }
         let profile_id = next_profile_id();
-        let profile = TranslationProfile::from_config(&profile_id, name, config);
-        self.active_profile_id = profile_id.clone();
-        config.active_profile_id = profile_id.clone();
+        let profile = TranslationProfile::from_config(&profile_id, name, draft);
+        profile.apply_to_config(config);
+        // The staged profile omits system credentials. Persist the draft key for its new ID.
+        config.api_key.clone_from(&draft.api_key);
+        self.active_profile_id = profile_id;
         self.profiles.insert(0, profile);
         Ok(())
     }
@@ -293,19 +296,38 @@ mod tests {
     }
 
     #[test]
-    fn creates_and_activates_named_profiles() {
+    fn creates_and_activates_profile_fields_without_changing_global_settings() {
         let mut store = TranslationProfilesStore::default();
-        let mut config = config();
-        store.ensure_seeded_from_config(&mut config).unwrap();
+        let mut active = config();
+        store.ensure_seeded_from_config(&mut active).unwrap();
 
-        config.target_lang = "Japanese".to_string();
+        let committed = active.clone();
+        let mut draft = committed.clone();
+        draft.target_lang = "Japanese".to_owned();
+        draft.model = "example-model".to_owned();
+        draft.api_key = "synthetic-profile-key".to_owned();
+        draft.hotkey = "CmdOrCtrl+Y".to_owned();
+        draft.aura_mode_enabled = !committed.aura_mode_enabled;
+        draft.aura_guard_enabled = !committed.aura_guard_enabled;
+        draft.window_pinned = !committed.window_pinned;
+        draft.notifications_enabled = !committed.notifications_enabled;
         store
-            .create_and_activate("Japanese", &mut config)
+            .create_and_activate("Japanese", &draft, &mut active)
             .expect("create should succeed");
 
         assert_eq!(store.profiles.len(), 2);
-        assert_eq!(store.active_profile_id, config.active_profile_id);
+        assert_eq!(store.active_profile_id, active.active_profile_id);
         assert_eq!(store.profiles[0].name, "Japanese");
+        assert_eq!(store.profiles[0].target_lang, draft.target_lang);
+        assert_eq!(store.profiles[0].model, draft.model);
+        assert_eq!(active.api_key, draft.api_key);
+        assert!(store.profiles[0].api_key.is_empty());
+        assert_eq!(active.hotkey, committed.hotkey);
+        assert_eq!(active.aura_mode_enabled, committed.aura_mode_enabled);
+        assert_eq!(active.aura_guard_enabled, committed.aura_guard_enabled);
+        assert_eq!(active.window_pinned, committed.window_pinned);
+        assert_eq!(active.notifications_enabled, committed.notifications_enabled);
+        assert_eq!(store.profiles[1].target_lang, committed.target_lang);
     }
 
     #[test]
@@ -334,8 +356,11 @@ mod tests {
         let mut config = config();
         store.ensure_seeded_from_config(&mut config).unwrap();
 
-        config.target_lang = "Japanese".to_string();
-        store.create_and_activate("Japanese", &mut config).unwrap();
+        let mut draft = config.clone();
+        draft.target_lang = "Japanese".to_string();
+        store
+            .create_and_activate("Japanese", &draft, &mut config)
+            .unwrap();
         let active_profile_id = store.active_profile_id.clone();
 
         store

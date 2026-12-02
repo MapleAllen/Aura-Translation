@@ -39,14 +39,17 @@
 
   const PROBE_FIELDS = ['active_profile_id', 'provider', 'api_base_url', 'model', 'api_key'] as const;
   const LANGUAGE_FIELDS = ['source_lang', 'target_lang'] as const;
-  const EDITABLE_GROUPS: readonly (readonly (keyof AppConfig)[])[] = [
-    [...PROBE_FIELDS, 'api_key_storage', 'available_models'],
-    LANGUAGE_FIELDS,
+  const GLOBAL_EDITABLE_GROUPS: readonly (readonly (keyof AppConfig)[])[] = [
     ['hotkey'],
     ['aura_mode_enabled'],
     ['aura_guard_enabled'],
     ['window_pinned'],
     ['notifications_enabled'],
+  ];
+  const EDITABLE_GROUPS: readonly (readonly (keyof AppConfig)[])[] = [
+    [...PROBE_FIELDS, 'api_key_storage', 'available_models'],
+    LANGUAGE_FIELDS,
+    ...GLOBAL_EDITABLE_GROUPS,
   ];
 
   const SETTINGS_SECTIONS: Array<{ id: SettingsSection; label: string }> = [
@@ -252,7 +255,11 @@
 
   function applySettingsSnapshot(
     snapshot: SettingsSnapshot,
-    { discardDraft = false, submitted }: { discardDraft?: boolean; submitted?: AppConfig } = {},
+    { discardDraft = false, submitted, createdProfile = false }: {
+      discardDraft?: boolean;
+      submitted?: AppConfig;
+      createdProfile?: boolean;
+    } = {},
   ) {
     if (activeSettings && snapshot.revision < activeSettings.revision) return;
     const previousActive = activeSettings?.config;
@@ -274,19 +281,20 @@
     } else if (!sameFields(previousActive, next, LANGUAGE_FIELDS)) {
       trialFeedback = null;
     }
-    if (preserveDraft && currentDraft.active_profile_id !== next.active_profile_id) return;
+    if (preserveDraft && !createdProfile && currentDraft.active_profile_id !== next.active_profile_id) return;
 
     const merged = cloneAppConfig(next);
     if (preserveDraft) {
-      if (!submitted && hasOverlappingChanges(base, currentDraft, next)) {
+      if (!submitted && !createdProfile && hasOverlappingChanges(base, currentDraft, next)) {
         overlappingChanges = true;
         return;
       }
-      for (const fields of EDITABLE_GROUPS) {
+      for (const fields of createdProfile ? GLOBAL_EDITABLE_GROUPS : EDITABLE_GROUPS) {
         if (sameFields(base, currentDraft, fields)) continue;
         for (const field of fields) Object.assign(merged, { [field]: config[field] });
       }
-    } else if (previousActive?.active_profile_id !== next.active_profile_id || discardDraft) {
+    }
+    if (createdProfile || (!preserveDraft && (previousActive?.active_profile_id !== next.active_profile_id || discardDraft))) {
       providerChangeId += 1;
       changingProvider = false;
     }
@@ -423,13 +431,13 @@
 
     if (!activeSettings || settingsConflict) return;
     await applyProfileAction(
-      () => invoke('create_translation_profile', {
+      () => invoke<SettingsSnapshot>('create_translation_profile', {
         config: configForCurrentPlatform(config),
         name: profileDraftName.trim(),
         expectedRevision: activeSettings?.revision,
       }),
       '无法创建翻译配置方案。',
-      true,
+      (snapshot) => applySettingsSnapshot(snapshot, { createdProfile: true }),
     );
   }
 
@@ -466,13 +474,18 @@
     );
   }
 
-  async function applyProfileAction(action: () => Promise<unknown>, message: string, discardDraft = false) {
+  async function applyProfileAction<T>(
+    action: () => Promise<T>,
+    message: string,
+    applyResult?: (result: T) => void,
+  ) {
     if (settingsMutation) return;
     applyingProfile = true;
     panelErrorMessage = '';
     try {
-      await action();
-      await reloadSettings(discardDraft);
+      const result = await action();
+      if (applyResult) applyResult(result);
+      else await reloadSettings();
       profileDraftName = activeProfileName;
     } catch (e) {
       if (e === 'settings_conflict') await recoverStaleSettings();

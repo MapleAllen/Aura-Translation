@@ -232,6 +232,7 @@ describe('SettingsPanel', () => {
         case 'clear_translation_history':
           return Promise.resolve([]);
         case 'create_translation_profile':
+          return Promise.resolve(persisted);
         case 'rename_translation_profile':
         case 'activate_translation_profile':
         case 'delete_translation_profile':
@@ -495,17 +496,17 @@ describe('SettingsPanel', () => {
     });
   });
 
-  it('creates and renames translation profiles', async () => {
+  it('creates and renames a translation profile while global edits wait for Save', async () => {
     overrideCommand('create_translation_profile', (payload) => {
       const profile = {
         ...baseProfileStore.profiles[0],
         id: 'focus-jp',
         name: payload?.name ?? 'Focus JP',
-        target_lang: payload?.config?.target_lang ?? 'Chinese',
+        model: payload?.config?.model ?? baseConfig.model,
       };
       const profiles = { active_profile_id: profile.id, profiles: [profile, ...baseProfileStore.profiles] };
-      setPersisted(snapshot({ ...baseConfig, active_profile_id: profile.id }, profiles, readyStatus, 2));
-      return Promise.resolve(profiles);
+      setPersisted(snapshot({ ...baseConfig, active_profile_id: profile.id, model: profile.model }, profiles, readyStatus, 2));
+      return Promise.resolve(persisted);
     });
     overrideCommand('rename_translation_profile', (payload) => {
       const profiles = {
@@ -519,6 +520,11 @@ describe('SettingsPanel', () => {
     });
 
     renderPanel();
+    const shortcut = await screen.findByLabelText('快捷键', { exact: true });
+    await fireEvent.keyDown(shortcut, { key: 'y', ctrlKey: true });
+    await fireEvent.click(screen.getByRole('switch', { name: '后台翻译通知' }));
+    await openSection('provider');
+    await fireEvent.input(await screen.findByLabelText('模型', { exact: true }), { target: { value: 'focus-model' } });
     await openSection('profiles');
 
     await fireEvent.input(await screen.findByPlaceholderText('配置方案名称'), {
@@ -530,11 +536,32 @@ describe('SettingsPanel', () => {
       expect.objectContaining({
         name: 'Focus JP',
         expectedRevision: 1,
-        config: expect.objectContaining({ active_profile_id: 'default' }),
+        config: expect.objectContaining({
+          active_profile_id: 'default', model: 'focus-model', hotkey: 'CmdOrCtrl+Y', notifications_enabled: false,
+        }),
       }),
     );
 
     await waitFor(() => expect(screen.getByPlaceholderText('配置方案名称')).toHaveValue('Focus JP'));
+    expect(persisted.config).toMatchObject({
+      active_profile_id: 'focus-jp', model: 'focus-model', hotkey: baseConfig.hotkey, notifications_enabled: true,
+    });
+    expect(screen.getByText('有未保存的更改')).toBeInTheDocument();
+    expect(screen.queryByTestId('settings-profile-conflict')).not.toBeInTheDocument();
+    expect(invokeMock).not.toHaveBeenCalledWith('save_config', expect.anything());
+    await openSection('general');
+    expect(screen.getByLabelText('快捷键', { exact: true })).toHaveValue('CmdOrCtrl+Y');
+    expect(screen.getByRole('switch', { name: '后台翻译通知' })).not.toBeChecked();
+    await fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
+    await waitFor(() => expect(screen.getByText('设置已保存')).toBeInTheDocument());
+    expect(invokeMock).toHaveBeenCalledWith('save_config', {
+      expectedRevision: 2,
+      config: expect.objectContaining({
+        active_profile_id: 'focus-jp', model: 'focus-model', hotkey: 'CmdOrCtrl+Y', notifications_enabled: false,
+      }),
+    });
+
+    await openSection('profiles');
     await fireEvent.input(screen.getByPlaceholderText('配置方案名称'), {
       target: { value: 'Renamed' },
     });
@@ -543,6 +570,32 @@ describe('SettingsPanel', () => {
       profileId: 'focus-jp',
       name: 'Renamed',
     });
+  });
+
+  it('keeps the global draft with the created profile when a foreign profile becomes active', async () => {
+    persisted = withBothProfiles(baseConfig, 1);
+    overrideCommand('create_translation_profile', () => {
+      const profile = { ...baseProfileStore.profiles[0], id: 'new-profile', name: '新方案' };
+      const profiles = [...persisted.profiles.profiles, profile];
+      const created = snapshot({ ...baseConfig, active_profile_id: profile.id }, {
+        active_profile_id: profile.id, profiles,
+      }, readyStatus, 2);
+      setPersisted(created);
+      setPersisted(snapshot(alternateConfig, { active_profile_id: alternateConfig.active_profile_id, profiles }, readyStatus, 3));
+      return Promise.resolve(created);
+    });
+
+    renderPanel();
+    await fireEvent.keyDown(await screen.findByLabelText('快捷键', { exact: true }), { key: 'y', ctrlKey: true });
+    await openSection('profiles');
+    await fireEvent.input(await screen.findByPlaceholderText('配置方案名称'), { target: { value: '新方案' } });
+    await fireEvent.click(screen.getByRole('button', { name: '另存为新方案' }));
+
+    const conflict = await screen.findByTestId('settings-profile-conflict');
+    expect(conflict).toHaveTextContent('当前使用「第二方案」。此处保留「新方案」的未保存更改。');
+    await openSection('general');
+    expect(screen.getByLabelText('快捷键', { exact: true })).toHaveValue('CmdOrCtrl+Y');
+    expect(screen.getByRole('button', { name: '保存设置' })).toBeDisabled();
   });
 
   it('retries, copies, deletes, and clears history entries from the history section', async () => {
