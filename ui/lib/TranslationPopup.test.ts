@@ -109,6 +109,52 @@ describe('TranslationPopup', () => {
     expect(screen.queryByText('英语 → 日语')).not.toBeInTheDocument();
   });
 
+  it('labels a result from the earlier source once and keeps copy feedback when the draft is restored', async () => {
+    const oncopy = vi.fn();
+    const { rerender } = renderPopup({
+      viewState: 'result',
+      sourceText: 'The library opens at eight.',
+      draftSourceText: 'The library closes at five.',
+      sourceLangLabel: '英语',
+      targetLangLabel: '中文',
+      draftDirection: '英语 → 日语',
+      providerLabel: 'Ollama',
+      modelLabel: 'example-model',
+      translatedText: '图书馆早上八点开放。',
+      showComposer: true,
+      comparisonOpen: true,
+      hasDraftChanges: true,
+      oncopy,
+    });
+
+    expect(screen.getAllByRole('heading', { name: '上次译文' })).toHaveLength(1);
+    expect(screen.queryByRole('heading', { name: '译文' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('translation-output')).toHaveTextContent('图书馆早上八点开放。');
+    expect(screen.queryByTestId('previous-translation-output')).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByTestId('details-toggle-button'));
+    expect(screen.getByTestId('popup-context-details')).toHaveTextContent('英语 → 中文 · Ollama');
+    await fireEvent.click(screen.getByRole('button', { name: '复制上次译文' }));
+    expect(oncopy).toHaveBeenCalledOnce();
+    expect(screen.getByTestId('copy-translation')).toHaveTextContent('已复制');
+    expect(screen.getByText('上次译文已复制到剪贴板')).toBeInTheDocument();
+
+    await rerender({ comparisonOpen: false });
+    expect(screen.getAllByRole('heading', { name: '上次译文' })).toHaveLength(1);
+    expect(screen.getByTestId('popup-main-surface')).toHaveAccessibleName('原文和上次译文');
+    expect(screen.getByTestId('copy-translation')).toHaveTextContent('已复制');
+
+    await rerender({ hasDraftChanges: false, draftSourceText: 'The library opens at eight.' });
+    expect(screen.queryByRole('heading', { name: '上次译文' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('popup-main-surface')).toHaveAccessibleName('原文和译文');
+    expect(screen.getByTestId('copy-translation')).toHaveTextContent('已复制');
+    expect(screen.getByText('上次译文已复制到剪贴板')).toBeInTheDocument();
+    expect(oncopy).toHaveBeenCalledOnce();
+
+    await rerender({ showComposer: false, hasDraftChanges: true, draftSourceText: 'The library closes at five.' });
+    expect(screen.queryByRole('heading', { name: '上次译文' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('popup-main-surface')).toHaveAccessibleName('译文');
+  });
+
   it('shows pin state and exposes result actions from the action rail', async () => {
     const onTogglePinned = vi.fn();
     const oncopy = vi.fn();
@@ -244,6 +290,10 @@ describe('TranslationPopup', () => {
     expect(screen.getByTestId('previous-translation-output')).toHaveTextContent('已经完成的译文');
     expect(screen.getByRole('button', { name: '展开对照' })).toBeEnabled();
 
+    await rerender({ comparisonOpen: true });
+    expect(screen.getAllByRole('heading', { name: '上次译文' })).toHaveLength(1);
+    expect(screen.queryByRole('heading', { name: '译文' })).not.toBeInTheDocument();
+
     await rerender({ viewState: 'error', errorMessage: '试译超时' });
     expect(screen.getByRole('alert')).toHaveTextContent('试译超时');
     expect(screen.getByRole('textbox', { name: '原文' })).toHaveValue('Replacement source');
@@ -255,6 +305,10 @@ describe('TranslationPopup', () => {
     await rerender({ viewState: 'result', translatedText: '已经完成的译文', previousTranslatedText: '' });
     expect(screen.queryByTestId('previous-translation-output')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '复制译文' })).toBeInTheDocument();
+
+    await rerender({ hasDraftChanges: true });
+    expect(screen.getAllByRole('heading', { name: '上次译文' })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: '复制上次译文' })).toBeInTheDocument();
   });
 
   it('exposes the keyboard scroll target for compact, wide, and stacked results', async () => {

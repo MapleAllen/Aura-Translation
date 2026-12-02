@@ -37,6 +37,8 @@ the clipboard monitor.
 A submission from the popup editor reads the active profile. The retry action repeats the failed
 request with its original configuration when the text is unchanged. While editing, the popup header
 shows the active language direction. Result details show the direction used for that translation.
+When the visible draft differs from the last translated source, the existing output and its copy
+action identify it as the previous translation.
 
 ### Hotkey decision
 

@@ -50,7 +50,7 @@
   }: Props = $props();
 
   let detailsExpanded = $state(false);
-  let copiedResult = $state<{ text: string; previous: boolean } | null>(null);
+  let copiedResult = $state<{ text: string; previous: boolean; label: string } | null>(null);
   let viewportWidth = $state(0);
   let viewportHeight = $state(0);
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -67,13 +67,16 @@
   const showRecovery = $derived(!guest && viewState === 'error' && !showComposer && canTranslate);
   const hasResult = $derived(Boolean(translatedText) && (viewState === 'result' || viewState === 'streaming'));
   const showingPrevious = $derived(Boolean(previousTranslatedText));
+  const showingEarlierResult = $derived(
+    showingPrevious || (showComposer && hasDraftChanges && viewState === 'result' && hasResult),
+  );
   const copyableText = $derived(previousTranslatedText || (viewState === 'result' ? translatedText : ''));
   const hasResultActions = $derived(comparisonOpen || Boolean(copyableText));
   const hasReadableTranslation = $derived(showingPrevious || hasResult);
   const wideComparison = $derived(comparisonOpen && viewportWidth >= 600);
   const outerResultFocus = $derived(hasReadableTranslation && !wideComparison);
   const paneResultFocus = $derived(hasReadableTranslation && wideComparison);
-  const resultLabel = $derived(showingPrevious ? '上次译文' : '译文');
+  const resultLabel = $derived(showingEarlierResult ? '上次译文' : '译文');
   const outerResultLabel = $derived(comparisonOpen || showComposer ? `原文和${resultLabel}` : resultLabel);
   const hasDetails = $derived(Boolean(providerLabel || modelLabel || usage));
   const direction = $derived(
@@ -86,7 +89,7 @@
   const copied = $derived(copiedResult?.text === copyableText && copiedResult?.previous === showingPrevious);
 
   async function copy() {
-    const result = { text: copyableText, previous: showingPrevious };
+    const result = { text: copyableText, previous: showingPrevious, label: resultLabel };
     if (!result.text || !oncopy || await oncopy() === false) return;
     if (result.text !== copyableText || result.previous !== showingPrevious) return;
     copiedResult = result;
@@ -166,6 +169,11 @@
   </div>
 {/snippet}
 
+{#snippet resultText()}
+  <p class="translation-output" data-testid={showingPrevious ? 'previous-translation-output' : 'translation-output'}
+    dir="auto">{showingPrevious ? previousTranslatedText : translatedText}</p>
+{/snippet}
+
 {#snippet resultContent()}
   {#if viewState === 'loading'}
     <div class="state-row" role="status" data-testid="popup-loading-state">
@@ -174,14 +182,16 @@
   {:else if viewState === 'error' && !showEditorError}
     {@render requestError()}
   {/if}
-  {#if showingPrevious}
-    <div class="previous-result">
-      <h3>{resultLabel}</h3>
-      <p class="translation-output" data-testid="previous-translation-output" dir="auto">{previousTranslatedText}</p>
-    </div>
-  {:else if hasResult}
-    <p class="translation-output" data-testid="translation-output" dir="auto">{translatedText}</p>
-    {#if detailsExpanded}
+  {#if showingPrevious || hasResult}
+    {#if showingPrevious || (showingEarlierResult && !comparisonOpen)}
+      <div class="previous-result">
+        {#if !comparisonOpen}<h2 class="previous-result-heading">{resultLabel}</h2>{/if}
+        {@render resultText()}
+      </div>
+    {:else}
+      {@render resultText()}
+    {/if}
+    {#if !showingPrevious && detailsExpanded}
       <p class="source-detail" data-testid="popup-context-details">
         {direction}{providerLabel ? ` · ${providerLabel}` : ''}{modelLabel ? ` · ${modelLabel}` : ''}{usage ? ` · ${usage.total_tokens.toLocaleString()} token` : ''}
       </p>
@@ -250,7 +260,7 @@
             <div class="pane-scroll" data-translation-result-focus={paneResultFocus ? '' : undefined}
               tabindex={paneResultFocus ? 0 : undefined} role={paneResultFocus ? 'region' : undefined}
               aria-label={paneResultFocus ? resultLabel : undefined}>
-              <div class="pane-heading"><h2 id="comparison-result-heading">译文</h2></div>
+              <div class="pane-heading"><h2 id="comparison-result-heading">{resultLabel}</h2></div>
               {@render resultContent()}
             </div>
           </section>
@@ -302,7 +312,7 @@
           {#if copyableText}
             <button class="copy-action" class:action-button={!showDraftSubmit && !showRecovery} class:text-button={showDraftSubmit || showRecovery}
               type="button" data-testid="copy-translation"
-              aria-label={showingPrevious ? '复制上次译文' : undefined} onclick={copy}>
+              aria-label={showingEarlierResult ? '复制上次译文' : undefined} onclick={copy}>
               {copied ? '已复制' : `复制${resultLabel}`}
             </button>
           {/if}
@@ -316,7 +326,7 @@
           {/if}
         </div>
       {/if}
-      <span class="sr-only" role="status">{copied ? `${resultLabel}已复制到剪贴板` : ''}</span>
+      <span class="sr-only" role="status">{copied && copiedResult ? `${copiedResult.label}已复制到剪贴板` : ''}</span>
     </footer>
   {:else if isGuestIntro && onopensettings}
     <footer class="translation-footer trial-footer">
@@ -480,7 +490,7 @@
   .translation-output::selection, textarea::selection {
     background: var(--color-aura-accent-soft);
   }
-  .previous-result h3 {
+  .previous-result-heading {
     margin-bottom: 5px;
     color: var(--color-aura-text-dim);
     font-size: 13px;
