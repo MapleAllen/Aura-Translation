@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import SettingsPanel from './SettingsPanel.svelte';
 
@@ -110,14 +111,25 @@ function snapshot(config = baseConfig, profiles = baseProfileStore, runtimeStatu
 
 type FixtureSnapshot = ReturnType<typeof snapshot>;
 type SettingsEventHandler = (event: { payload: typeof baseConfig }) => void;
+type EventSubscription =
+  | [event: 'config-updated', listener: SettingsEventHandler]
+  | [event: 'translation-history-changed', listener: () => void];
 
 let persisted: FixtureSnapshot;
 let settingsUpdated: SettingsEventHandler | undefined;
+let historyChanged: (() => void) | undefined;
 let systemCapabilities: typeof desktopCapabilities;
 let guestTrialAvailable: boolean;
 
 vi.mock('@tauri-apps/api/event', () => ({
-  listen: vi.fn((_event: string, listener: SettingsEventHandler) => {
+  listen: vi.fn((...[event, listener]: EventSubscription) => {
+    if (event === 'translation-history-changed') {
+      historyChanged = listener;
+      return Promise.resolve(() => {
+        if (historyChanged === listener) historyChanged = undefined;
+      });
+    }
+
     settingsUpdated = listener;
     return Promise.resolve(() => {
       if (settingsUpdated === listener) settingsUpdated = undefined;
@@ -164,8 +176,12 @@ function withBothProfiles(config: typeof baseConfig, revision: number) {
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((complete) => { resolve = complete; });
-  return { promise, resolve };
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((complete, fail) => {
+    resolve = complete;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
 }
 
 function renderPanel(props: { hotkeyConflictMessage?: string; onsaved?: (config: unknown) => void } = {}) {
@@ -186,6 +202,7 @@ describe('SettingsPanel', () => {
     invokeMock.mockReset();
     persisted = snapshot();
     settingsUpdated = undefined;
+    historyChanged = undefined;
     systemCapabilities = desktopCapabilities;
     guestTrialAvailable = false;
     invokeMock.mockImplementation((command: string, payload?: InvokePayload) => {
@@ -256,13 +273,14 @@ describe('SettingsPanel', () => {
     expect(await screen.findByRole('heading', { name: '默认翻译语言' })).toBeInTheDocument();
     expect(invokeMock).toHaveBeenCalledWith('get_settings_snapshot');
     expect(invokeMock).toHaveBeenCalledWith('get_guest_trial_status');
-    expect(invokeMock).toHaveBeenCalledWith('get_translation_history');
+    expect(invokeMock).not.toHaveBeenCalledWith('get_translation_history');
 
     await fireEvent.click(screen.getByTestId('settings-nav-provider'));
     expect(screen.getByTestId('settings-nav-provider')).toHaveAttribute('aria-pressed', 'true');
 
     await openSection('history');
     expect(await screen.findByTestId('history-list')).toHaveTextContent('Hello world');
+    expect(invokeMock).toHaveBeenCalledWith('get_translation_history');
 
     await openSection('profiles');
     expect(await screen.findByTestId('profile-list')).toHaveTextContent('Default');
@@ -651,11 +669,131 @@ describe('SettingsPanel', () => {
     renderPanel();
     await openSection('history');
 
-    await fireEvent.click(screen.getByTestId('clear-all-button'));
+    await fireEvent.click(await screen.findByTestId('clear-all-button'));
     expect(invokeMock).not.toHaveBeenCalledWith('clear_translation_history');
 
     await fireEvent.click(screen.getByTestId('clear-confirm-commit'));
     expect(invokeMock).toHaveBeenCalledWith('clear_translation_history');
+  });
+
+  it('shows a history-only load error and lets the user retry without leaving settings', async () => {
+    const history = deferred<typeof baseHistoryEntries>();
+    overrideCommand('get_translation_history', () => history.promise);
+    renderPanel();
+    expect(await screen.findByRole('heading', { name: '默认翻译语言' })).toBeInTheDocument();
+    expect(invokeMock).not.toHaveBeenCalledWith('get_translation_history');
+
+    await openSection('history');
+    expect(await screen.findByText('正在加载翻译历史…')).toHaveAttribute('role', 'status');
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('get_translation_history'));
+    expect(screen.queryByTestId('history-empty')).not.toBeInTheDocument();
+    history.reject(new Error('history command unavailable'));
+    expect(await screen.findByText('无法加载翻译历史。')).toHaveAttribute('role', 'alert');
+
+    await openSection('general');
+    expect(await screen.findByRole('heading', { name: '默认翻译语言' })).toBeInTheDocument();
+    expect(screen.queryByText('无法加载翻译历史。')).not.toBeInTheDocument();
+    await openSection('history');
+    const retry = await screen.findByRole('button', { name: '重新加载历史' });
+    overrideCommand('get_translation_history', () => Promise.resolve(baseHistoryEntries));
+    await fireEvent.click(retry);
+    expect(await screen.findByTestId('history-list')).toHaveTextContent('Hello world');
+    expect(screen.queryByText('无法加载翻译历史。')).not.toBeInTheDocument();
+  });
+
+  it('refreshes on history changes and on re-entry while keeping an open record and search during live updates', async () => {
+    let entries = baseHistoryEntries;
+    overrideCommand('get_translation_history', () => Promise.resolve(entries));
+    renderPanel();
+    await openSection('history');
+    const list = await screen.findByTestId('history-list');
+    await fireEvent.click(screen.getByTestId('history-toggle-history-1'));
+    await fireEvent.input(screen.getByTestId('history-search'), { target: { value: 'world' } });
+
+    const [original] = baseHistoryEntries;
+    const second = { ...original, id: 'history-2', source_text: 'Welcome to the world', created_at_ms: original.created_at_ms + 1 };
+    const pendingHistory = deferred<typeof entries>();
+    overrideCommand('get_translation_history', () => pendingHistory.promise);
+    historyChanged?.();
+    expect(screen.getByTestId('history-details-history-1')).toBeVisible();
+    pendingHistory.resolve([second, original]);
+    await waitFor(() => expect(within(list).getAllByRole('article')[0]).toHaveTextContent(second.source_text));
+    expect(screen.getByTestId('history-details-history-1')).toBeVisible();
+    expect(screen.getByTestId('history-search')).toHaveValue('world');
+
+    await openSection('general');
+    expect(historyChanged).toBeUndefined();
+    const third = { ...second, id: 'history-3', source_text: 'History while elsewhere', created_at_ms: second.created_at_ms + 1 };
+    entries = [third, second, original];
+    overrideCommand('get_translation_history', () => Promise.resolve(entries));
+    await openSection('history');
+    expect(await screen.findByText(third.source_text)).toBeInTheDocument();
+    const reopenedList = await screen.findByTestId('history-list');
+    expect(within(reopenedList).getAllByRole('article')[0]).toHaveTextContent(third.source_text);
+  });
+
+  it.each([
+    { action: 'delete', command: 'delete_translation_history_entry' },
+    { action: 'clear', command: 'clear_translation_history' },
+  ])('ignores a stale history read after $action and refreshes changes received during the mutation', async ({ action, command }) => {
+    renderPanel();
+    await openSection('history');
+    expect(await screen.findByTestId('history-list')).toBeInTheDocument();
+
+    const staleRead = deferred<typeof baseHistoryEntries>();
+    const mutation = deferred<typeof baseHistoryEntries>();
+    overrideCommand('get_translation_history', () => staleRead.promise);
+    overrideCommand(command, () => mutation.promise);
+    historyChanged?.();
+
+    if (action === 'delete') {
+      await fireEvent.click(screen.getByTestId('history-delete-history-1'));
+    } else {
+      await fireEvent.click(screen.getByTestId('clear-all-button'));
+      await fireEvent.click(screen.getByTestId('clear-confirm-commit'));
+    }
+    await waitFor(() => expect(invokeMock.mock.calls.some(([name]) => name === command)).toBe(true));
+
+    const latest = { ...baseHistoryEntries[0], id: 'history-2', source_text: 'Finished during the mutation' };
+    const readLatest = vi.fn(() => Promise.resolve([latest]));
+    overrideCommand('get_translation_history', readLatest);
+    historyChanged?.();
+    expect(readLatest).not.toHaveBeenCalled();
+    mutation.resolve([]);
+    expect(await screen.findByText(latest.source_text)).toBeInTheDocument();
+    expect(readLatest).toHaveBeenCalledOnce();
+
+    if (action === 'delete') staleRead.resolve(baseHistoryEntries);
+    else staleRead.reject(new Error('the stale request failed'));
+    await staleRead.promise.catch(() => {});
+    await tick();
+    expect(screen.queryByText('Hello world')).not.toBeInTheDocument();
+    expect(screen.queryByText('无法加载翻译历史。')).not.toBeInTheDocument();
+    expect(screen.getByTestId('history-list')).toHaveTextContent(latest.source_text);
+  });
+
+  it('reads current history after a failed deletion invalidates a refresh', async () => {
+    renderPanel();
+    await openSection('history');
+    expect(await screen.findByTestId('history-list')).toBeInTheDocument();
+
+    const supersededRead = deferred<typeof baseHistoryEntries>();
+    const deletion = deferred<typeof baseHistoryEntries>();
+    overrideCommand('get_translation_history', () => supersededRead.promise);
+    overrideCommand('delete_translation_history_entry', () => deletion.promise);
+    historyChanged?.();
+    await fireEvent.click(screen.getByTestId('history-delete-history-1'));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('delete_translation_history_entry', { entryId: 'history-1' }));
+
+    const latest = { ...baseHistoryEntries[0], id: 'history-2', source_text: 'Finished before the deletion failed' };
+    overrideCommand('get_translation_history', () => Promise.resolve([latest, ...baseHistoryEntries]));
+    deletion.reject(new Error('history file unavailable'));
+    expect(await screen.findByText(latest.source_text)).toBeInTheDocument();
+    expect(screen.getByText('无法删除选中的历史记录。')).toHaveAttribute('role', 'alert');
+    supersededRead.resolve(baseHistoryEntries);
+    await supersededRead.promise;
+    await tick();
+    expect(screen.getByText(latest.source_text)).toBeInTheDocument();
   });
   it('saves and tests the same normalized provider settings before opening the first translation', async () => {
     let trialCalls = 0;

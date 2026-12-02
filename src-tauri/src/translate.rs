@@ -487,9 +487,9 @@ pub async fn translate_text(
 
     drop(registration);
 
-    match &result {
-        Ok(completion) if !completion.cancelled => {
-            if let Err(err) = record_history_success(
+    let history_result = match &result {
+        Ok(completion) if !completion.cancelled => Some(
+            record_history_success(
                 history.inner().clone(),
                 &text,
                 &completion.translated_text,
@@ -501,13 +501,10 @@ pub async fn translate_text(
                 profile_id.as_deref(),
                 completion.usage.clone(),
             )
-            .await
-            {
-                eprintln!("Failed to record translation history: {}", err);
-            }
-        }
-        Err(message) => {
-            if let Err(err) = record_history_error(
+            .await,
+        ),
+        Err(message) => Some(
+            record_history_error(
                 history.inner().clone(),
                 &text,
                 message,
@@ -518,12 +515,21 @@ pub async fn translate_text(
                 api_base_url,
                 profile_id.as_deref(),
             )
-            .await
-            {
-                eprintln!("Failed to record translation history: {}", err);
-            }
+            .await,
+        ),
+        Ok(_) => None,
+    };
+
+    match history_result {
+        Some(Ok(())) => {
+            let _ = app.emit_to(
+                tauri::EventTarget::webview_window(crate::SETTINGS_WINDOW_LABEL),
+                "translation-history-changed",
+                (),
+            );
         }
-        _ => {}
+        Some(Err(err)) => eprintln!("Failed to record translation history: {err}"),
+        None => {}
     }
 
     result.map(|_| ())

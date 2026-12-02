@@ -93,6 +93,12 @@
   let hotkeyInputMessage = $state('');
   let isCapturingHotkey = $state(false);
   let historyEntries = $state<TranslationHistoryEntry[]>([]);
+  let historyLoaded = $state(false);
+  let historyLoadFailed = $state(false);
+  let historyRequestId = 0;
+  let historyRefreshPending = false;
+  let historyMutationsPending = 0;
+  let historyMutationQueue = Promise.resolve();
   let profileDraftName = $state('');
   let capabilities = $state<SystemCapabilities>({
     aura_mode: 'unsupported',
@@ -163,6 +169,28 @@
   });
 
   $effect(() => {
+    if (!visible || !configLoaded || activeSection !== 'history') return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    historyLoadFailed = false;
+    void listen('translation-history-changed', () => {
+      if (!disposed) void refreshHistory();
+    }).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    }).catch((error) => {
+      console.error('Failed to subscribe to history changes:', error);
+    }).finally(() => {
+      if (!disposed) void refreshHistory();
+    });
+    return () => {
+      disposed = true;
+      historyRequestId += 1;
+      unlisten?.();
+    };
+  });
+
+  $effect(() => {
     if ((!differentProfile && !overlappingChanges) || settingsRefreshFailed ||
         settingsMutation || !draftBaseline || !activeSettings) return;
     const draft = configForCurrentPlatform(config);
@@ -185,15 +213,13 @@
     trialFeedback = null;
 
     try {
-      const [snapshot, nextCapabilities, nextHistoryEntries, guestStatus] = await Promise.all([
+      const [snapshot, nextCapabilities, guestStatus] = await Promise.all([
         invoke<SettingsSnapshot>('get_settings_snapshot'),
         invoke<SystemCapabilities>('get_system_capabilities'),
-        invoke<TranslationHistoryEntry[]>('get_translation_history'),
         invoke<{ available: boolean }>('get_guest_trial_status').catch(() => null),
       ]);
       capabilities = nextCapabilities;
       applySettingsSnapshot(snapshot, { discardDraft: true });
-      historyEntries = nextHistoryEntries;
       guestAvailable = guestStatus?.available === true;
       if (!sectionChosen) {
         activeSection = snapshot.config.setup_completed && snapshot.runtime_status.can_translate_now ? 'general' : 'provider';
@@ -201,7 +227,7 @@
       configLoaded = true;
       void synchronizeSettings();
     } catch (e) {
-      panelErrorMessage = '无法从桌面后端加载设置、配置方案或翻译历史。';
+      panelErrorMessage = '无法从桌面后端加载设置和配置方案。';
       console.error('Failed to load config:', { error: e });
     }
   }
@@ -400,6 +426,27 @@
     }
   }
 
+  async function refreshHistory() {
+    if (historyMutationsPending > 0) {
+      historyRefreshPending = true;
+      return;
+    }
+
+    historyRefreshPending = false;
+    const requestId = ++historyRequestId;
+    historyLoadFailed = false;
+    try {
+      const entries = await invoke<TranslationHistoryEntry[]>('get_translation_history');
+      if (requestId !== historyRequestId) return;
+      historyEntries = entries;
+      historyLoaded = true;
+    } catch (error) {
+      if (requestId !== historyRequestId) return;
+      historyLoadFailed = true;
+      console.error('Failed to load translation history:', error);
+    }
+  }
+
   async function copyHistoryResult(translatedText: string) {
     try {
       await invoke('copy_result_to_clipboard', { text: translatedText });
@@ -418,25 +465,39 @@
     }
   }
 
-  async function deleteHistoryEntry(entryId: string) {
-    try {
-      historyEntries = await invoke<TranslationHistoryEntry[]>(
-        'delete_translation_history_entry',
-        { entryId },
-      );
-    } catch (e) {
-      panelErrorMessage = '无法删除选中的历史记录。';
-      console.error('Failed to delete history entry:', { error: e });
-    }
+  function deleteHistoryEntry(entryId: string) {
+    return mutateHistory(
+      () => invoke<TranslationHistoryEntry[]>('delete_translation_history_entry', { entryId }),
+      '无法删除选中的历史记录。',
+    );
   }
 
-  async function clearHistoryEntries() {
-    try {
-      historyEntries = await invoke<TranslationHistoryEntry[]>('clear_translation_history');
-    } catch (e) {
-      panelErrorMessage = '无法清空翻译历史。';
-      console.error('Failed to clear history:', { error: e });
-    }
+  function clearHistoryEntries() {
+    return mutateHistory(
+      () => invoke<TranslationHistoryEntry[]>('clear_translation_history'),
+      '无法清空翻译历史。',
+    );
+  }
+
+  function mutateHistory(mutate: () => Promise<TranslationHistoryEntry[]>, failureMessage: string) {
+    historyRequestId += 1;
+    historyMutationsPending += 1;
+    historyMutationQueue = historyMutationQueue.then(async () => {
+      try {
+        historyEntries = await mutate();
+        historyLoadFailed = false;
+      } catch (error) {
+        historyRefreshPending = true;
+        if (visible && activeSection === 'history') panelErrorMessage = failureMessage;
+        console.error('Failed to update translation history:', error);
+      } finally {
+        historyMutationsPending -= 1;
+        if (historyMutationsPending === 0 && historyRefreshPending && visible && activeSection === 'history') {
+          void refreshHistory();
+        }
+      }
+    });
+    return historyMutationQueue;
   }
 
   async function createProfile() {
@@ -1041,13 +1102,23 @@
           />
         </fieldset>
       {:else}
-        <HistoryList
-          entries={historyEntries}
-          oncopy={copyHistoryResult}
-          onretry={retryHistoryEntry}
-          ondelete={deleteHistoryEntry}
-          onclear={clearHistoryEntries}
-        />
+        {#if historyLoadFailed}
+          <div class="mb-4">
+            <p class="message error-message" role="alert">无法加载翻译历史。</p>
+            <button class="aura-console-button" type="button" onclick={refreshHistory}>重新加载历史</button>
+          </div>
+        {/if}
+        {#if historyLoaded}
+          <HistoryList
+            entries={historyEntries}
+            oncopy={copyHistoryResult}
+            onretry={retryHistoryEntry}
+            ondelete={deleteHistoryEntry}
+            onclear={clearHistoryEntries}
+          />
+        {:else if !historyLoadFailed}
+          <p class="description" role="status">正在加载翻译历史…</p>
+        {/if}
       {/if}
     </main>
 
