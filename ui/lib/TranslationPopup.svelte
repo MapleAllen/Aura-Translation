@@ -72,6 +72,7 @@
   const count = $derived(guest && showComposer ? Array.from(draftSourceText.trim()).length : 0);
   const canTranslate = $derived(canSubmit && !busy && Boolean(draftSourceText.trim()) && (!guest || count <= maxCharacters));
   const showRecovery = $derived(!guest && viewState === 'error' && !showComposer && canTranslate);
+  const showProviderRecovery = $derived(!guest && viewState === 'error' && Boolean(onopensettings));
   const hasResult = $derived(Boolean(translatedText) && (viewState === 'result' || viewState === 'streaming'));
   const showingPrevious = $derived(Boolean(previousTranslatedText));
   const showingEarlierResult = $derived(
@@ -290,8 +291,8 @@
     <div class="editor-error">{@render requestError()}</div>
   {/if}
 
-  {#if hasResultActions || canCancel || showDraftSubmit || showRecovery}
-    <footer class="translation-footer" data-testid="popup-result-actions">
+  {#if hasResultActions || canCancel || showDraftSubmit || showRecovery || showProviderRecovery}
+    <footer class="translation-footer" class:provider-recovery={showProviderRecovery} data-testid="popup-result-actions">
       <div class="secondary-actions">
         {#if canCancel}
           <button class="text-button" type="button" data-translation-cancel onclick={oncancel}>取消翻译</button>
@@ -314,14 +315,14 @@
           <button class="text-button" type="button" data-testid="details-toggle-button"
             aria-expanded={detailsExpanded} onclick={() => (detailsExpanded = !detailsExpanded)}>详情</button>
         {/if}
-        {#if guest && onopensettings}
+        {#if onopensettings && (guest || (showProviderRecovery && showComposer))}
           <button class="text-button" type="button" onclick={onopensettings}>服务设置</button>
         {/if}
-        {#if showDraftSubmit && !hasResultActions}
+        {#if showDraftSubmit && !hasResultActions && !showProviderRecovery}
           <span class="auxiliary">Cmd/Ctrl+Enter</span>
         {/if}
       </div>
-      {#if copyableText || showDraftSubmit || showRecovery}
+      {#if copyableText || showDraftSubmit || showRecovery || showProviderRecovery}
         <div class="primary-actions">
           {#if copyableText}
             <button class="copy-action" class:action-button={!showDraftSubmit && !showRecovery} class:text-button={showDraftSubmit || showRecovery}
@@ -335,6 +336,8 @@
               title="Cmd/Ctrl+Enter" onclick={ontranslatedraft} disabled={!canTranslate}>
               {sourceText ? '重新翻译全文' : '翻译全文'}
             </button>
+          {:else if showProviderRecovery}
+            <button class="action-button" type="button" onclick={onopensettings}>服务设置</button>
           {:else if showRecovery}
             <button class="action-button" type="button" data-testid="try-again-button" onclick={onretry}>重试</button>
           {/if}
@@ -678,6 +681,14 @@
     max-height: min(5rem, 28vh);
     margin: 0 14px 6px;
     overflow: auto;
+  }
+  @media (max-width: 380px) {
+    .translation-footer.provider-recovery {
+      padding-inline: 8px;
+    }
+    .provider-recovery .text-button {
+      padding-inline: 6px;
+    }
   }
   @media (max-height: 220px) {
     .constrained-height .translation-header,

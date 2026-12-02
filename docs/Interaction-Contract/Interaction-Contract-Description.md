@@ -39,6 +39,9 @@ request with its original configuration when the text is unchanged. While editin
 shows the active language direction. Result details show the direction used for that translation.
 When the visible draft differs from the last translated source, the existing output and its copy
 action identify it as the previous translation.
+Configuration errors offer a direct link to translation service settings. **返回翻译** recalls the
+same draft and hides Settings so keyboard input can return to the editor. Submit the draft to use
+the current saved configuration.
 
 ### Hotkey decision
 

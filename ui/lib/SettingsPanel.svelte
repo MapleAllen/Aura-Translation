@@ -72,6 +72,8 @@
   let config: AppConfig = $state(createDefaultAppConfig());
   let activeSection = $state<SettingsSection>('general');
   let sectionChosen = false;
+  let resumeDraft = $state(false);
+  let providerRouteRevision = 0;
   let configLoaded = $state(false);
   let guestAvailable = $state(false);
   let scrollArea = $state<HTMLElement | null>(null);
@@ -117,7 +119,7 @@
   const draftProfileName = $derived(profileName(profileStore, draftBaseline?.active_profile_id));
   const draftProfileExists = $derived(profileStore?.profiles.some((profile) => profile.id === draftBaseline?.active_profile_id));
   const showGuestEntry = $derived(guestAvailable && runtimeStatus?.can_translate_now === false);
-  const showSetupContinue = $derived(!settingsConflict && activeSection === 'provider' && trialFeedback?.ok === true);
+  const showSetupContinue = $derived(!resumeDraft && !settingsConflict && activeSection === 'provider' && trialFeedback?.ok === true);
   const showManualEntry = $derived(
     capabilities.manual_translation_in_settings && !!runtimeStatus?.can_translate_now && !showSetupContinue,
   );
@@ -172,7 +174,6 @@
   async function loadConfig() {
     configLoaded = false;
     guestAvailable = false;
-    sectionChosen = false;
     changingProvider = false;
     providerChangeId += 1;
     panelErrorMessage = '';
@@ -211,6 +212,12 @@
     panelErrorMessage = '';
     showApiKey = false;
     if (scrollArea) scrollArea.scrollTop = 0;
+  }
+
+  export function openProviderSettings(resumeTranslationDraft: boolean) {
+    providerRouteRevision += 1;
+    resumeDraft = resumeTranslationDraft;
+    selectSection('provider');
   }
 
   function requestSettingsRefresh() {
@@ -377,10 +384,18 @@
   }
 
   async function openTranslationEditor() {
+    const failureMessage = '无法打开翻译窗口。';
+    if (panelErrorMessage === failureMessage) panelErrorMessage = '';
     try {
-      await invoke('open_translation_editor');
+      if (resumeDraft) {
+        const revision = providerRouteRevision;
+        await invoke('open_translation_editor', { resumeExisting: true });
+        if (revision === providerRouteRevision) resumeDraft = false;
+      } else {
+        await invoke('open_translation_editor');
+      }
     } catch (e) {
-      panelErrorMessage = '无法打开翻译窗口。';
+      panelErrorMessage = failureMessage;
       console.error('Failed to open translation editor:', e);
     }
   }
@@ -711,9 +726,10 @@
       <div class="settings-title" data-tauri-drag-region title="拖动窗口">
         <h1 data-tauri-drag-region>设置</h1>
       </div>
-      {#if showGuestEntry || showManualEntry}
-        <button class="aura-console-button window-action" type="button" onclick={openTranslationEditor} disabled={trialRunning}>
-          {showGuestEntry ? '返回在线试译' : '打开翻译'}
+      {#if resumeDraft || showGuestEntry || showManualEntry}
+        <button class="aura-console-button window-action" type="button" onclick={openTranslationEditor}
+          disabled={trialRunning || (resumeDraft && settingsMutation)}>
+          {resumeDraft ? '返回翻译' : showGuestEntry ? '返回在线试译' : '打开翻译'}
         </button>
       {/if}
       <button class="close-button" type="button" aria-label="关闭设置" onclick={onclose}>

@@ -2176,36 +2176,38 @@ async fn show_existing_translation_window(app: AppHandle) {
             return;
         }
     };
+    let _ = recall_translation_window(&app, handoff).await;
+}
+
+async fn recall_translation_window(app: &AppHandle, handoff: WindowHandoff) -> Result<(), String> {
     let window = &handoff.window;
 
-    let config = current_config(&app);
+    let config = current_config(app);
     let runtime = app.state::<RuntimeState>().inner().clone();
     if let Err(err) = prepare_translation_window_for_recall(window, &config, &runtime).await {
-        emit_daemon_error(&app, "translation-window-recall-failed", err, true);
+        emit_daemon_error(app, "translation-window-recall-failed", err, true);
     }
 
     // Only a successful show produces a completion marker. Recording one regardless meant a
     // window that never appeared still contributed a fast, passing sample.
     match show_and_focus_translation_window(window) {
         Ok(()) => {
-            trace_ui_event(&app, "window-shown:translation-recall");
+            trace_ui_event(app, "window-shown:translation-recall");
         }
         Err(err) => {
-            emit_daemon_error(
-                &app,
-                "translation-window-show-failed",
-                format!("Failed to show the translation window: {err}"),
-                true,
-            );
-            return;
+            let message = format!("Failed to show the translation window: {err}");
+            emit_daemon_error(app, "translation-window-show-failed", message.clone(), true);
+            return Err(message);
         }
     }
 
-    if !wait_for_window(&app, &handoff, "translation-window-ui-timeout").await {
-        return;
+    if !wait_for_window(app, &handoff, "translation-window-ui-timeout").await
+        || !handoff.emit("show-existing-translation", (), None).await?
+    {
+        return Err("翻译浮窗已关闭或未能完成初始化。".to_owned());
     }
 
-    let _ = handoff.emit("show-existing-translation", (), None).await;
+    Ok(())
 }
 
 /// Opens the translation window in an empty, directly editable state.
@@ -2331,25 +2333,45 @@ async fn show_guest_trial_window(app: AppHandle) {
 }
 
 async fn show_settings_window(app: AppHandle) {
-    let handoff = match ensure_window(&app, SETTINGS_WINDOW_LABEL).await {
+    let _ = show_settings_window_at(&app, None).await;
+}
+
+async fn show_settings_window_at(
+    app: &AppHandle,
+    provider_resume_draft: Option<bool>,
+) -> Result<(), String> {
+    let handoff = match ensure_window(app, SETTINGS_WINDOW_LABEL).await {
         Ok(window) => window,
         Err(err) => {
-            emit_daemon_error(&app, "settings-window-create-failed", err, false);
-            return;
+            emit_daemon_error(app, "settings-window-create-failed", err.clone(), false);
+            return Err(err);
         }
     };
     let window = &handoff.window;
 
-    let config = current_config(&app);
+    let config = current_config(app);
     restore_settings_window(window, &config);
     if let Err(err) = window.show() {
-        emit_daemon_error(&app, "settings-window-show-failed", err.to_string(), true);
-        return;
+        let message = err.to_string();
+        emit_daemon_error(app, "settings-window-show-failed", message.clone(), true);
+        return Err(message);
     }
-    trace_ui_event(&app, "window-show:settings");
+    trace_ui_event(app, "window-show:settings");
     let _ = window.set_focus();
 
-    wait_for_window(&app, &handoff, "settings-window-ui-timeout").await;
+    if !wait_for_window(app, &handoff, "settings-window-ui-timeout").await {
+        return Err("设置窗口已关闭或未能完成初始化。".to_owned());
+    }
+    let Some(resume_draft) = provider_resume_draft else {
+        return Ok(());
+    };
+    if !handoff
+        .emit("show-provider-settings", resume_draft, None)
+        .await?
+    {
+        return Err("设置窗口已关闭。".to_owned());
+    }
+    Ok(())
 }
 
 /// Quick recall from a right click on the tray icon, kept for parity with the old behaviour.
@@ -2373,8 +2395,29 @@ async fn handle_tray_primary_action(app: AppHandle) {
 }
 
 #[tauri::command]
-async fn open_translation_editor(app: AppHandle) {
-    handle_tray_primary_action(app).await;
+async fn open_translation_editor(
+    app: AppHandle,
+    settings_window: WebviewWindow,
+    resume_existing: Option<bool>,
+) -> Result<(), String> {
+    if resume_existing == Some(true) {
+        if settings_window.label() != SETTINGS_WINDOW_LABEL {
+            return Err("请从设置窗口返回翻译。".to_owned());
+        }
+        // The retained draft is still available while provider settings are incomplete.
+        let window = app
+            .get_webview_window(TRANSLATION_WINDOW_LABEL)
+            .ok_or_else(|| "翻译浮窗已关闭。".to_owned())?;
+        let lifetime =
+            translation_window_lifetime(&window).ok_or_else(|| "翻译浮窗已关闭。".to_owned())?;
+        trace_ui_event(&app, "recall-requested");
+        recall_translation_window(&app, WindowHandoff { window, lifetime }).await?;
+        // Hiding the settings window lets Wayland move keyboard focus to the visible editor.
+        settings_window.hide().map_err(|err| err.to_string())
+    } else {
+        handle_tray_primary_action(app).await;
+        Ok(())
+    }
 }
 
 #[tauri::command]
@@ -2398,8 +2441,11 @@ async fn start_new_translation(
 }
 
 #[tauri::command]
-async fn open_translation_settings(app: AppHandle) {
-    show_settings_window(app).await;
+async fn open_translation_settings(
+    app: AppHandle,
+    resume_draft: Option<bool>,
+) -> Result<(), String> {
+    show_settings_window_at(&app, Some(resume_draft.unwrap_or_default())).await
 }
 
 #[tauri::command]

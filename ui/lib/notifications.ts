@@ -72,22 +72,22 @@ export function formatTranslationError(input: unknown): string {
   const message = String(input ?? '翻译失败。');
 
   if (message.startsWith('No API key configured')) {
-    return '尚未配置 API Key。请从托盘打开设置，并为当前服务商保存密钥。';
+    return '尚未配置 API Key。请为当前服务商保存密钥。';
   }
 
   if (message.startsWith('Provider request timed out')) {
     return '服务商请求超时。请重试，或切换服务商或模型。';
   }
 
-  if (message.includes('API error (401')) {
+  if (message.startsWith('API error (401')) {
     return '认证失败。请检查当前服务商的 API Key。';
   }
 
-  if (message.includes('API error (403')) {
+  if (message.startsWith('API error (403')) {
     return '服务商拒绝了本次请求。请检查账号权限和模型访问权限。';
   }
 
-  if (message.includes('API error (429')) {
+  if (message.startsWith('API error (429')) {
     return '服务商触发了限流。请稍等后重试。';
   }
 

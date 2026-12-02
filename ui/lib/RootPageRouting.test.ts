@@ -124,6 +124,7 @@ describe('root page window routing', () => {
           return Promise.resolve({ config: baseConfig, revision: 1, runtime_status: readyStatus, profiles: profileStore });
         case 'get_translation_history':
           return Promise.resolve([]);
+        case 'open_translation_editor':
         case 'mark_ui_ready':
           return Promise.resolve(undefined);
         default:
@@ -150,6 +151,62 @@ describe('root page window routing', () => {
       const readyCalls = invokeMock.mock.calls.filter(([command]) => command === 'mark_ui_ready');
       expect(readyCalls).toHaveLength(1);
     });
+  });
+
+  it('listens for provider recovery before readiness and preserves that destination during settings load', async () => {
+    windowLabel = 'settings';
+    let receiveProviderRoute: ((event: { payload: boolean }) => void) | undefined;
+    let completeProviderRegistration: (() => void) | undefined;
+    listenMock.mockImplementation((event: string, listener: (event: { payload: boolean }) => void) => {
+      if (event !== 'show-provider-settings') return Promise.resolve(() => {});
+      receiveProviderRoute = listener;
+      return new Promise<() => void>((resolve) => {
+        completeProviderRegistration = () => resolve(() => {});
+      });
+    });
+    const snapshot = { config: baseConfig, revision: 1, runtime_status: readyStatus, profiles: profileStore };
+    let loadSnapshot: (() => void) | undefined;
+    const initialSnapshot = new Promise<typeof snapshot>((resolve) => {
+      loadSnapshot = () => resolve(snapshot);
+    });
+    const defaultInvoke = invokeMock.getMockImplementation();
+    let failReturn = true;
+    invokeMock.mockImplementation((command: string) => {
+      if (command === 'get_settings_snapshot') return initialSnapshot;
+      if (command === 'open_translation_editor' && failReturn) return Promise.reject(new Error('Draft unavailable'));
+      return defaultInvoke?.(command);
+    });
+
+    render(Page);
+    expect(await screen.findByText('正在加载设置…')).toBeInTheDocument();
+    expect(completeProviderRegistration).toBeDefined();
+    expect(invokeMock).not.toHaveBeenCalledWith('mark_ui_ready');
+
+    completeProviderRegistration?.();
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    receiveProviderRoute?.({ payload: true });
+    expect(await screen.findByRole('button', { name: '返回翻译' })).toBeEnabled();
+
+    loadSnapshot?.();
+    const modelInput = await screen.findByRole('combobox', { name: '模型' });
+    expect(screen.getByTestId('settings-nav-provider')).toHaveAttribute('aria-pressed', 'true');
+
+    await fireEvent.input(modelInput, { target: { value: 'unsaved-model' } });
+    await fireEvent.click(screen.getByTestId('settings-nav-general'));
+    receiveProviderRoute?.({ payload: true });
+    expect(await screen.findByRole('combobox', { name: '模型' })).toHaveValue('unsaved-model');
+
+    await fireEvent.click(screen.getByRole('button', { name: '返回翻译' }));
+    expect(invokeMock).toHaveBeenCalledWith('open_translation_editor', { resumeExisting: true });
+    expect(await screen.findByText('无法打开翻译窗口。')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '返回翻译' })).toBeEnabled();
+
+    failReturn = false;
+    await fireEvent.click(screen.getByRole('button', { name: '返回翻译' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '返回翻译' })).not.toBeInTheDocument());
+    expect(screen.queryByText('无法打开翻译窗口。')).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '模型' })).toHaveValue('unsaved-model');
+    expect(invokeMock).not.toHaveBeenCalledWith('save_config', expect.anything());
   });
 
   it('closes the settings window without waiting for placement persistence', async () => {

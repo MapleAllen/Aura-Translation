@@ -32,7 +32,8 @@
   let translatedText = $state('');
   let pendingStreamText = '';
   let streamFrame: number | null = null;
-  let errorMessage = $state('');
+  let requestError = $state<{ message: string; configureProvider: boolean } | null>(null);
+  const errorMessage = $derived(requestError?.message ?? '');
   let notifications = $state<AppNotification[]>([]);
   let currentRequestId = $state(0);
   let requestIsAutomatic = $state(false);
@@ -89,6 +90,7 @@
   type TranslationErrorPayload = {
     request_id: number;
     message: string;
+    http_status?: number;
   };
 
   type TranslationRetryPayload = {
@@ -204,13 +206,17 @@
     clearPendingStreamText();
   }
 
-  function showTranslationFailure(rawMessage: unknown) {
+  function showTranslationFailure(rawMessage: unknown, httpStatus?: number) {
     clearPendingStreamText();
     retryAttempt = null;
     translatedText = '';
     translationUsage = null;
     appState = 'error';
-    errorMessage = formatTranslationError(rawMessage);
+    requestError = {
+      message: formatTranslationError(rawMessage),
+      configureProvider: (httpStatus !== undefined && [400, 401, 403, 404, 422].includes(httpStatus)) ||
+        /^(No API key configured|Invalid API key header:|API Key 请求头无效：)/.test(String(rawMessage)),
+    };
   }
 
   function guestError(error: unknown) {
@@ -300,7 +306,7 @@
     const requestId = ++currentRequestId;
     requestIsAutomatic = false;
     translatedText = '';
-    errorMessage = '';
+    requestError = null;
     appState = 'loading';
     try {
       const result = await invoke<{ translated_text: string }>('guest_trial_translate', {
@@ -314,7 +320,7 @@
       showCompletedTranslation();
     } catch (error) {
       if (!isCurrentRequest(requestId)) return;
-      errorMessage = guestError(error);
+      requestError = { message: guestError(error), configureProvider: false };
       editorOpen = true;
       appState = 'error';
     }
@@ -338,7 +344,7 @@
     previousTranslation = null;
     translationUsage = null;
     retryAttempt = null;
-    errorMessage = '';
+    requestError = null;
     lastRequestConfig = null;
     appState = 'idle';
     if (!preservePosition) userResizedHeight = null;
@@ -432,8 +438,9 @@
   }
 
   async function openSettings() {
+    if (!guestMode) editorOpen = true;
     try {
-      await invoke('open_translation_settings');
+      await invoke('open_translation_settings', guestMode ? undefined : { resumeDraft: true });
     } catch {
       pushNotification(createDaemonErrorNotification({
         code: 'settings-open-failed',
@@ -479,10 +486,9 @@
     collapsedDraft = null;
     requestIsAutomatic = automatic;
     translatedTextTriggerText = text;
-    draftSourceText = text;
     translatedText = '';
     translationUsage = null;
-    errorMessage = '';
+    requestError = null;
     retryAttempt = null;
     appState = 'loading';
     scheduleAutoSize();
@@ -497,7 +503,7 @@
     lastRequestConfig = cloneAppConfig(requestConfig);
     if (requestConfig.provider !== 'ollama' && !requestConfig.api_key) {
       if (dispatchId !== undefined) void releaseReservation(dispatchId);
-      showTranslationFailure('No API key configured. Right-click the tray icon -> Settings.');
+      showTranslationFailure('No API key configured.');
       return;
     }
 
@@ -808,6 +814,7 @@
           // New text: auto-fit may size the window for this content again.
           userResizedHeight = null;
           requestedHeight = null;
+          draftSourceText = text;
           showPendingTranslation(text, automatic);
           showBubble();
           const loadedConfig = await loadConfig({ notifyOnFailure: false, requestId });
@@ -840,6 +847,7 @@
           if (!config.window_pinned) resetComparison();
           userResizedHeight = null;
           requestedHeight = null;
+          draftSourceText = text;
           showPendingTranslation(text);
           showBubble();
           await startTranslation(event.payload.config, text, requestId);
@@ -916,7 +924,7 @@
       unlisteners.push(
         await listen<TranslationErrorPayload>('translation-error', (event) => {
           if (!isCurrentRequest(event.payload.request_id)) return;
-          showTranslationFailure(event.payload.message);
+          showTranslationFailure(event.payload.message, event.payload.http_status);
           scheduleAutoSize();
         }),
       );
@@ -1079,7 +1087,7 @@
         onopeneditor={openEditor}
         onstartnew={canStartNew ? startNewTranslation : undefined}
         ontogglecomparison={toggleComparison}
-        onopensettings={guestMode ? openSettings : undefined}
+        onopensettings={guestMode || requestError?.configureProvider ? openSettings : undefined}
         onTogglePinned={handlePinnedChange}
         onretry={() => submitTranslation('retry')}
         oncancel={handleCancel}

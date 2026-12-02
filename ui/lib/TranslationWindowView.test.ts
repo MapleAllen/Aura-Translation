@@ -361,7 +361,8 @@ describe('translation window empty entry', () => {
 
     const textarea = await screen.findByPlaceholderText('在这里输入或修改原文');
     await vi.waitFor(() => expect(textarea).toHaveFocus());
-    await fireEvent.input(textarea, { target: { value: 'Hello world' } });
+    const source = '  Hello world\n\n  ';
+    await fireEvent.input(textarea, { target: { value: source } });
 
     // No api key in this fixture, so the request fails before it is dispatched.
     invokeMock.mockImplementation((command: string) => {
@@ -372,7 +373,8 @@ describe('translation window empty entry', () => {
     await fireEvent.click(screen.getByRole('button', { name: '翻译全文' }));
 
     // The composer must survive, otherwise the user has no way to correct the input.
-    expect(await screen.findByPlaceholderText('在这里输入或修改原文')).toBeInTheDocument();
+    expect(await screen.findByPlaceholderText('在这里输入或修改原文')).toHaveValue(source);
+    expect(await screen.findByRole('button', { name: '服务设置' })).toBeEnabled();
   });
   it('pastes from the focused desktop clipboard on Wayland', async () => {
     invokeMock.mockImplementation((command: string) => {
@@ -924,6 +926,42 @@ describe('translation window empty entry', () => {
 
     expect(invokeMock).not.toHaveBeenCalledWith('get_config');
     expect(requests[1]).toMatchObject({ text: 'Retry this text.', targetLang: 'Chinese', profileId: 'default' });
+  });
+
+  it('opens provider settings from a compact configuration failure and sends the same source with the corrected model', async () => {
+    type Request = { text: string; requestId: number; model: string };
+    const requests: Request[] = [];
+    let activeConfig = baseConfig;
+    invokeMock.mockImplementation(async (command: string, request?: Request) => {
+      if (command === 'get_config') return activeConfig;
+      if (command === 'translate_text' && request) requests.push(request);
+    });
+    render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
+    const source = 'Please translate the first line.\nKeep the second line too.';
+    triggerClipboardTranslation(source, 1);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    emit('translation-error', {
+      request_id: requests[0].requestId,
+      message: '未找到翻译接口或模型。请检查 API 地址和模型。',
+      http_status: 404,
+    });
+
+    const settings = await screen.findByRole('button', { name: '服务设置' });
+    expect(screen.getByRole('button', { name: '编辑原文' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument();
+    await fireEvent.click(settings);
+    expect(invokeMock).toHaveBeenCalledWith('open_translation_settings', { resumeDraft: true });
+    expect(await screen.findByRole('textbox', { name: '原文' })).toHaveValue(source);
+    expect(requests).toHaveLength(1);
+
+    activeConfig = { ...baseConfig, model: 'corrected-model' };
+    emit('show-existing-translation');
+    const editor = screen.getByRole('textbox', { name: '原文' });
+    await vi.waitFor(() => expect(editor).toHaveFocus());
+    await fireEvent.click(screen.getByRole('button', { name: '重新翻译全文' }));
+    expect(requests[1]).toMatchObject({ text: source, model: 'corrected-model' });
+    expect(screen.queryByRole('button', { name: '服务设置' })).not.toBeInTheDocument();
   });
 
   it('does not send a draft after its pending profile read is cancelled', async () => {

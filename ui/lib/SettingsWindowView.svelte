@@ -20,6 +20,7 @@
   let notifications = $state<AppNotification[]>([]);
   let hotkeyConflictMessage = $state('');
   let placementSaveTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  let settingsPanel = $state<{ openProviderSettings: (resumeDraft: boolean) => void }>();
 
   function pushNotification(notification: AppNotification) {
     notifications = [notification, ...notifications.filter((item) => item.scope !== notification.scope)]
@@ -70,6 +71,12 @@
 
     const register = async () => {
       unlisteners.push(
+        await listen<boolean>('show-provider-settings', ({ payload }) => {
+          settingsPanel?.openProviderSettings(payload);
+        }),
+      );
+
+      unlisteners.push(
         await listen<HotkeyConflictPayload>('hotkey-conflict', (event) => {
           const notification = createHotkeyConflictNotification(event.payload);
           hotkeyConflictMessage = notification.message;
@@ -108,8 +115,7 @@
       );
     };
 
-    void register();
-    void invoke('mark_ui_ready').catch((e) => {
+    void register().then(() => invoke('mark_ui_ready')).catch((e) => {
       console.error('Failed to mark settings UI as ready:', e);
     });
 
@@ -128,6 +134,7 @@
   <NotificationCenter {notifications} ondismiss={dismissNotification} />
 
   <SettingsPanel
+    bind:this={settingsPanel}
     visible={true}
     onclose={() => {
       void closeWindow();
