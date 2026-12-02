@@ -108,6 +108,7 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default deadline for provider I/O, including the response body.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 const EMPTY_TRANSLATION_ERROR: &str = "翻译服务未返回译文。请重试。";
+const INTERRUPTED_TRANSLATION_ERROR: &str = "服务商提前中断了翻译。请重试，或切换服务商。";
 
 /// Builds the shared HTTP client with explicit timeouts.
 ///
@@ -138,6 +139,7 @@ struct StreamChunk {
     #[serde(default)]
     choices: Vec<StreamChoice>,
     usage: Option<TranslationUsage>,
+    error: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Clone, Serialize)]
@@ -849,7 +851,8 @@ fn parse_sse_line(line: &str) -> Result<SseLine, String> {
         .choices
         .iter()
         .filter_map(|choice| choice.finish_reason.as_deref())
-        .find_map(finish_failure_message);
+        .find_map(finish_failure_message)
+        .or(parsed.error.map(|_| INTERRUPTED_TRANSLATION_ERROR));
     let contents = parsed
         .choices
         .into_iter()
@@ -870,9 +873,7 @@ fn finish_failure_message(reason: &str) -> Option<&'static str> {
         "length" => Some("服务商达到了输出长度上限，译文未完成。请缩短原文后重试。"),
         "content_filter" => Some("服务商的内容检查中断了翻译。请检查原文后重试。"),
         "tool_calls" => Some("服务商返回了工具调用，未生成完整译文。请切换模型后重试。"),
-        "error" | "aborted" | "insufficient_system_resource" => {
-            Some("服务商提前中断了翻译。请重试，或切换服务商。")
-        }
+        "error" | "aborted" | "insufficient_system_resource" => Some(INTERRUPTED_TRANSLATION_ERROR),
         _ => None,
     }
 }
@@ -1749,6 +1750,43 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(sink.events.len(), 1);
         assert!(matches!(sink.events[0], CapturedEvent::Error(_)));
+    }
+
+    #[tokio::test]
+    async fn a_provider_error_frame_fails_the_request_after_a_partial_translation() {
+        let server = MockServer::start().await;
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"部分译文\"}}],\"error\":null}\n\n",
+            "data: {\"error\":{\"code\":502,\"message\":\"Local provider diagnostic\"}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+
+        let mut sink = TestSink::default();
+        let result = run_request(
+            &mut sink,
+            &server.uri(),
+            &Provider::Ollama,
+            "",
+            RetryConfig::default(),
+        )
+        .await;
+        let message = "服务商提前中断了翻译。请重试，或切换服务商。";
+        assert_eq!(
+            result.err().expect("the error frame must fail the request"),
+            message
+        );
+        assert_eq!(
+            sink.events,
+            vec![
+                CapturedEvent::Chunk("部分译文".into()),
+                CapturedEvent::Error(message.into()),
+            ]
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
     #[tokio::test]
