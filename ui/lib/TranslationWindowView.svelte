@@ -516,16 +516,6 @@
     visible = true;
   }
 
-  async function hideWindow() {
-    visible = false;
-    try {
-      if (guestMode) await invoke('dismiss_translation_window');
-      else await getCurrentWindow().hide();
-    } catch (e) {
-      console.error('Failed to hide window:', e);
-    }
-  }
-
   async function dismiss() {
     if (!guestMode) {
       void cancelCurrentTranslation();
@@ -534,7 +524,12 @@
         restoreInterruptedDraft();
       }
     }
-    await hideWindow();
+    visible = false;
+    try {
+      await invoke('dismiss_translation_window');
+    } catch (e) {
+      console.error('Failed to hide translation window:', e);
+    }
   }
 
   /**
@@ -725,6 +720,7 @@
           if (guestMode) await openFreshEditor();
           else {
             showBubble();
+            if (editorOpen) await openEditor();
             scheduleAutoSize();
           }
         }),
@@ -847,6 +843,13 @@
             return;
           }
           noteUserResize(payload.height);
+        }),
+      );
+
+      unlisteners.push(
+        await appWindow.onCloseRequested((event) => {
+          event.preventDefault();
+          return dismiss();
         }),
       );
     };

@@ -5,6 +5,7 @@ import TranslationWindowView from './TranslationWindowView.svelte';
 
 const invokeMock = vi.fn();
 const listenMock = vi.fn();
+const closeRequestedMock = vi.fn();
 
 type Listener = { event: string; handler: (payload: unknown) => void };
 
@@ -35,7 +36,7 @@ vi.mock('@tauri-apps/api/window', () => ({
   currentMonitor: async () => null,
   getCurrentWindow: () => ({
     label: 'translation',
-    hide: vi.fn(),
+    onCloseRequested: (...args: unknown[]) => closeRequestedMock(...args),
     onMoved: vi.fn().mockResolvedValue(() => {}),
     onResized: vi.fn().mockResolvedValue(() => {}),
     outerPosition: vi.fn().mockResolvedValue({ x: 0, y: 0 }),
@@ -78,6 +79,7 @@ describe('translation window empty entry', () => {
     registered = [];
     invokeMock.mockReset();
     listenMock.mockReset();
+    closeRequestedMock.mockReset().mockResolvedValue(() => {});
 
     invokeMock.mockImplementation((command: string) => {
       switch (command) {
@@ -392,7 +394,7 @@ describe('translation window empty entry', () => {
     expect(invokeMock).toHaveBeenCalledWith('copy_result_to_clipboard', { text: '保留整句话。' });
   });
 
-  it('recalls the editable source after closing an unfinished manual request', async () => {
+  it.each(['window button', 'system close'])('recalls the editable source after the %s stops a request', async (closeMethod) => {
     let requestId = 0;
     invokeMock.mockImplementation(async (command: string, request?: { requestId: number }) => {
       if (command === 'get_config') return baseConfig;
@@ -407,10 +409,19 @@ describe('translation window empty entry', () => {
     emit('translation-chunk', { request_id: requestId, content: '被中断' });
     expect(await screen.findByTestId('translation-output')).toBeInTheDocument();
 
-    await fireEvent.click(screen.getByRole('button', { name: '关闭翻译窗' }));
+    if (closeMethod === 'system close') {
+      const preventDefault = vi.fn();
+      await closeRequestedMock.mock.calls[0][0]({ preventDefault });
+      expect(preventDefault).toHaveBeenCalledOnce();
+    } else {
+      await fireEvent.click(screen.getByRole('button', { name: '关闭翻译窗' }));
+    }
     expect(invokeMock).toHaveBeenCalledWith('cancel_translate', { requestId });
+    expect(invokeMock).toHaveBeenCalledWith('dismiss_translation_window');
     emit('show-existing-translation');
-    expect(await screen.findByRole('textbox', { name: '原文' })).toHaveValue('A paragraph worth keeping.');
+    const recalledEditor = await screen.findByRole('textbox', { name: '原文' });
+    expect(recalledEditor).toHaveValue('A paragraph worth keeping.');
+    expect(recalledEditor).toHaveFocus();
     expect(screen.queryByTestId('translation-output')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '复制译文' })).not.toBeInTheDocument();
   });

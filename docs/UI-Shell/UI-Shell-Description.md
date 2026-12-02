@@ -35,6 +35,9 @@ Tauri creates the hidden translation window during startup and lazily creates th
   profile), so changing any translation setting makes the next press a new request.
 - `Esc` collapses the window, un-pinning first if pinned, and is ignored while an IME composition is
   active.
+- The close button and system close shortcut both stop a personal provider request and dismiss the
+  window. The same editable source is available on recall. On Linux, closing the last visible
+  window exits Aura when neither the tray nor a registered translation shortcut is available.
 - The footer keeps **取消翻译** visible while a personal provider is waiting or streaming. Cancelling
   keeps the editable source and restores any earlier completed translation from the same editor.
 - The bubble stays hidden between uses, but its last result remains mounted in memory until the next translation starts.

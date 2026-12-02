@@ -1743,8 +1743,17 @@ async fn dismiss_translation_window(window: WebviewWindow) -> Result<(), String>
     {
         let app = window.app_handle();
         if !linux_desktop::tray_available(app) && !is_window_visible(app, SETTINGS_WINDOW_LABEL) {
-            app.exit(0);
-            return Ok(());
+            let config = current_config(app);
+            let can_recall_by_shortcut = capabilities::native_shortcuts_supported()
+                && readiness::is_translation_ready(&config)
+                && [config.hotkey.as_str(), hotkey::default_hotkey()]
+                    .into_iter()
+                    .filter_map(|key| hotkey::parse_hotkey(key).ok())
+                    .any(|shortcut| app.global_shortcut().is_registered(shortcut));
+            if !can_recall_by_shortcut {
+                app.exit(0);
+                return Ok(());
+            }
         }
     }
     window.hide().map_err(|err| err.to_string())
