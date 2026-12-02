@@ -50,7 +50,7 @@ Language directionality is controlled by a system prompt: when `source_lang == "
 **Event protocol**
 - Emits `translation-chunk ({ request_id, content })` for each non-empty delta token
 - Emits `translation-done ({ request_id })` on completed translations or to acknowledge cancellation
-- Emits `translation-error ({ request_id, message })` on non-retryable failure, retry exhaustion, malformed SSE JSON, interrupted streams, or empty output
+- Emits `translation-error ({ request_id, message, http_status? })` on non-retryable failure, retry exhaustion, malformed SSE JSON, interrupted streams, or empty output. HTTP failures use the response status and a localized message.
 - Emits `translation-usage ({ request_id, usage })` when the provider supplies usage statistics
 - Emits `translation-retry ({ request_id, attempt })` before each retry attempt
 

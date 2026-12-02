@@ -179,35 +179,28 @@ pub async fn probe_provider(client: &Client, config: &AppConfig) -> ProviderProb
         };
     }
 
-    let status = response.status();
-    let raw_body = response.text().await.unwrap_or_default();
     ProviderProbeResult {
         ok: false,
-        message: match status {
-            StatusCode::UNAUTHORIZED => {
-                "认证失败。请检查当前服务商的 API Key。".to_string()
-            }
-            StatusCode::FORBIDDEN => {
-                "服务商拒绝了本次请求。请检查账号权限和模型访问权限。"
-                    .to_string()
-            }
-            StatusCode::TOO_MANY_REQUESTS => {
-                "服务商触发了限流。请稍等后重试。".to_string()
-            }
-            _ => {
-                let trimmed = raw_body.trim();
-                if trimmed.is_empty() {
-                    format!("服务商测试失败，HTTP {}。", status.as_u16())
-                } else {
-                    let preview = preview_body(trimmed, 160);
-                    format!(
-                        "服务商测试失败，HTTP {}：{}",
-                        status.as_u16(),
-                        preview
-                    )
-                }
-            }
-        },
+        message: provider_http_error_message(response.status()),
+    }
+}
+
+pub(super) fn provider_http_error_message(status: StatusCode) -> String {
+    match status {
+        StatusCode::UNAUTHORIZED => "认证失败。请检查当前服务商的 API Key。".to_owned(),
+        StatusCode::FORBIDDEN => "服务商拒绝了本次请求。请检查账号权限和模型访问权限。".to_owned(),
+        StatusCode::NOT_FOUND => "找不到翻译接口或模型。请检查 API 地址和模型 ID。".to_owned(),
+        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
+            "服务商无法处理本次请求。请检查模型 ID 和输入限制。".to_owned()
+        }
+        StatusCode::TOO_MANY_REQUESTS => "服务商触发了限流。请稍等后重试。".to_owned(),
+        _ if status.is_server_error() => {
+            format!("服务商暂时无法处理请求（HTTP {}）。请稍后重试。", status.as_u16())
+        }
+        _ => format!(
+            "服务商拒绝了请求（HTTP {}）。请检查服务设置后重试。",
+            status.as_u16()
+        ),
     }
 }
 
@@ -280,16 +273,6 @@ fn provider_label(provider: &Provider) -> &'static str {
         Provider::DeepSeek => "DeepSeek",
         Provider::OpenRouter => "OpenRouter",
         Provider::Ollama => "Ollama",
-    }
-}
-
-fn preview_body(body: &str, max_chars: usize) -> String {
-    let mut chars = body.chars();
-    let preview = chars.by_ref().take(max_chars).collect::<String>();
-    if chars.next().is_some() {
-        format!("{preview}...")
-    } else {
-        preview
     }
 }
 
@@ -397,7 +380,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn provider_probe_handles_multibyte_error_body_preview() {
+    async fn provider_probe_shows_the_status_without_the_raw_error_body() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/proxy/v2/chat/completions"))
@@ -412,7 +395,31 @@ mod tests {
 
         assert!(!result.ok);
         assert!(result.message.contains("HTTP 500"));
-        assert!(result.message.ends_with("..."));
+        assert!(!result.message.contains("错误错误"));
+    }
+
+    #[tokio::test]
+    async fn provider_probe_reports_authentication_without_waiting_for_the_error_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = deepseek_config();
+        config.api_base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut socket = accept_probe_request(listener).await;
+            socket
+                .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 40\r\n\r\n")
+                .await
+                .unwrap();
+            std::future::pending::<()>().await;
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+
+        let result =
+            tokio::time::timeout(Duration::from_secs(1), probe_provider(&client, &config)).await;
+
+        server.abort();
+        let result = result.expect("a completed status line should classify the error");
+        assert!(!result.ok);
+        assert_eq!(result.message, "认证失败。请检查当前服务商的 API Key。");
     }
 
     #[tokio::test]

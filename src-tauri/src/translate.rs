@@ -1,6 +1,7 @@
 use crate::{
     config::{AppConfig, Provider},
     history::TranslationUsage,
+    readiness::provider_http_error_message,
 };
 use futures_util::StreamExt;
 use reqwest::{
@@ -157,6 +158,8 @@ struct TranslationDonePayload {
 struct TranslationErrorPayload {
     request_id: u64,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    http_status: Option<u16>,
 }
 
 #[derive(Clone, Serialize)]
@@ -219,10 +222,21 @@ struct StreamCompletion {
     usage: Option<TranslationUsage>,
 }
 
+enum StreamFailure {
+    Http(StatusCode),
+    Other(String),
+}
+
+impl From<String> for StreamFailure {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
 trait TranslationEventSink {
     fn emit_chunk(&mut self, request_id: u64, content: String);
     fn emit_done(&mut self, request_id: u64);
-    fn emit_error(&mut self, request_id: u64, message: String);
+    fn emit_error(&mut self, payload: TranslationErrorPayload);
     fn emit_retry(&mut self, request_id: u64, attempt: u8);
     fn emit_usage(&mut self, _request_id: u64, _usage: TranslationUsage) {}
     fn notify_background_success(&mut self) {}
@@ -269,14 +283,8 @@ impl TranslationEventSink for TauriEventSink<'_> {
         self.emit("translation-done", TranslationDonePayload { request_id });
     }
 
-    fn emit_error(&mut self, request_id: u64, message: String) {
-        self.emit(
-            "translation-error",
-            TranslationErrorPayload {
-                request_id,
-                message,
-            },
-        );
+    fn emit_error(&mut self, payload: TranslationErrorPayload) {
+        self.emit("translation-error", payload);
     }
 
     fn emit_retry(&mut self, request_id: u64, attempt: u8) {
@@ -543,14 +551,14 @@ async fn translate_stream_with_sink<S: TranslationEventSink>(
             Ok(())
         }
         _ = tokio::time::sleep(retry_config.total_timeout) => {
-            Err(format!("Provider request timed out after {:?}", retry_config.total_timeout))
+            Err(format!("Provider request timed out after {:?}", retry_config.total_timeout).into())
         }
         result = stream_translation(sink, client, request, request_id, retry_config, &mut completion) => result,
     };
 
     let result = result.and_then(|()| {
         if !completion.cancelled && completion.translated_text.trim().is_empty() {
-            Err(EMPTY_TRANSLATION_ERROR.to_string())
+            Err(EMPTY_TRANSLATION_ERROR.to_owned().into())
         } else {
             Ok(())
         }
@@ -564,8 +572,18 @@ async fn translate_stream_with_sink<S: TranslationEventSink>(
             }
             Ok(completion)
         }
-        Err(message) => {
-            sink.emit_error(request_id, message.clone());
+        Err(failure) => {
+            let (message, http_status) = match failure {
+                StreamFailure::Http(status) => {
+                    (provider_http_error_message(status), Some(status.as_u16()))
+                }
+                StreamFailure::Other(message) => (message, None),
+            };
+            sink.emit_error(TranslationErrorPayload {
+                request_id,
+                message: message.clone(),
+                http_status,
+            });
             sink.notify_background_error(&message);
             Err(message)
         }
@@ -579,7 +597,7 @@ async fn stream_translation<S: TranslationEventSink>(
     request_id: u64,
     retry_config: RetryConfig,
     completion: &mut StreamCompletion,
-) -> Result<(), String> {
+) -> Result<(), StreamFailure> {
     let body = build_chat_request_body(&request);
     let url = request.provider.chat_completions_url(request.api_base_url);
     let mut attempt = 0;
@@ -594,19 +612,18 @@ async fn stream_translation<S: TranslationEventSink>(
             Ok(response) if response.status().is_success() => break response,
             Ok(response) => {
                 let status = response.status();
-                let error_body = response.text().await.unwrap_or_default();
-                let message = format!("API error ({}): {}", status, error_body);
+                let failure = StreamFailure::Http(status);
                 if !is_retryable_status(status) {
-                    return Err(message);
+                    return Err(failure);
                 }
-                message
+                failure
             }
             Err(error) => {
-                let message = describe_transport_error(&error);
+                let failure = StreamFailure::Other(describe_transport_error(&error));
                 if !is_retryable_transport_error(&error) {
-                    return Err(message);
+                    return Err(failure);
                 }
-                message
+                failure
             }
         };
 
@@ -657,7 +674,7 @@ async fn stream_translation<S: TranslationEventSink>(
                     }
 
                     if let Some(message) = update.finish_failure {
-                        return Err(message.to_string());
+                        return Err(message.to_owned().into());
                     }
 
                     // Keep reading after a normal stop for any final usage.
@@ -675,7 +692,7 @@ async fn stream_translation<S: TranslationEventSink>(
     if stopped {
         Ok(())
     } else {
-        Err("Stream error: provider stream ended without a completion signal".to_string())
+        Err("Stream error: provider stream ended without a completion signal".to_owned().into())
     }
 }
 
@@ -904,9 +921,9 @@ impl TranslationEventSink for CollectingSink {
 
     fn emit_done(&mut self, _request_id: u64) {}
 
-    fn emit_error(&mut self, _request_id: u64, message: String) {
+    fn emit_error(&mut self, payload: TranslationErrorPayload) {
         if self.error.is_none() {
-            self.error = Some(message);
+            self.error = Some(payload.message);
         }
     }
 
@@ -1118,6 +1135,7 @@ mod tests {
     #[derive(Default)]
     struct TestSink {
         events: Vec<CapturedEvent>,
+        http_status: Option<u16>,
     }
 
     impl TranslationEventSink for TestSink {
@@ -1129,8 +1147,9 @@ mod tests {
             self.events.push(CapturedEvent::Done);
         }
 
-        fn emit_error(&mut self, _request_id: u64, message: String) {
-            self.events.push(CapturedEvent::Error(message));
+        fn emit_error(&mut self, payload: TranslationErrorPayload) {
+            self.http_status = payload.http_status;
+            self.events.push(CapturedEvent::Error(payload.message));
         }
 
         fn emit_retry(&mut self, _request_id: u64, attempt: u8) {
@@ -1173,7 +1192,7 @@ mod tests {
         )
     }
 
-    async fn accept_translation_request(listener: TcpListener) -> BufReader<TcpStream> {
+    async fn accept_translation_request(listener: &TcpListener) -> BufReader<TcpStream> {
         let (socket, _) = listener.accept().await.unwrap();
         let mut socket = BufReader::new(socket);
         let mut content_length = 0;
@@ -1401,7 +1420,7 @@ mod tests {
         let emoji_split = body.find('🌿').unwrap() + 2;
 
         let server = tokio::spawn(async move {
-            let mut socket = accept_translation_request(listener).await;
+            let mut socket = accept_translation_request(&listener).await;
             socket
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
                 .await
@@ -1582,15 +1601,104 @@ mod tests {
         )
         .await;
 
-        assert!(result.is_err());
+        assert_eq!(
+            result.err().expect("401 should fail"),
+            "认证失败。请检查当前服务商的 API Key。"
+        );
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 1);
         assert_eq!(sink.events.len(), 1);
+        assert_eq!(sink.http_status, Some(401));
         assert!(matches!(sink.events[0], CapturedEvent::Error(_)));
         assert!(!sink
             .events
             .iter()
             .any(|event| matches!(event, CapturedEvent::Retry(_))));
+    }
+
+    #[tokio::test]
+    async fn translation_reports_authentication_without_waiting_for_the_error_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut socket = accept_translation_request(&listener).await;
+            socket
+                .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 40\r\n\r\n")
+                .await
+                .unwrap();
+            std::future::pending::<()>().await;
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            run_request_with_client(
+                &api_base_url,
+                &Provider::Ollama,
+                "",
+                RetryConfig::default(),
+                client,
+            ),
+        )
+        .await;
+
+        server.abort();
+        let (sink, result) = result.expect("a completed status line should classify the error");
+        let message = result.err().expect("401 should fail");
+        assert_eq!(message, "认证失败。请检查当前服务商的 API Key。");
+        assert_eq!(sink.events, vec![CapturedEvent::Error(message)]);
+        assert_eq!(sink.http_status, Some(401));
+    }
+
+    #[tokio::test]
+    async fn retries_a_server_error_without_waiting_for_the_error_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut first = accept_translation_request(&listener).await;
+            first
+                .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 40\r\n\r\n")
+                .await
+                .unwrap();
+
+            let mut retry = accept_translation_request(&listener).await;
+            let body = sse_body("重试成功");
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            retry.write_all(response.as_bytes()).await.unwrap();
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            run_request_with_client(
+                &api_base_url,
+                &Provider::Ollama,
+                "",
+                RetryConfig {
+                    base_retry_ms: 1,
+                    ..RetryConfig::default()
+                },
+                client,
+            ),
+        )
+        .await;
+
+        if result.is_err() {
+            server.abort();
+        }
+        let (sink, result) = result.expect("the first error body must not delay the retry");
+        server.await.unwrap();
+        assert_eq!(result.unwrap().translated_text, "重试成功");
+        assert_eq!(
+            sink.events,
+            vec![
+                CapturedEvent::Retry(1),
+                CapturedEvent::Chunk("重试成功".into()),
+                CapturedEvent::Done,
+            ]
+        );
     }
 
     #[tokio::test]
@@ -1674,30 +1782,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancellation_releases_an_incomplete_http_error_body() {
+    async fn cancellation_stops_the_retry_after_closing_an_incomplete_http_error_body() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api_base_url = format!("http://{}", listener.local_addr().unwrap());
-        let (body_started_tx, body_started_rx) = oneshot::channel();
+        let (response_closed_tx, response_closed_rx) = oneshot::channel();
         let server = tokio::spawn(async move {
-            let mut socket = accept_translation_request(listener).await;
+            let mut socket = accept_translation_request(&listener).await;
             socket
                 .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 40\r\n\r\nretry")
                 .await
                 .unwrap();
-            body_started_tx.send(()).unwrap();
-
             // Keep the body incomplete and check whether the client releases the connection.
             match socket.read(&mut [0]).await {
                 Ok(0) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
                 outcome => panic!("expected the client to close the error response: {outcome:?}"),
             }
+            response_closed_tx.send(()).unwrap();
         });
         let (cancel_tx, cancel_rx) = oneshot::channel();
         let cancel = async move {
-            body_started_rx.await.unwrap();
-            // Let reqwest enter the body read after the response headers arrive.
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            response_closed_rx.await.unwrap();
             cancel_tx.send(()).unwrap();
         };
         let client = Client::builder().no_proxy().build().unwrap();
@@ -1708,17 +1813,20 @@ mod tests {
             cancel_rx,
             test_request(&api_base_url, &Provider::Ollama, ""),
             7,
-            RetryConfig::default(),
+            RetryConfig {
+                base_retry_ms: 1_000,
+                ..RetryConfig::default()
+            },
         );
 
         let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
             tokio::join!(translation, cancel)
         })
         .await
-        .expect("cancellation should stop the incomplete body read");
+        .expect("cancellation should stop the wait before retry");
 
         assert!(result.unwrap().cancelled);
-        assert_eq!(sink.events, vec![CapturedEvent::Done]);
+        assert_eq!(sink.events, vec![CapturedEvent::Retry(1), CapturedEvent::Done]);
         tokio::time::timeout(Duration::from_secs(2), server)
             .await
             .expect("the HTTP connection should close")

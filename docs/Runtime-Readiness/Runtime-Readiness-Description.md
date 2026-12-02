@@ -31,7 +31,7 @@ to open Settings. Linux also opens Settings when the tray is unavailable.
 - `can_translate_now`: boolean shorthand for `level == Ready`
 - `checklist`: four `RuntimeChecklistItem` records (provider, base_url, model, api_key), each with a `code`, a localised `label`, and an `ok` boolean
 
-`probe_provider(client, config)` sends a minimal non-streaming POST to `{api_base_url}/chat/completions` with `max_tokens: 4` and a `"ping"` message. It returns `ok: false` before making a request if the base URL, model, or required API key is missing. A successful HTTP status must include a JSON chat completion with a message object and no provider error. The body limit is 256 KiB for successful HTTP responses. For HTTP errors, 401 reports an authentication failure, 403 reports a permissions issue, 429 reports a rate limit, and other statuses show up to 160 characters of the response body when available.
+`probe_provider(client, config)` sends a minimal non-streaming POST to `{api_base_url}/chat/completions` with `max_tokens: 4` and a `"ping"` message. It returns `ok: false` before making a request if the base URL, model, or required API key is missing. A successful HTTP status must include a JSON chat completion with a message object and no provider error. The body limit is 256 KiB for successful HTTP responses. HTTP errors use the same status-based messages as translation requests. For example, 401 points to the API key and 404 points to the API address or model.
 
 ### Capabilities
 
@@ -53,7 +53,7 @@ to open Settings. Linux also opens Settings when the tray is unavailable.
   - Checks preconditions before making any network call
   - Returns structured `ok` + `message` result
   - Adds `HTTP-Referer` and `X-Title` headers for OpenRouter requests
-  - Truncates raw error bodies at 160 characters (multibyte-safe via `chars()` iterator)
+  - Reports HTTP errors from the status as soon as the headers arrive
 
 ## Architecture
 
