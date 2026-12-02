@@ -490,7 +490,7 @@ async fn translate_stream_with_sink<S: TranslationEventSink>(
     }?;
 
     let mut stream = response.bytes_stream();
-    let mut buffer = String::new();
+    let mut buffer = Vec::new();
 
     loop {
         tokio::select! {
@@ -524,20 +524,17 @@ async fn translate_stream_with_sink<S: TranslationEventSink>(
                             }
                         };
 
-                        // Normalize line endings: proxies may send \r\n
-                        let text = String::from_utf8_lossy(&chunk).replace('\r', "");
-                        buffer.push_str(&text);
-
-                        // SSE format: each line starts with "data: "
-                        while let Some(pos) = buffer.find('\n') {
-                            let line = buffer[..pos].trim().to_string();
-                            buffer = buffer[pos + 1..].to_string();
-
-                            if line.is_empty() {
-                                continue;
+                        // HTTP chunks can split UTF-8 characters. Assemble complete SSE lines
+                        // as bytes and normalize CRLF before decoding.
+                        buffer.extend(chunk.iter().copied().filter(|byte| *byte != b'\r'));
+                        let mut processed = 0;
+                        for bytes in buffer.split_inclusive(|byte| *byte == b'\n') {
+                            if !bytes.ends_with(b"\n") {
+                                break;
                             }
-
-                            match parse_sse_line(&line) {
+                            processed += bytes.len();
+                            let line = String::from_utf8_lossy(bytes);
+                            match parse_sse_line(line.trim()) {
                                 Ok(SseLine::Ignore) => {}
                                 Ok(SseLine::Done) => {
                                     sink.emit_done(request_id);
@@ -569,6 +566,7 @@ async fn translate_stream_with_sink<S: TranslationEventSink>(
                                 }
                             }
                         }
+                        buffer.drain(..processed);
                     }
                     None => {
                         // Stream ended without [DONE] sentinel
@@ -914,6 +912,8 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex as StdMutex};
     use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
     use tokio::sync::oneshot;
     use wiremock::{
         matchers::{header, method, path},
@@ -1114,6 +1114,84 @@ mod tests {
                 contents: vec!["ok".to_string()],
                 usage: None,
             })
+        );
+    }
+
+    #[tokio::test]
+    async fn preserves_multibyte_translation_split_between_http_chunks() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_base_url = format!("http://{}", listener.local_addr().unwrap());
+        let expected = "你好，🌿";
+        let body = sse_body(expected).replace('\n', "\r\n");
+        let chinese_split = body.find('你').unwrap() + 1;
+        let emoji_split = body.find('🌿').unwrap() + 2;
+
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut content_length = 0;
+            let mut header = String::new();
+            loop {
+                assert!(socket.read_line(&mut header).await.unwrap() > 0);
+                if header == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse().unwrap();
+                    }
+                }
+                header.clear();
+            }
+            socket
+                .read_exact(&mut vec![0; content_length])
+                .await
+                .unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+                .await
+                .unwrap();
+            // HTTP framing forces both boundaries inside a character without timing assumptions.
+            let body = body.as_bytes();
+            for chunk in [
+                &body[..chinese_split],
+                &body[chinese_split..emoji_split],
+                &body[emoji_split..],
+            ] {
+                socket
+                    .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                    .await
+                    .unwrap();
+                socket.write_all(chunk).await.unwrap();
+                socket.write_all(b"\r\n").await.unwrap();
+            }
+            socket.write_all(b"0\r\n\r\n").await.unwrap();
+        });
+
+        let (sink, result) = run_request_with_client(
+            &api_base_url,
+            &Provider::Ollama,
+            "",
+            RetryConfig {
+                max_retries: 0,
+                base_retry_ms: 1,
+            },
+            Client::builder()
+                .no_proxy()
+                .http1_only()
+                .timeout(Duration::from_secs(3))
+                .build()
+                .unwrap(),
+        )
+        .await;
+
+        server.await.unwrap();
+        let result = result.expect("valid SSE should complete");
+        assert!(!result.cancelled);
+        assert_eq!(result.translated_text, expected);
+        assert_eq!(
+            sink.events,
+            vec![CapturedEvent::Chunk(expected.into()), CapturedEvent::Done]
         );
     }
 
