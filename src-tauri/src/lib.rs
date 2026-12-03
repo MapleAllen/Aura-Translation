@@ -233,6 +233,7 @@ fn translation_window_lifetime(window: &WebviewWindow) -> Option<WindowLifetime>
 struct WindowHandoff {
     window: WebviewWindow,
     lifetime: WindowLifetime,
+    created: bool,
 }
 
 #[derive(Clone)]
@@ -1517,6 +1518,7 @@ async fn ensure_window(app: &AppHandle, label: &str) -> Result<WindowHandoff, St
         return Ok(WindowHandoff {
             window,
             lifetime: WindowLifetime::new(window_state),
+            created: false,
         });
     }
 
@@ -1554,6 +1556,7 @@ async fn ensure_window(app: &AppHandle, label: &str) -> Result<WindowHandoff, St
     Ok(WindowHandoff {
         window,
         lifetime: WindowLifetime::new(window_state),
+        created: true,
     })
 }
 
@@ -2183,6 +2186,13 @@ async fn recall_translation_window(app: &AppHandle, handoff: WindowHandoff) -> R
     let window = &handoff.window;
 
     let config = current_config(app);
+    #[cfg(target_os = "linux")]
+    if handoff.created && (!config.window_pinned || config.pinned_translation_placement.is_none()) {
+        let _ = window.set_size(LogicalSize::new(
+            DEFAULT_TRANSLATION_WIDTH,
+            TRANSLATION_EDITOR_HEIGHT,
+        ));
+    }
     let runtime = app.state::<RuntimeState>().inner().clone();
     if let Err(err) = prepare_translation_window_for_recall(window, &config, &runtime).await {
         emit_daemon_error(app, "translation-window-recall-failed", err, true);
@@ -2192,7 +2202,12 @@ async fn recall_translation_window(app: &AppHandle, handoff: WindowHandoff) -> R
     // window that never appeared still contributed a fast, passing sample.
     match show_and_focus_translation_window(window) {
         Ok(()) => {
-            trace_ui_event(app, "window-shown:translation-recall");
+            let marker = if handoff.created {
+                "window-show:translation-empty"
+            } else {
+                "window-shown:translation-recall"
+            };
+            trace_ui_event(app, marker);
         }
         Err(err) => {
             let message = format!("Failed to show the translation window: {err}");
@@ -2202,65 +2217,14 @@ async fn recall_translation_window(app: &AppHandle, handoff: WindowHandoff) -> R
     }
 
     if !wait_for_window(app, &handoff, "translation-window-ui-timeout").await
-        || !handoff.emit("show-existing-translation", (), None).await?
+        || !handoff
+            .emit_when("show-existing-translation", (), None, |visible| visible)
+            .await?
     {
         return Err("翻译浮窗已关闭或未能完成初始化。".to_owned());
     }
 
     Ok(())
-}
-
-/// Opens the translation window in an empty, directly editable state.
-///
-/// This replaces the previous split behaviour where automatic mode recalled a stale window and
-/// manual mode emitted a `hotkey-empty-clipboard` error. Both modes now land on one editable
-/// empty state, matching the documented contract.
-async fn show_empty_translation_window(app: AppHandle) {
-    let handoff = match ensure_window(&app, TRANSLATION_WINDOW_LABEL).await {
-        Ok(window) => window,
-        Err(err) => {
-            emit_daemon_error(&app, "translation-window-create-failed", err, false);
-            return;
-        }
-    };
-    let window = &handoff.window;
-
-    let config = current_config(&app);
-    #[cfg(target_os = "linux")]
-    if config.pinned_translation_placement.is_none() || !config.window_pinned {
-        let _ = window.set_size(LogicalSize::new(
-            DEFAULT_TRANSLATION_WIDTH,
-            TRANSLATION_EDITOR_HEIGHT,
-        ));
-    }
-    let runtime = app.state::<RuntimeState>().inner().clone();
-    if let Err(err) = prepare_translation_window_for_recall(window, &config, &runtime).await {
-        emit_daemon_error(&app, "translation-window-recall-failed", err, true);
-    }
-
-    if let Err(err) = show_and_focus_translation_window(window) {
-        emit_daemon_error(
-            &app,
-            "translation-window-show-failed",
-            err.to_string(),
-            true,
-        );
-        return;
-    }
-    trace_ui_event(&app, "window-show:translation-empty");
-
-    if !wait_for_window(&app, &handoff, "translation-window-ui-timeout").await {
-        return;
-    }
-
-    if let Err(err) = handoff_empty_translation(&handoff, &runtime, false).await {
-        emit_daemon_error(
-            &app,
-            "translation-window-emit-failed",
-            err.to_string(),
-            true,
-        );
-    }
 }
 
 #[derive(Clone, Serialize)]
@@ -2387,11 +2351,7 @@ async fn handle_tray_primary_action(app: AppHandle) {
         return;
     }
 
-    if app.get_webview_window(TRANSLATION_WINDOW_LABEL).is_none() {
-        show_empty_translation_window(app).await;
-    } else {
-        show_existing_translation_window(app).await;
-    }
+    show_existing_translation_window(app).await;
 }
 
 #[tauri::command]
@@ -2411,7 +2371,12 @@ async fn open_translation_editor(
         let lifetime =
             translation_window_lifetime(&window).ok_or_else(|| "翻译浮窗已关闭。".to_owned())?;
         trace_ui_event(&app, "recall-requested");
-        recall_translation_window(&app, WindowHandoff { window, lifetime }).await?;
+        let handoff = WindowHandoff {
+            window,
+            lifetime,
+            created: false,
+        };
+        recall_translation_window(&app, handoff).await?;
         // Hiding the settings window lets Wayland move keyboard focus to the visible editor.
         settings_window.hide().map_err(|err| err.to_string())
     } else {
@@ -2435,7 +2400,12 @@ async fn start_new_translation(
     let lifetime =
         current_window_lifetime(&window).ok_or_else(|| "翻译浮窗已关闭。".to_string())?;
     invalidate_translation_blur(&window);
-    handoff_empty_translation(&WindowHandoff { window, lifetime }, runtime.inner(), true)
+    let handoff = WindowHandoff {
+        window,
+        lifetime,
+        created: false,
+    };
+    handoff_empty_translation(&handoff, runtime.inner(), true)
         .await
         .map_err(|err| format!("无法打开空白翻译编辑器：{err}"))
 }
@@ -2841,6 +2811,10 @@ async fn handle_hotkey_pressed(app: AppHandle) {
         show_guest_trial_window(app).await;
         return;
     }
+    if !interaction::is_ready(&config) {
+        show_settings_window(app).await;
+        return;
+    }
     let handoff = match ensure_window(&app, TRANSLATION_WINDOW_LABEL).await {
         Ok(window) => window,
         Err(err) => {
@@ -2851,13 +2825,9 @@ async fn handle_hotkey_pressed(app: AppHandle) {
 
     let clipboard_text = app.clipboard().read_text().unwrap_or_default();
     let trimmed = clipboard_text.trim().to_string();
-    let ready = interaction::is_ready(&config);
-    let candidate_identity = interaction::RequestIdentity::from_config(&trimmed, &config);
-
-    // A blank clipboard opens the editor without reserving a request or replacing any pending
-    // translation. Non-empty input keeps its reservation between decision and dispatch.
-    let wants_reservation = ready && !trimmed.is_empty();
+    let wants_reservation = !trimmed.is_empty();
     let ticket = if wants_reservation {
+        let candidate_identity = interaction::RequestIdentity::from_config(&trimmed, &config);
         match reserve_request_identity(
             &app,
             candidate_identity,
@@ -2879,17 +2849,10 @@ async fn handle_hotkey_pressed(app: AppHandle) {
     let outcome = interaction::decide_hotkey(interaction::HotkeyContext {
         window_visible: matches!(handoff.window.is_visible(), Ok(true)),
         clipboard_empty: trimmed.is_empty(),
-        ready,
         matches_last_request: wants_reservation && ticket.is_none(),
     });
 
     match outcome {
-        interaction::HotkeyOutcome::Unavailable => {
-            show_settings_window(app).await;
-        }
-        interaction::HotkeyOutcome::ShowEmptyState => {
-            show_empty_translation_window(app).await;
-        }
         interaction::HotkeyOutcome::Collapse => {
             // Collapsing must not cancel in-flight work: the request finishes quietly.
             invalidate_translation_blur(&handoff.window);
@@ -2900,7 +2863,8 @@ async fn handle_hotkey_pressed(app: AppHandle) {
             }
         }
         interaction::HotkeyOutcome::Recall => {
-            show_existing_translation_window(app).await;
+            trace_ui_event(&app, "recall-requested");
+            let _ = recall_translation_window(&app, handoff).await;
         }
         interaction::HotkeyOutcome::TranslateNew => {
             // `trigger_translation` releases the reservation itself if the request never reaches

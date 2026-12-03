@@ -859,7 +859,7 @@
           if (guestMode) await openFreshEditor();
           else {
             showBubble();
-            if (editorOpen) await openEditor();
+            if (editorOpen || appState === 'idle') await openEditor();
             scheduleAutoSize();
           }
         }),

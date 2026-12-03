@@ -74,8 +74,6 @@ pub struct HotkeyContext {
     pub window_visible: bool,
     /// Whether the clipboard holds no usable text after trimming.
     pub clipboard_empty: bool,
-    /// Whether the configuration is complete enough to attempt a translation.
-    pub ready: bool,
     /// Whether the clipboard identity equals the last dispatched request identity.
     pub matches_last_request: bool,
 }
@@ -85,14 +83,10 @@ pub struct HotkeyContext {
 pub enum HotkeyOutcome {
     /// New text: cancel any in-flight request and translate this text.
     TranslateNew,
-    /// Same request and the window is visible: collapse it, leaving in-flight work running.
+    /// Collapse the visible popup without interrupting its current work.
     Collapse,
-    /// Same request and the window is hidden: bring the existing result back without re-requesting.
+    /// Open the hidden popup without starting another request.
     Recall,
-    /// Nothing usable on the clipboard: open an empty state that accepts direct input.
-    ShowEmptyState,
-    /// Configuration is incomplete: route the user to setup instead of failing a request.
-    Unavailable,
 }
 
 /// Decides what a hotkey press means.
@@ -100,15 +94,7 @@ pub enum HotkeyOutcome {
 /// Both automatic and manual modes share this one decision, which is what makes the documented
 /// behaviour ("press again to recall or hide") true in both.
 pub fn decide_hotkey(ctx: HotkeyContext) -> HotkeyOutcome {
-    if !ctx.ready {
-        return HotkeyOutcome::Unavailable;
-    }
-
-    if ctx.clipboard_empty {
-        return HotkeyOutcome::ShowEmptyState;
-    }
-
-    if ctx.matches_last_request {
+    if ctx.clipboard_empty || ctx.matches_last_request {
         return if ctx.window_visible {
             HotkeyOutcome::Collapse
         } else {
@@ -251,13 +237,11 @@ mod tests {
     fn context(
         window_visible: bool,
         clipboard_empty: bool,
-        ready: bool,
         matches_last_request: bool,
     ) -> HotkeyContext {
         HotkeyContext {
             window_visible,
             clipboard_empty,
-            ready,
             matches_last_request,
         }
     }
@@ -265,7 +249,7 @@ mod tests {
     #[test]
     fn new_text_translates() {
         assert_eq!(
-            decide_hotkey(context(false, false, true, false)),
+            decide_hotkey(context(false, false, false)),
             HotkeyOutcome::TranslateNew
         );
     }
@@ -274,7 +258,7 @@ mod tests {
     fn same_text_with_visible_window_collapses_without_requesting() {
         // The core P0 rule: repeating the hotkey must not issue a second paid request.
         assert_eq!(
-            decide_hotkey(context(true, false, true, true)),
+            decide_hotkey(context(true, false, true)),
             HotkeyOutcome::Collapse
         );
     }
@@ -282,29 +266,20 @@ mod tests {
     #[test]
     fn same_text_with_hidden_window_recalls_without_requesting() {
         assert_eq!(
-            decide_hotkey(context(false, false, true, true)),
+            decide_hotkey(context(false, false, true)),
             HotkeyOutcome::Recall
         );
     }
 
     #[test]
-    fn empty_clipboard_opens_an_editable_empty_state() {
+    fn empty_clipboard_collapses_or_recalls_without_replacing_the_popup() {
         assert_eq!(
-            decide_hotkey(context(false, true, true, false)),
-            HotkeyOutcome::ShowEmptyState
-        );
-    }
-
-    #[test]
-    fn incomplete_setup_routes_to_setup_before_anything_else() {
-        // Even with a matching identity, an unusable configuration must not attempt a request.
-        assert_eq!(
-            decide_hotkey(context(true, false, false, true)),
-            HotkeyOutcome::Unavailable
+            decide_hotkey(context(true, true, false)),
+            HotkeyOutcome::Collapse
         );
         assert_eq!(
-            decide_hotkey(context(false, true, false, false)),
-            HotkeyOutcome::Unavailable
+            decide_hotkey(context(false, true, false)),
+            HotkeyOutcome::Recall
         );
     }
 

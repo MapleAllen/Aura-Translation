@@ -108,22 +108,26 @@ describe('translation window empty entry', () => {
     });
   });
 
-  it('opens an editable input when the clipboard was empty', async () => {
-    // Regression: this event used to clear both source fields, and the composer was derived from
-    // their presence, so the window opened with only a hint and no way to type anything.
+  it('focuses an empty editor on first recall and keeps the typed draft on later recalls', async () => {
     render(TranslationWindowView);
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith('mark_ui_ready'));
 
-    // Let the mount-time listeners register.
-    await screen.findByTestId('popup-status-bar');
-    await vi.waitFor(() => {
-      expect(registered.some((entry) => entry.event === 'show-empty-translation')).toBe(true);
-    });
+    emit('show-existing-translation');
 
-    emit('show-empty-translation');
-
-    const textarea = await screen.findByPlaceholderText('在这里输入或修改原文');
-    expect(textarea).toBeInTheDocument();
+    const textarea = await screen.findByRole('textbox', { name: '原文' });
     expect(textarea).toHaveValue('');
+    await vi.waitFor(() => expect(textarea).toHaveFocus());
+
+    const draft = 'Unsent first line.\n\nUnsent second paragraph. ';
+    await fireEvent.input(textarea, { target: { value: draft } });
+    emit('translation-soft-collapsed');
+    await tick();
+    textarea.blur();
+    emit('show-existing-translation');
+
+    await vi.waitFor(() => expect(textarea).toHaveFocus());
+    expect(textarea).toHaveValue(draft);
+    expect(invokeMock.mock.calls.some(([command]) => command === 'translate_text')).toBe(false);
   });
 
   it('blocks a late automatic trigger before the visible blank editor publishes protection', async () => {

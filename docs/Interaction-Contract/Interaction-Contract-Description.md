@@ -46,20 +46,18 @@ the current saved configuration.
 ### Hotkey decision
 
 `decide_hotkey(HotkeyContext) -> HotkeyOutcome` is the single decision point for both automatic and
-manual modes. `HotkeyContext` carries `window_visible`, `clipboard_empty`, `ready`, and
+manual modes. `HotkeyContext` carries `window_visible`, `clipboard_empty`, and
 `matches_last_request`.
 
 | Context | Outcome | Effect |
 |---|---|---|
-| Configuration incomplete | `Unavailable` | Open Settings |
-| Clipboard empty | `ShowEmptyState` | Open an editable empty state |
-| Same identity, window visible | `Collapse` | Hide the window; in-flight work keeps running |
-| Same identity, window hidden | `Recall` | Show the existing result |
+| Clipboard empty or same identity, window visible | `Collapse` | Hide the window and leave in-flight work running |
+| Clipboard empty or same identity, window hidden | `Recall` | Show the current draft or result, or open an empty editor on first use |
 | New text | `TranslateNew` | Dispatch a request |
 
-The ordering is deliberate: readiness and an empty clipboard are resolved before identity, so an
-unusable configuration never attempts a request and an empty clipboard never reports a spurious
-"same request".
+The hotkey opens Settings if the provider is unconfigured, unless guest trial is available. It
+checks readiness before opening the translation window. A blank clipboard controls only the
+popup and leaves the current request identity intact.
 
 Only `TranslateNew` may lead to a network request. `Collapse` and `Recall` cannot reach
 `trigger_translation()`, which is what makes the documented "press again to recall or hide"

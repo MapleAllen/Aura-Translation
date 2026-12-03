@@ -29,10 +29,9 @@ during initialization abandons the handoff and frees its reservation.
 - New translations are triggered by:
   - the global hotkey, in both automatic and manual modes
   - clipboard changes while automatic translation is on
-- The hotkey outcome is decided once, in `interaction::decide_hotkey()`, for both modes: new text
-  translates, the same text collapses a visible window or recalls a hidden one, an empty clipboard
-  opens an editable empty state, and an incomplete configuration routes to Settings. Collapsing and
-  recalling never issue a request.
+- `interaction::decide_hotkey()` handles the hotkey in both modes. New text starts a translation.
+  An empty clipboard or the same request hides a visible popup or recalls a hidden one. The first
+  recall with an empty clipboard opens an editor. An incomplete configuration opens Settings.
 - Reuse is keyed on the full request identity (text, language direction, provider, model, base URL,
   profile), so changing any translation setting makes the next press a new request.
 - `Esc` collapses the window, un-pinning first if pinned, and is ignored while an IME composition is

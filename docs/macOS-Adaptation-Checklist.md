@@ -75,7 +75,8 @@ These cover the M1 behaviour contract. The counter-based rows are driven by
     and confirm the text copied while it was off is not translated.
 16. Change the language direction or model, then press the hotkey on the same text: a new request is
     issued, because reuse is keyed on the full request identity.
-17. Press the hotkey with an empty clipboard: an editable empty state opens instead of an error.
+17. With an empty clipboard, press the hotkey to hide the popup, then press it again to recall the
+    result. On a fresh launch with an empty clipboard, the hotkey opens and focuses an editor.
 18. Switch macOS to dark appearance and confirm both windows follow it with no white panels left.
 19. Confirm text renders in the system font (SF Pro / PingFang) rather than a Windows-first stack.
 20. Resize the translation window by dragging, then let content stream: the window keeps the chosen
