@@ -1,0 +1,41 @@
+# Dependencies
+/node_modules/
+
+# SvelteKit build output
+/build
+/dist
+/.svelte-kit
+/package
+/coverage
+
+# Vite
+vite.config.js.timestamp-*
+vite.config.ts.timestamp-*
+*.local
+
+# Release artifacts and local evidence
+/artifacts/
+/scripts/release/__pycache__/
+
+# User configuration and local environment
+aura-config.json
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+npm-debug.log*
+
+# OS
+.DS_Store
+**/.DS_Store
+Thumbs.db
+
+# Release signing keys and local test data
+*.key
+*.pem
+*.pfx
+*.p12
+*.sig
+*.key.pub

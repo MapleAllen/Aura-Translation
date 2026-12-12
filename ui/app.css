@@ -1,0 +1,380 @@
+@import "tailwindcss";
+
+/*
+ * Light appearance is the default. The dark block below re-declares the same custom properties on
+ * :root, which cascades into every utility that references them, so both appearances resolve from
+ * one semantic palette (see ui/lib/theme.ts).
+ */
+@theme {
+  --color-aura-bg: #eef3f2;
+  --color-aura-glass: #fffefa;
+  --color-aura-glass-hover: #ffffff;
+  --color-aura-border: rgba(29, 62, 67, 0.12);
+  --color-aura-border-accent: rgba(8, 121, 132, 0.36);
+  --color-aura-accent: #087984;
+  --color-aura-action: #087984;
+  --color-aura-action-hover: #06626c;
+  --color-aura-accent-soft: rgba(8, 121, 132, 0.1);
+  --color-aura-accent-glow: rgba(8, 121, 132, 0.18);
+  --color-aura-text: #173238;
+  --color-aura-text-dim: #52676b;
+  --color-aura-text-muted: #576e70;
+  --color-aura-surface-strong: #ffffff;
+  --color-aura-surface-soft: #f3f7f5;
+  --color-aura-shadow: rgba(26, 61, 65, 0.15);
+  --color-aura-focus-ring: rgba(8, 121, 132, 0.2);
+  --color-aura-success: #137564;
+  --color-aura-error: #b43f4e;
+  --color-aura-danger-surface: #fff8f9;
+  --color-aura-warning: #916516;
+  --color-aura-warning-surface: #fff8e8;
+  --color-aura-warning-border: #e7cc8f;
+  /* System-first stacks: macOS resolves to SF Pro and PingFang. */
+  --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', 'Helvetica Neue', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Noto Sans SC', sans-serif;
+  --font-body: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'Helvetica Neue', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Noto Sans SC', sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, NSimSun, '新宋体', 'Noto Sans Mono CJK SC', monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-aura-bg: #172427;
+    --color-aura-glass: #1d2b2e;
+    --color-aura-glass-hover: #293a3e;
+    --color-aura-border: rgba(203, 232, 228, 0.15);
+    --color-aura-border-accent: rgba(81, 208, 207, 0.46);
+    --color-aura-accent: #49c9c7;
+    --color-aura-action: #096e77;
+    --color-aura-action-hover: #087b81;
+    --color-aura-accent-soft: rgba(73, 201, 199, 0.15);
+    --color-aura-accent-glow: rgba(73, 201, 199, 0.24);
+    --color-aura-text: #eef7f3;
+    --color-aura-text-dim: #bdcfcd;
+    --color-aura-text-muted: #90aaa8;
+    --color-aura-surface-strong: #263639;
+    --color-aura-surface-soft: #203034;
+    --color-aura-shadow: rgba(0, 0, 0, 0.45);
+    --color-aura-focus-ring: rgba(73, 201, 199, 0.3);
+    --color-aura-success: #60d4ae;
+    --color-aura-error: #ff8a95;
+    --color-aura-danger-surface: #3a2529;
+    --color-aura-warning: #e8bd72;
+    --color-aura-warning-surface: #3a3122;
+    --color-aura-warning-border: #6b5730;
+  }
+}
+
+html, body {
+  background: transparent;
+  font-family: var(--font-body);
+  color: var(--color-aura-text);
+  overflow: hidden;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button, input, select, option, textarea {
+  font: inherit;
+}
+
+.aura-passage {
+  unicode-bidi: plaintext;
+  text-align: start;
+  user-select: text;
+}
+
+.aura-window-shell {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  padding: 0;
+  overflow: hidden;
+}
+
+.aura-glass-panel {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--color-aura-border);
+  /* Matches the corner radius macOS uses for floating panels. */
+  border-radius: 10px;
+  background: var(--color-aura-glass);
+  box-shadow: 0 14px 30px var(--color-aura-shadow);
+  color: var(--color-aura-text);
+}
+
+.aura-section-title {
+  font-family: var(--font-display);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--color-aura-text-muted);
+  text-transform: uppercase;
+}
+
+.aura-console-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: 2.15rem;
+  padding: 0.45rem 0.8rem;
+  border: 1px solid var(--color-aura-border);
+  border-radius: 8px;
+  background: var(--color-aura-surface-strong);
+  color: var(--color-aura-text-dim);
+  box-shadow: 0 1px 0 rgba(24, 39, 56, 0.03);
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease,
+    opacity 150ms ease;
+}
+
+.aura-console-button:hover {
+  border-color: var(--color-aura-border-accent);
+  background: var(--color-aura-glass-hover);
+  color: var(--color-aura-text);
+  box-shadow: 0 4px 12px rgba(24, 39, 56, 0.06);
+}
+
+.aura-console-button:focus-visible,
+.aura-console-icon-button:focus-visible,
+.aura-console-input:focus-visible,
+.aura-console-select:focus-visible,
+.aura-console-textarea:focus-visible {
+  outline: none;
+  border-color: var(--color-aura-accent);
+  box-shadow: 0 0 0 3px var(--color-aura-focus-ring);
+}
+
+.aura-console-button:disabled,
+.aura-console-icon-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.aura-console-button[data-variant='primary'] {
+  border-color: var(--color-aura-action);
+  background: var(--color-aura-action);
+  color: #fff;
+  box-shadow: 0 8px 16px var(--color-aura-accent-soft);
+}
+
+.aura-console-button[data-variant='primary']:hover {
+  border-color: var(--color-aura-action-hover);
+  background: var(--color-aura-action-hover);
+  color: #fff;
+  box-shadow: 0 10px 18px var(--color-aura-accent-glow);
+}
+
+.aura-console-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.15rem;
+  height: 2.15rem;
+  border: 1px solid var(--color-aura-border);
+  border-radius: 8px;
+  background: var(--color-aura-surface-strong);
+  color: var(--color-aura-text-dim);
+  box-shadow: 0 1px 0 rgba(24, 39, 56, 0.03);
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease,
+    opacity 150ms ease;
+}
+
+.aura-console-icon-button:hover {
+  border-color: var(--color-aura-border-accent);
+  background: var(--color-aura-glass-hover);
+  color: var(--color-aura-text);
+  box-shadow: 0 4px 12px rgba(24, 39, 56, 0.06);
+}
+
+.aura-console-switch {
+  display: inline-flex;
+  align-items: center;
+  width: 2.8rem;
+  height: 1.6rem;
+  padding: 2px;
+  border: 1px solid var(--color-aura-border);
+  border-radius: 999px;
+  background: #e9eef5;
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+
+.aura-console-switch.is-on {
+  border-color: var(--color-aura-accent);
+  background: var(--color-aura-accent);
+}
+
+.aura-console-switch-thumb {
+  width: 1.2rem;
+  height: 1.2rem;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(24, 39, 56, 0.18);
+  transform: translateX(0);
+  transition: transform 150ms ease;
+}
+
+.aura-console-switch.is-on .aura-console-switch-thumb {
+  transform: translateX(1.1rem);
+}
+
+.aura-console-input,
+.aura-console-select,
+.aura-console-textarea {
+  width: 100%;
+  border: 1px solid var(--color-aura-border);
+  border-radius: 8px;
+  background: var(--color-aura-surface-strong);
+  color: var(--color-aura-text);
+  box-shadow: 0 1px 0 rgba(24, 39, 56, 0.03);
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.aura-console-input,
+.aura-console-select {
+  min-height: 2.4rem;
+  padding: 0.6rem 0.8rem;
+}
+
+.aura-console-textarea {
+  padding: 0.75rem 0.85rem;
+  resize: none;
+  line-height: 1.75;
+}
+
+.aura-console-input:hover,
+.aura-console-select:hover,
+.aura-console-textarea:hover {
+  border-color: rgba(92, 108, 128, 0.26);
+  background-color: var(--color-aura-glass-hover);
+}
+
+.aura-console-select {
+  -webkit-appearance: none;
+  appearance: none;
+  color-scheme: light dark;
+  padding-inline-end: 2rem;
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 1.11rem center, right 0.8rem center;
+  background-repeat: no-repeat;
+  background-size: 0.32rem 0.32rem;
+}
+
+.aura-console-select option {
+  background-color: var(--color-aura-surface-strong);
+  color: var(--color-aura-text);
+}
+
+@media (forced-colors: active) {
+  .aura-console-select {
+    -webkit-appearance: auto;
+    appearance: auto;
+    background-image: none;
+  }
+}
+
+.aura-console-input::placeholder,
+.aura-console-textarea::placeholder {
+  color: var(--color-aura-text-muted);
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(112, 127, 146, 0.18);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(112, 127, 146, 0.28);
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes pulse-glow {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.75;
+  }
+}
+
+@keyframes fade-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.skeleton-bar {
+  background: linear-gradient(
+    90deg,
+    rgba(103, 120, 142, 0.08) 18%,
+    rgba(44, 110, 213, 0.14) 50%,
+    rgba(103, 120, 142, 0.08) 82%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.8s ease-in-out infinite, pulse-glow 2.4s ease-in-out infinite;
+  border-radius: 999px;
+}
+
+/*
+ * macOS "Reduce motion" must be honoured rather than merely available. Looping and
+ * entrance animations are removed outright; the window springs are disabled in the
+ * components that own them.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .skeleton-bar {
+    animation: none !important;
+    background: var(--color-aura-surface-soft);
+  }
+}
+
+:root.reduced-motion *, :root.reduced-motion *::before, :root.reduced-motion *::after {
+  animation-duration: 0s !important;
+  transition-duration: 0s !important;
+  scroll-behavior: auto !important;
+}

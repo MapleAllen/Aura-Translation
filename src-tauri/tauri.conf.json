@@ -1,0 +1,101 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Aura Translation",
+  "version": "0.4.0",
+  "identifier": "com.aura.translation",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../build"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "translation",
+        "title": "Aura Translation",
+        "width": 880,
+        "height": 520,
+        "minWidth": 360,
+        "minHeight": 300,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": false,
+        "skipTaskbar": false,
+        "resizable": true,
+        "create": false,
+        "visible": false
+      },
+      {
+        "label": "settings",
+        "title": "Aura Translation",
+        "width": 1040,
+        "height": 716,
+        "minWidth": 740,
+        "minHeight": 530,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": false,
+        "skipTaskbar": false,
+        "resizable": true,
+        "create": false,
+        "visible": false
+      },
+      {
+        "label": "aura",
+        "title": "Aura Translation",
+        "width": 200,
+        "height": 70,
+        "minWidth": 40,
+        "minHeight": 36,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "create": false,
+        "visible": false,
+        "focus": false,
+        "shadow": false
+      },
+      {
+        "label": "selection-icon",
+        "title": "Aura Translation",
+        "width": 42,
+        "height": 42,
+        "minWidth": 40,
+        "minHeight": 36,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "create": false,
+        "visible": false,
+        "focus": false,
+        "shadow": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' https: http:; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFEMjlFRkFGNkEzNzY2QUMKUldTc1pqZHFyKzhwcmZiQmE1UGgrMVI2Z0hwd3daVitoVjNsdHFNM2daUEVNYU40QmhmZThkR1EK",
+      "endpoints": ["https://github.com/MapleAllen/Aura-Translation/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

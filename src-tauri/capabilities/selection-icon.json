@@ -1,0 +1,6 @@
+{
+  "identifier": "selection-icon",
+  "description": "Non-activating translation button next to the selection",
+  "windows": ["selection-icon"],
+  "permissions": ["core:event:default", "core:window:allow-hide"]
+}

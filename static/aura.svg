@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="lake" x1="100" y1="25" x2="383" y2="488" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#16BFA9"/>
+      <stop offset=".48" stop-color="#027E88"/>
+      <stop offset="1" stop-color="#013F52"/>
+    </linearGradient>
+    <linearGradient id="light" x1="177" y1="118" x2="310" y2="401" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".56" stop-color="#F9FFFC"/>
+      <stop offset="1" stop-color="#A1EDE0"/>
+    </linearGradient>
+    <linearGradient id="ember" x1=".9" y1=".06" x2=".27" y2=".91">
+      <stop stop-color="#FFE564"/><stop offset=".44" stop-color="#FFAA2B"/><stop offset="1" stop-color="#FF5725"/>
+    </linearGradient>
+    <linearGradient id="vermilion" x1=".98" y1=".15" x2=".28" y2=".85">
+      <stop stop-color="#FFBF30"/><stop offset=".44" stop-color="#FF7720"/><stop offset="1" stop-color="#EC371E"/>
+    </linearGradient>
+    <linearGradient id="amber" x1=".14" y1=".91" x2=".76" y2=".13">
+      <stop stop-color="#FF8022"/><stop offset=".55" stop-color="#FFBC29"/><stop offset="1" stop-color="#FFE466"/>
+    </linearGradient>
+    <linearGradient id="honey" x1=".25" y1="1" x2=".8" y2=".12">
+      <stop stop-color="#FFAB27"/><stop offset=".63" stop-color="#FFDE55"/><stop offset="1" stop-color="#FFF4A2"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.84" cy="0.5" r=".62">
+      <stop stop-color="#2AFADB" stop-opacity=".26"/>
+      <stop offset="1" stop-color="#2AFADB" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="22" y="22" width="468" height="468" rx="122" fill="url(#lake)"/>
+  <rect x="22" y="22" width="468" height="468" rx="122" fill="url(#glow)"/>
+  <g id="behind">
+    <path fill="url(#honey)" d="M178 211Q128 218 109 247L108 237Q93 252 96 278Q99 262 110 261L118 268 118 257Q139 256 146 239L131 244Q141 225 178 211Z"/>
+    <path fill="#FFA129" d="M96 278Q103 248 154 222Q138 231 131 244L146 239Q139 256 118 257L118 268 110 261Q99 262 96 278Z"/>
+    <path fill="url(#honey)" d="M378 144Q365 130 341 136L348 129Q318 128 292 155Q323 140 340 155L338 147Q358 154 378 144Z"/>
+  </g>
+  <path id="letter" fill="url(#light)" d="M91 381 203 139C223 95 281 95 301 139L405 355C426 399 358 424 338 381L252 181 196 319Q170 380 103 400Q81 407 91 381Z"/>
+  <clipPath id="clip"><use xlink:href="#letter"/></clipPath>
+  <g clip-path="url(#clip)" opacity=".12">
+    <path fill="#0E4555" d="M113 304Q144 316 189 315Q173 330 157 328L165 335 144 335Q148 342 158 347Q140 345 127 330L125 341Q116 330 113 304Z"/>
+    <path fill="#093D52" d="M309 286L361 257 388 293Q369 305 347 298Q331 289 334 317Q315 312 309 286Z"/>
+  </g>
+  <g id="curl">
+    <path fill="url(#honey)" d="M390 144Q414 157 413 175L406 168Q406 189 419 202L420 195Q427 203 423 210Q445 197 441 167L434 176Q432 150 390 144Z"/>
+    <path fill="url(#amber)" d="M393 145C428 161 439 191 423 210Q445 197 441 167L434 176Q432 150 393 145Z"/>
+    <path fill="#FFEB79" d="M420 195Q423 180 406 168Q418 182 420 195Z"/>
+  </g>
+  <g id="swept">
+    <path fill="url(#honey)" d="M100 284Q118 307 138 299L116 281 144 290 148 284Q164 295 161 304L170 299 168 308Q178 313 191 308Q175 323 159 321L167 328 146 328Q150 335 160 340Q142 338 129 323L127 334Q118 323 117 307Q105 299 100 284Z"/>
+    <path fill="url(#amber)" d="M100 284Q123 318 191 308Q175 323 159 321L167 328 146 328Q150 335 160 340Q142 338 129 323L127 334Q118 323 117 307Q105 299 100 284Z"/>
+    <path fill="#FFCD37" d="M118 306Q144 315 160 340Q137 321 118 306Z"/>
+  </g>
+  <g id="turning">
+    <path fill="url(#amber)" d="M181 324Q199 330 206 316Q204 305 187 300L200 295 196 286Q217 293 222 305L222 313Q234 302 234 282L242 292Q259 276 283 291Q268 289 259 306L271 305Q266 314 251 318Q270 321 286 311L280 323 290 325Q272 342 244 337L256 347Q239 347 226 337Q216 351 198 346Q208 341 207 331Q195 334 181 324Z"/>
+    <path fill="url(#ember)" d="M181 324C210 334 239 299 274 292Q266 294 259 306L271 305Q266 314 251 318Q270 321 286 311L280 323 290 325Q272 342 244 337L256 347Q239 347 226 337Q216 351 198 346Q208 341 207 331Q195 334 181 324Z"/>
+    <path fill="#FFDA40" d="M206 327C243 320 250 338 276 318Q266 321 251 318Q231 315 206 327Z"/>
+    <path fill="#FFF081" d="M283 291C255 284 237 319 200 326C227 314 256 268 283 291Z"/>
+  </g>
+  <g id="rising">
+    <path fill="url(#ember)" d="M280 305C309 298 317 276 273 254L290 251Q278 238 280 218Q293 227 307 221L314 235 324 226Q328 253 316 274Q338 242 317 182L344 202Q375 195 384 166Q393 213 369 231L393 224Q383 244 351 254Q364 256 374 247L376 252Q399 248 414 225L408 245 422 243Q411 268 378 278L390 285Q371 297 349 290Q333 281 336 309Q317 304 311 293Q299 304 280 305Z"/>
+    <path fill="url(#vermilion)" d="M280 305C333 284 379 221 384 166Q393 213 369 231L393 224Q383 244 351 254Q364 256 374 247L376 252Q399 248 414 225L408 245 422 243Q411 268 378 278L390 285Q371 297 349 290Q333 281 336 309Q317 304 311 293Q299 304 280 305Z"/>
+    <path fill="#FFB832" d="M312 289Q332 265 351 254Q364 256 374 247L376 252Q399 248 414 225C395 269 350 250 312 289Z"/>
+    <path fill="#FFCF45" d="M312 285Q324 249 280 218Q293 227 307 221L314 235 324 226Q328 253 316 274Z"/>
+    <path fill="#FFE572" d="M384 166C373 213 348 262 306 294Q374 250 384 166Z"/>
+    <path fill="#EA361C" d="M311 293Q338 277 358 284Q377 289 390 285Q371 297 349 290Q333 281 336 309Q330 295 336 286Q326 286 311 293Z"/>
+  </g>
+</svg>
