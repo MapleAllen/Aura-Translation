@@ -1512,15 +1512,18 @@ describe('SettingsPanel', () => {
     expect(screen.getByText('有未保存的更改')).toBeInTheDocument();
   });
 
-  it('refreshes and retains a draft when Save detects a switch before the Settings event', async () => {
+  it('refreshes and retains a draft when Save detects a switch before the Settings event', async ({ onTestFinished }) => {
     persisted = withBothProfiles(baseConfig, 1);
     renderPanel();
     await openSection('provider');
     await fireEvent.input(await screen.findByLabelText('模型', { exact: true }), { target: { value: 'my-draft' } });
     setPersisted(withBothProfiles(alternateConfig, 2), false);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
     await fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
 
     expect(await screen.findByTestId('settings-profile-conflict')).toHaveTextContent('第二方案');
+    expect(log.mock.calls).toEqual([['Failed to save config:', { error: 'settings_conflict' }]]);
     expect(screen.getByLabelText('模型', { exact: true })).toHaveValue('my-draft');
     expect(screen.getByRole('button', { name: '保存设置' })).toBeDisabled();
     expect(persisted.config).toBe(alternateConfig);
