@@ -1,5 +1,8 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
+import adapter from "@sveltejs/adapter-static";
 import { sveltekit } from "@sveltejs/kit/vite";
+import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 import { svelteTesting } from "@testing-library/svelte/vite";
 
@@ -7,9 +10,26 @@ const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig(async () => ({
-  plugins: [tailwindcss(), sveltekit(), svelteTesting()],
+  plugins: [
+    tailwindcss(),
+    sveltekit({
+      // Tauri serves a static SPA, with no server-side rendering at runtime.
+      adapter: adapter({ fallback: "index.html" }),
+      preprocess: vitePreprocess(),
+      files: { src: "ui" },
+    }),
+    svelteTesting(),
+  ],
   resolve: {
+    alias: { $lib: fileURLToPath(new URL("./ui/lib", import.meta.url)) },
     conditions: ["browser"],
+  },
+  build: {
+    rolldownOptions: {
+      // Svelte's from_html creates a lazy template factory. Only invoking the
+      // result touches the DOM. Drop unused templates in disabled branches.
+      treeshake: { manualPureFunctions: ["from_html"] },
+    },
   },
   test: {
     environment: "jsdom",
