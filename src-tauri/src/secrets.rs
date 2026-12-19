@@ -321,6 +321,14 @@ fn load_profile_api_key(provider: &Provider, profile_id: Option<&str>) -> Result
     any(target_os = "windows", target_os = "macos", target_os = "linux")
 ))]
 fn storage_error(action: &str, _err: keyring::Error) -> String {
+    use crate::diagnostics::{record, Code};
+    record(match action {
+        "打开" => Code::CredentialOpen,
+        "读取" => Code::CredentialRead,
+        "写入" => Code::CredentialWrite,
+        "移除" => Code::CredentialDelete,
+        _ => Code::CredentialCommit,
+    });
     if cfg!(target_os = "linux") {
         format!("系统凭据库{action}失败。请检查或解锁 Secret Service，或在翻译服务中选择「明文配置备用」。")
     } else {

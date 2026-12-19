@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { tr } from './i18n.svelte';
   import { icons } from './dashboardArt';
-  import { LANGUAGES } from './languages';
+  import { languageLabel } from './languages';
   import type { TranslationProfilesStore } from './translationProfiles';
 
   type Props = {
@@ -55,7 +56,7 @@
   function providerLabel(provider: string) {
     switch (provider) {
       case 'compatible':
-        return '兼容接口';
+        return tr('兼容接口');
       case 'mcp':
         return 'MCP';
       case 'deepseek':
@@ -69,9 +70,6 @@
     }
   }
 
-  function languageLabel(code: string) {
-    return LANGUAGES.find((language) => language.code === code)?.label ?? code;
-  }
 
   $effect(() => {
     return () => clearDeleteConfirmTimer();
@@ -83,17 +81,17 @@
     <input
       value={draftName}
       oninput={(event) => ondraftnamechange?.((event.currentTarget as HTMLInputElement).value)}
-      placeholder="配置方案名称"
-      aria-label="配置方案名称"
+      placeholder={tr('配置方案名称')}
+      aria-label={tr('配置方案名称')}
     />
-    <button class="primary" type="button" onclick={oncreate} disabled={!oncreate}> 另存为新方案 </button>
+    <button class="primary" type="button" onclick={oncreate} disabled={!oncreate}> {tr('另存为新方案')} </button>
     <button
       class="btn"
       type="button"
       onclick={() => activeProfile && onrename?.(activeProfile.id)}
       disabled={!activeProfile}
     >
-      重命名当前方案
+      {tr('重命名当前方案')}
     </button>
   </div>
 
@@ -101,7 +99,7 @@
     <div
       class="rounded-lg border border-dashed border-aura-border bg-aura-surface-soft px-3.5 py-3 text-xs leading-relaxed text-aura-text-dim"
     >
-      暂无翻译方案
+      {tr('暂无翻译方案')}
     </div>
   {:else}
     <div class="panel" data-testid="profile-list">
@@ -117,7 +115,7 @@
                 <span
                   class="rounded-full border border-aura-border-accent bg-aura-accent-soft px-2.5 py-0.5 text-xs font-medium text-aura-accent"
                 >
-                  当前
+                  {tr('当前')}
                 </span>
               {/if}
             </div>
@@ -130,8 +128,8 @@
 
           <div class="flex wrap justify-end">
             {#if profile.id !== store.active_profile_id}
-              <button class="btn" type="button" onclick={() => onactivate?.(profile.id)}> 启用 </button>
-            {:else if onservice}<button class="link" onclick={onservice}>配置服务</button>{/if}
+              <button class="btn" type="button" onclick={() => onactivate?.(profile.id)}> {tr('启用')} </button>
+            {:else if onservice}<button class="link" onclick={onservice}>{tr('配置服务')}</button>{/if}
 
             {#if confirmingDeleteId === profile.id}
               <div class="flex flex-wrap items-center gap-2" data-testid="delete-confirm-group">
@@ -142,7 +140,7 @@
                   data-testid="delete-confirm-commit"
                   onclick={() => commitDelete(profile.id)}
                 >
-                  确认删除
+                  {tr('确认删除')}
                 </button>
                 <button
                   class="btn"
@@ -150,19 +148,19 @@
                   data-testid="delete-confirm-cancel"
                   onclick={cancelDeleteConfirm}
                 >
-                  取消
+                  {tr('取消')}
                 </button>
               </div>
             {:else}
               <button
                 class="btn"
                 type="button"
-                aria-label={`删除配置方案 ${profile.name}`}
+                aria-label={tr('删除配置方案 {0}', profile.name)}
                 data-testid="delete-profile-button"
                 onclick={() => enterDeleteConfirm(profile.id)}
                 disabled={store.profiles.length <= 1}
               >
-                删除
+                {tr('删除')}
               </button>
             {/if}
           </div>

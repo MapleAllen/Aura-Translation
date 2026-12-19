@@ -21,6 +21,8 @@ pub(crate) struct Source {
 enum ReadError {
     Empty,
     Unsupported,
+    #[cfg(windows)]
+    Elevated,
     Blocked,
 }
 
@@ -76,7 +78,18 @@ pub struct SelectionState {
     watcher: std::sync::OnceLock<std::thread::Thread>,
 }
 
-const UNAVAILABLE: &str = "此处暂时无法读取选区。";
+const UNAVAILABLE: &str =
+    "当前应用未提供可读取的文字选区。PDF、画布等界面可手动复制后粘贴到翻译窗口。";
+#[cfg(windows)]
+const ELEVATED: &str = "当前窗口以管理员权限运行，Aura 无法直接读取选区。";
+fn read_notice(error: ReadError) -> &'static str {
+    match error {
+        #[cfg(windows)]
+        ReadError::Elevated => ELEVATED,
+        ReadError::Unsupported => UNAVAILABLE,
+        _ => "无法安全读取选区。请重新选择较短的文字，或在独立翻译窗口中粘贴。",
+    }
+}
 const ACCESSIBILITY: &str = "请在系统设置中允许 Aura 使用辅助功能。";
 
 #[derive(Default, Clone, Copy, Serialize)]
@@ -158,7 +171,7 @@ mod platform {
     use windows::{
         core::{Interface, BOOL, HSTRING, PWSTR},
         Win32::{
-            Foundation::{CloseHandle, HWND, LPARAM, POINT, WPARAM},
+            Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, WPARAM},
             Graphics::Gdi::*,
             Storage::FileSystem::*,
             System::{Com::*, DataExchange::GetClipboardOwner, Threading::*},
@@ -173,6 +186,84 @@ mod platform {
             },
         },
     };
+    fn packaged_core(frame: HWND, host: u32) -> Option<u32> {
+        use windows::Win32::Storage::Packaging::Appx::GetPackageFamilyName;
+        unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> BOOL {
+            let pids = &mut *(data.0 as *mut Vec<u32>);
+            let mut class = [0u16; 64];
+            let n = GetClassNameW(hwnd, &mut class) as usize;
+            if IsWindowVisible(hwnd).as_bool()
+                && class[..n]
+                    .iter()
+                    .copied()
+                    .eq("Windows.UI.Core.CoreWindow".encode_utf16())
+            {
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                if !pids.contains(&pid) {
+                    pids.push(pid);
+                }
+            }
+            BOOL(1)
+        }
+        let mut owners = Vec::<u32>::new();
+        unsafe {
+            let _ = EnumChildWindows(
+                Some(frame),
+                Some(visit),
+                LPARAM(&mut owners as *mut _ as isize),
+            );
+            let [pid] = owners.as_slice() else {
+                return None;
+            };
+            if *pid == 0 || *pid == host || *pid == std::process::id() {
+                return None;
+            }
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, *pid).ok()?;
+            let mut package = [0u16; 256];
+            let mut len = package.len() as u32;
+            let result = GetPackageFamilyName(handle, &mut len, Some(PWSTR(package.as_mut_ptr())));
+            let _ = CloseHandle(handle);
+            (result.is_ok() && len > 1).then_some(*pid)
+        }
+    }
+
+    fn elevated(process: HANDLE) -> Option<bool> {
+        use windows::Win32::Security::{
+            GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+        };
+        unsafe {
+            let mut token = HANDLE::default();
+            OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+            let mut info = TOKEN_ELEVATION::default();
+            let mut len = 0;
+            let result = GetTokenInformation(
+                token,
+                TokenElevation,
+                Some(std::ptr::from_mut(&mut info).cast()),
+                std::mem::size_of_val(&info) as u32,
+                &mut len,
+            );
+            let _ = CloseHandle(token);
+            result.ok().map(|_| info.TokenIsElevated != 0)
+        }
+    }
+
+    fn elevation_boundary(pid: u32) -> bool {
+        static OWN: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+        unsafe {
+            if *OWN.get_or_init(|| elevated(GetCurrentProcess())) != Some(false) {
+                return false;
+            }
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                return false;
+            };
+            let high = elevated(process);
+            let _ = CloseHandle(process);
+            high == Some(true)
+        }
+    }
+
     fn identify(w: HWND) -> Option<Source> {
         unsafe {
             let mut pid = 0;
@@ -180,10 +271,23 @@ mod platform {
             if pid == 0 || pid == std::process::id() {
                 return None;
             }
-            let id = process_path(pid)?;
-            // Shared hosts do not uniquely identify the application behind a window.
+            let mut id = process_path(pid)?;
+            // Keep the root HWND for all focus checks. Rules and UIA use the
+            // unambiguous packaged child, never the shared frame process.
             if id.ends_with("\\applicationframehost.exe") {
-                return None;
+                let mut system = [0u16; 512];
+                let len = windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(
+                    &mut system,
+                )) as usize;
+                let expected = format!(
+                    "{}\\applicationframehost.exe",
+                    String::from_utf16(system.get(..len)?).ok()?.to_lowercase()
+                );
+                if id != expected {
+                    return None;
+                }
+                pid = packaged_core(w, pid)?;
+                id = process_path(pid)?;
             }
             Some(Source {
                 id,
@@ -476,7 +580,10 @@ mod platform {
             ids.remove(&path.to_string_lossy().to_lowercase());
         }
         ids.into_iter()
-            .filter(|id| !desktop::windows_apps::maintenance(id))
+            .filter(|id| {
+                !desktop::windows_apps::maintenance(id)
+                    && !id.ends_with("\\applicationframehost.exe")
+            })
             .map(|id| {
                 let (mut a, p) = describe(&id, titles.get(&id).map(String::as_str));
                 a.icon = icon(&id);
@@ -752,6 +859,9 @@ mod platform {
 
     impl<'a> Focus<'a> {
         fn capture(client: &IUIAutomation, s: &'a Source) -> Result<Self, ReadError> {
+            if elevation_boundary(s.pid) {
+                return Err(ReadError::Elevated);
+            }
             let hwnd = native_focus(s)?;
             let edit = plain_edit(hwnd)?;
             let mut pid = 0;
@@ -1377,6 +1487,9 @@ impl SelectionState {
             tasks.icon = None;
             tasks.result = next;
         }
+        if let Some(watcher) = self.watcher.get() {
+            watcher.unpark();
+        }
         Some(expected + 1)
     }
     // A copy already observed while the icon was being prepared may consume that
@@ -1485,6 +1598,10 @@ fn effective(
     channel: Channel,
     revision: u64,
 ) -> Option<AppConfig> {
+    #[cfg(windows)]
+    if windows_events::quiet() {
+        return None;
+    }
     let mut c = current_config(app);
     if !allowed(&c, &source.id, channel) || automatic_clipboard_guard(app) != (false, revision) {
         return None;
@@ -1512,6 +1629,10 @@ pub fn valid_token(app: &AppHandle, token: u64) -> bool {
     let Some(a) = state.snapshot(token) else {
         return false;
     };
+    #[cfg(windows)]
+    if !state.pinned_result(token) && windows_events::quiet() {
+        return false;
+    }
     let permitted = allowed(
         &app.state::<ConfigState>().read().unwrap(),
         &a.source.id,
@@ -1825,6 +1946,11 @@ async fn deliver(app: &AppHandle, payload: Automatic, compact: bool) -> Result<(
                     show_automatic(&w)?;
                 }
                 if payload.icon {
+                    let _ = w.emit_to(
+                        tauri::EventTarget::webview_window(ICON_WINDOW),
+                        "ui-language",
+                        &payload.config.desktop.language,
+                    );
                     return w
                         .emit_to(
                             tauri::EventTarget::webview_window(ICON_WINDOW),
@@ -2051,9 +2177,9 @@ fn hotkey_input(selection: Option<Selection>, clipboard: impl FnOnce() -> String
 pub async fn explicit_selection(
     app: &AppHandle,
     clipboard: impl FnOnce() -> String,
-) -> Result<String, ()> {
+) -> Result<String, &'static str> {
     if !cfg!(any(windows, target_os = "macos")) {
-        return hotkey_input(None, clipboard).map_err(|_| ());
+        return hotkey_input(None, clipboard).map_err(read_notice);
     }
     let point = anchor(app);
     let selection = tauri::async_runtime::spawn_blocking(move || {
@@ -2066,7 +2192,7 @@ pub async fn explicit_selection(
     })
     .await
     .unwrap_or(Err(ReadError::Blocked));
-    hotkey_input(Some(selection), clipboard).map_err(|_| ())
+    hotkey_input(Some(selection), clipboard).map_err(read_notice)
 }
 
 fn over_bubble(app: &AppHandle) -> bool {
@@ -2239,6 +2365,11 @@ fn released(app: &AppHandle, gesture: Gesture, prefs: &desktop::Preferences) {
                 update_status(&app, Some(UNAVAILABLE));
                 return;
             }
+            #[cfg(windows)]
+            Err(ReadError::Elevated) if dragged => {
+                update_status(&app, Some(ELEVATED));
+                return;
+            }
             Err(_) => return,
         };
         update_status(&app, None);
@@ -2291,7 +2422,81 @@ fn watch_active(app: &AppHandle, a: Active, last_check: &mut Instant, busy: &Arc
         busy.store(false, Ordering::SeqCst);
     });
 }
-pub fn spawn(app: &AppHandle) {
+#[cfg(windows)]
+#[derive(Default)]
+struct IdleSampler {
+    input: Option<(u32, Instant)>,
+}
+
+#[cfg(windows)]
+impl IdleSampler {
+    fn period(&mut self, watching: bool, active: bool, down: bool) -> Option<Duration> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+        if !watching && !active {
+            return None;
+        }
+        if down {
+            return Some(Duration::from_millis(8));
+        }
+        let mut last = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            ..Default::default()
+        };
+        if !unsafe { GetLastInputInfo(&mut last) }.as_bool() {
+            return Some(Duration::from_millis(16));
+        }
+        Some(self.delay(last.dwTime, Instant::now(), active))
+    }
+
+    fn delay(&mut self, stamp: u32, now: Instant, active: bool) -> Duration {
+        let (previous, changed) = self.input.get_or_insert((stamp, now));
+        if *previous != stamp {
+            *previous = stamp;
+            *changed = now;
+        }
+        let idle = now.saturating_duration_since(*changed);
+        Duration::from_millis(if idle < Duration::from_secs(2) {
+            12
+        } else if active || idle < Duration::from_secs(15) {
+            32
+        } else {
+            64
+        })
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn idle_backoff_resets_when_input_returns() {
+    let mut sampler = IdleSampler::default();
+    let start = Instant::now();
+    assert_eq!(sampler.delay(10, start, false).as_millis(), 12);
+    assert_eq!(
+        sampler
+            .delay(10, start + Duration::from_secs(3), false)
+            .as_millis(),
+        32
+    );
+    assert_eq!(
+        sampler
+            .delay(10, start + Duration::from_secs(20), false)
+            .as_millis(),
+        64
+    );
+    assert_eq!(
+        sampler
+            .delay(12, start + Duration::from_secs(21), false)
+            .as_millis(),
+        12
+    );
+    assert_eq!(
+        sampler.period(true, false, true),
+        Some(Duration::from_millis(8))
+    );
+    assert_eq!(sampler.period(false, false, false), None);
+}
+
+pub fn spawn(app: &AppHandle, #[cfg(windows)] foreground: std::sync::mpsc::Receiver<()>) {
     if !cfg!(any(windows, target_os = "macos")) {
         return;
     }
@@ -2305,8 +2510,18 @@ pub fn spawn(app: &AppHandle) {
                 platform::tray_source().filter(|s| s.id != state.last.read().unwrap().id)
             {
                 *state.last.write().unwrap() = platform::display(&s.id).0;
+                #[cfg(windows)]
+                update_status(&tray, None);
                 refresh_tray_menu(&tray);
             }
+            #[cfg(windows)]
+            if foreground.recv().is_ok() {
+                if let Some(watcher) = state.watcher.get() {
+                    watcher.unpark();
+                }
+                continue;
+            }
+            // macOS and Windows hook failure only.
             std::thread::sleep(Duration::from_millis(400));
         }
     });
@@ -2323,6 +2538,8 @@ pub fn spawn(app: &AppHandle) {
         let _ = state.watcher.set(std::thread::current());
         let config = app.state::<ConfigState>();
         let mut baseline = None;
+        #[cfg(windows)]
+        let mut input = IdleSampler::default();
         loop {
             let latest = state.settings_epoch.load(Ordering::SeqCst);
             let (watching, copying) = {
@@ -2337,6 +2554,25 @@ pub fn spawn(app: &AppHandle) {
                 let tasks = state.tasks.read().unwrap();
                 tasks.icon.clone().or_else(|| tasks.result.clone())
             };
+            #[cfg(windows)]
+            if !watching && active.is_none() {
+                // SelectionState::reserve and invalidate unpark this thread.
+                // A finite pause also needs a wake-up when the deadline expires.
+                start = None;
+                baseline = None;
+                let deadline = {
+                    let c = config.read().unwrap();
+                    (c.desktop.selection != "off" && c.desktop.paused_until < PAUSE_INDEFINITELY)
+                        .then_some(c.desktop.paused_until)
+                };
+                if let Some(deadline) = deadline {
+                    let remaining = deadline.saturating_sub(desktop::now()).min(86_400);
+                    std::thread::park_timeout(Duration::from_secs(remaining));
+                } else {
+                    std::thread::park();
+                }
+                continue;
+            }
             #[cfg(target_os = "macos")]
             if (watching || copying) && !platform::trusted() {
                 update_status(&app, Some(ACCESSIBILITY));
@@ -2403,9 +2639,19 @@ pub fn spawn(app: &AppHandle) {
             if start.as_mut().is_some_and(|g| !watching || !g.held(&app)) {
                 start = None;
             }
+            #[cfg(windows)]
+            let has_task = active.is_some();
             if let Some(a) = active {
                 watch_active(&app, a, &mut last_check, &busy)
             }
+            #[cfg(windows)]
+            {
+                let _ = copying;
+                if let Some(period) = input.period(watching, has_task, next.primary) {
+                    std::thread::park_timeout(period);
+                }
+            }
+            #[cfg(not(windows))]
             std::thread::park_timeout(Duration::from_millis(if watching {
                 8
             } else if copying {
@@ -2420,6 +2666,15 @@ pub fn spawn(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(windows)]
+    fn elevated_selection_never_substitutes_clipboard() {
+        let result = hotkey_input(Some(Err(ReadError::Elevated)), || panic!("clipboard"));
+        assert_eq!(result.map_err(read_notice), Err(ELEVATED));
+        assert!(read_notice(ReadError::Unsupported).contains("PDF"));
+        assert_ne!(read_notice(ReadError::Blocked), ELEVATED);
+    }
+
     #[test]
     fn hotkey_input_does_not_substitute_clipboard_for_denied_or_unsupported_reads() {
         for error in [ReadError::Blocked, ReadError::Unsupported] {

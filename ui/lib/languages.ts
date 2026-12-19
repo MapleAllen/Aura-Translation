@@ -1,3 +1,5 @@
+import { tr } from './i18n.svelte';
+
 export const LANGUAGES = [
   { code: 'auto', label: '自动检测', tag: '' },
   { code: 'Chinese', label: '中文', tag: 'zh' },
@@ -18,4 +20,9 @@ export function sameLanguage(source: string, target: string): boolean {
 
 export function languageTag(code: string | undefined): string {
   return LANGUAGES.find((language) => language.code === code)?.tag ?? '';
+}
+
+export function languageLabel(code: string, fallback = code): string {
+  const language = LANGUAGES.find((item) => item.code === code);
+  return language ? tr(language.label) : fallback;
 }

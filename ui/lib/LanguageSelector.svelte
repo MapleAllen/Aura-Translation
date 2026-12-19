@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tr } from './i18n.svelte';
   import { LANGUAGES } from './languages';
 
   type Props = {
@@ -21,7 +22,7 @@
 
 <div class={compact ? 'pairs' : 'grid gap-2 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]'}>
   <label class="space-y-1.5">
-    <span class={compact ? 'sr-only' : 'aura-section-title'}>源语言</span>
+    <span class={compact ? 'sr-only' : 'aura-section-title'}>{tr('源语言')}</span>
     <select
       {disabled}
       class={compact ? 'language' : 'aura-console-select'}
@@ -30,7 +31,7 @@
     >
       {#each LANGUAGES as lang}
         <option value={lang.code}>
-          {lang.label}
+          {tr(lang.label)}
         </option>
       {/each}
     </select>
@@ -40,8 +41,8 @@
     class={compact ? 'swap' : 'aura-console-icon-button self-end'}
     onclick={swap}
     disabled={disabled || sourceLang === 'auto'}
-    aria-label={compact ? '交换语言与内容' : '交换语言'}
-    title={compact ? '交换语言与内容' : '交换语言'}
+    aria-label={compact ? tr('交换语言与内容') : tr('交换语言')}
+    title={compact ? tr('交换语言与内容') : tr('交换语言')}
     type="button"
   >
     <svg
@@ -53,7 +54,7 @@
   </button>
 
   <label class="space-y-1.5">
-    <span class={compact ? 'sr-only' : 'aura-section-title'}>目标语言</span>
+    <span class={compact ? 'sr-only' : 'aura-section-title'}>{tr('目标语言')}</span>
     <select
       {disabled}
       class={compact ? 'language' : 'aura-console-select'}
@@ -62,7 +63,7 @@
     >
       {#each LANGUAGES.filter((language) => language.code !== 'auto') as lang}
         <option value={lang.code}>
-          {lang.label}
+          {tr(lang.label)}
         </option>
       {/each}
     </select>

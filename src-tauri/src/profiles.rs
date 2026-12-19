@@ -250,7 +250,7 @@ fn profiles_path() -> PathBuf {
     crate::config::settings_dir().join("profiles.json")
 }
 
-fn next_profile_id() -> String {
+pub(crate) fn next_profile_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
     let timestamp = SystemTime::now()

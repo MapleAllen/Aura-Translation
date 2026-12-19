@@ -38,6 +38,7 @@ pub fn register_if_missing(
 /// # Key tokens
 /// Single alpha characters (`A`–`Z`, case-insensitive) → `Code::KeyA`…`Code::KeyZ`
 /// Single digits (`0`–`9`) → `Code::Digit0`…`Code::Digit9`
+/// F1–F12, Space and punctuation use the physical KeyboardEvent.code name.
 ///
 /// # Errors
 /// Returns `Err(String)` for empty input, missing modifiers, unknown modifiers,
@@ -91,6 +92,33 @@ pub fn parse_hotkey(s: &str) -> Result<Shortcut, String> {
 }
 
 fn parse_key_code(token: &str) -> Result<Code, String> {
+    match token {
+        "F1" => return Ok(Code::F1),
+        "F2" => return Ok(Code::F2),
+        "F3" => return Ok(Code::F3),
+        "F4" => return Ok(Code::F4),
+        "F5" => return Ok(Code::F5),
+        "F6" => return Ok(Code::F6),
+        "F7" => return Ok(Code::F7),
+        "F8" => return Ok(Code::F8),
+        "F9" => return Ok(Code::F9),
+        "F10" => return Ok(Code::F10),
+        "F11" => return Ok(Code::F11),
+        "F12" => return Ok(Code::F12),
+        "Space" => return Ok(Code::Space),
+        "Comma" => return Ok(Code::Comma),
+        "Period" => return Ok(Code::Period),
+        "Slash" => return Ok(Code::Slash),
+        "Backslash" => return Ok(Code::Backslash),
+        "Semicolon" => return Ok(Code::Semicolon),
+        "Quote" => return Ok(Code::Quote),
+        "Backquote" => return Ok(Code::Backquote),
+        "BracketLeft" => return Ok(Code::BracketLeft),
+        "BracketRight" => return Ok(Code::BracketRight),
+        "Minus" => return Ok(Code::Minus),
+        "Equal" => return Ok(Code::Equal),
+        _ => {}
+    }
     // Single character: alpha or digit
     let mut chars = token.chars();
     match (chars.next(), chars.next()) {
@@ -239,17 +267,29 @@ mod tests {
     }
 
     #[test]
+    fn extended_windows_accelerators_are_recordable() {
+        for (key, expected) in [
+            ("F1", Code::F1),
+            ("F12", Code::F12),
+            ("Space", Code::Space),
+            ("Comma", Code::Comma),
+            ("Slash", Code::Slash),
+            ("Equal", Code::Equal),
+        ] {
+            let shortcut = parse_hotkey(&format!("Ctrl+{key}")).unwrap();
+            assert_eq!(shortcut.key, expected);
+        }
+    }
+
+    #[test]
     fn unsupported_key_errors() {
         // Multi-char tokens that aren't handled
-        assert!(parse_hotkey("Ctrl+F12").is_err());
+        assert!(parse_hotkey("Ctrl+F13").is_err());
     }
 
     #[test]
     fn meta_modifier_parses() {
-        let s = parse_hotkey("Meta+Space").unwrap_or_else(|_| {
-            // Space is not handled — just verify Meta parsing itself doesn't panic
-            parse_hotkey("Meta+M").expect("Meta+M should parse")
-        });
+        let s = parse_hotkey("Meta+Space").unwrap();
         assert_eq!(s.mods, Modifiers::SUPER);
     }
 

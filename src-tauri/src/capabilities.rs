@@ -14,6 +14,20 @@ pub struct SystemCapabilities {
     pub global_shortcut: FeatureCapability,
     pub manual_translation_in_settings: bool,
     pub updater: bool,
+    pub backup: bool,
+    pub scoop: bool,
+}
+
+pub(crate) fn scoop_managed() -> bool {
+    static SCOOP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SCOOP.get_or_init(|| {
+        cfg!(windows)
+            && std::env::current_exe().is_ok_and(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|s| s.to_ascii_lowercase().ends_with("-scoop.exe"))
+            })
+    })
 }
 
 pub fn native_shortcuts_supported() -> bool {
@@ -45,6 +59,11 @@ pub fn get_system_capabilities() -> SystemCapabilities {
         aura_mode: availability(automatic_clipboard_supported()),
         global_shortcut: availability(native_shortcuts_supported()),
         manual_translation_in_settings: cfg!(target_os = "linux"),
-        updater: cfg!(all(windows, target_arch = "x86_64")),
+        updater: cfg!(all(
+            windows,
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )) && !scoop_managed(),
+        backup: cfg!(windows),
+        scoop: scoop_managed(),
     }
 }

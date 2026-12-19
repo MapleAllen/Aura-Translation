@@ -1,0 +1,173 @@
+name: Windows builds and draft release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: node --test scripts/*.test.mjs
+      - run: node scripts/version.mjs
+      - if: startsWith(github.ref, 'refs/tags/')
+        run: node scripts/version.mjs --tag $env:GITHUB_REF_NAME
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
+      - run: cargo test --locked --lib --manifest-path src-tauri/Cargo.toml
+      - run: cargo build --locked --example verify_update --manifest-path src-tauri/Cargo.toml
+      - run: ./scripts/test-updater.ps1
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-verifier
+          path: src-tauri/target/debug/examples/verify_update.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  build:
+    needs: check
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-pc-windows-msvc, aarch64-pc-windows-msvc]
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: rustup target add $env:TARGET
+      - run: npm run tauri build -- --ci --no-sign --bundles nsis --target $env:TARGET -- --locked
+      - if: matrix.target == 'x86_64-pc-windows-msvc'
+        run: |
+          ./scripts/test-installer.ps1
+          ./scripts/test-installer-lifecycle.ps1
+      - name: Inspect the installer and stage the prebuilt payload
+        run: |
+          $release = "src-tauri/target/$env:TARGET/release"
+          $arch = if ($env:TARGET -like 'x86_64*') { 'x64' } else { 'arm64' }
+          $version = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version
+          ./scripts/assert-windows-binary.ps1 "$release/aura-translation.exe" $arch $version
+          $installer = @(Get-ChildItem -Path "$release/bundle/nsis/*-setup.exe")
+          if ($installer.Count -ne 1 -or $installer[0].Length -lt 100000) { throw 'Missing NSIS installer.' }
+          $dest = New-Item -ItemType Directory -Force -Path "artifacts/ci/$env:TARGET/release"
+          Copy-Item -LiteralPath "$release/aura-translation.exe" -Destination $dest.FullName
+          ./scripts/test-bundle-signing.ps1 -Architecture $arch
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: payload-${{ matrix.target }}
+          path: artifacts/ci/
+          if-no-files-found: error
+          retention-days: 3
+
+  draft:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'MapleAllen/Aura-Translation'
+    needs: build
+    runs-on: windows-2025
+    environment: windows-release
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: payload-*
+          path: src-tauri/target
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-verifier
+          path: src-tauri/target/debug/examples
+      - name: Generate release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X POST "repos/$env:GITHUB_REPOSITORY/releases/generate-notes" -f tag_name=$env:GITHUB_REF_NAME --jq .body |
+            Set-Content -LiteralPath "$env:RUNNER_TEMP/notes.md" -Encoding utf8NoBOM
+          if ($LASTEXITCODE) { throw 'Release notes failed.' }
+      - name: Sign and verify both installers and the update feed
+        env:
+          AURA_WINDOWS_PFX_BASE64: ${{ secrets.AURA_WINDOWS_PFX_BASE64 }}
+          AURA_WINDOWS_PFX_PASSWORD: ${{ secrets.AURA_WINDOWS_PFX_PASSWORD }}
+          AURA_WINDOWS_CERT_THUMBPRINT: ${{ vars.AURA_WINDOWS_CERT_THUMBPRINT }}
+          AURA_TIMESTAMP_URL: ${{ vars.AURA_TIMESTAMP_URL }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (!$env:AURA_WINDOWS_PFX_BASE64 -or !$env:AURA_WINDOWS_PFX_PASSWORD -or !$env:TAURI_SIGNING_PRIVATE_KEY) {
+            throw 'Missing protected release credentials.'
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'aura-sign.pfx'
+          $certificates = @()
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:AURA_WINDOWS_PFX_BASE64))
+            $password = ConvertTo-SecureString -String $env:AURA_WINDOWS_PFX_PASSWORD -AsPlainText -Force
+            $env:AURA_WINDOWS_PFX_BASE64 = $env:AURA_WINDOWS_PFX_PASSWORD = $null
+            $certificates = @(Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password)
+            Remove-Item -LiteralPath $pfx -Force
+            ./scripts/windows-release.ps1 -Tag $env:GITHUB_REF_NAME -NotesFile "$env:RUNNER_TEMP/notes.md"
+          } finally {
+            Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
+            foreach ($cert in $certificates) {
+              if ($cert.HasPrivateKey) { Remove-Item -LiteralPath $cert.PSPath -DeleteKey }
+            }
+          }
+      - name: Prepare package manager manifests
+        run: |
+          $output = node scripts/distribution.mjs | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$output.winget -or !$output.scoop) { throw 'Manifest generation failed.' }
+          if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+            winget validate --manifest $output.winget --disable-interactivity
+            if ($LASTEXITCODE) { throw 'WinGet validation failed.' }
+          }
+          if (!(Test-Json -LiteralPath $output.scoop)) { throw 'Invalid Scoop manifest.' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: distribution-manifests
+          path: artifacts/distribution/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Create a draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = @(Get-ChildItem -LiteralPath "artifacts/$env:GITHUB_REF_NAME" -File | ForEach-Object FullName)
+          if ($assets.Count -ne 8) { throw 'Incomplete release.' }
+          gh release create $env:GITHUB_REF_NAME --verify-tag --draft --title "Aura Translation $env:GITHUB_REF_NAME" --notes-file "$env:RUNNER_TEMP/notes.md" @assets

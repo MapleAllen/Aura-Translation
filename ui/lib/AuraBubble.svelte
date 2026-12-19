@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tr } from './i18n.svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
   import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -46,7 +47,7 @@
     pendingPin = pendingPin.then(() => invoke<void>('bubble_pin', { pinned: value, token })).catch(() => {
       if (task?.token === token && pinned === value) {
         pinned = !value;
-        if (task) flash('固定失败');
+        if (task) flash(tr('固定失败'));
       }
     });
   }
@@ -93,9 +94,9 @@
     const current = task;
     try {
       await invoke('copy_result_to_clipboard', { text: output });
-      if (task === current) flash('已复制');
+      if (task === current) flash(tr('已复制'));
     } catch {
-      if (task === current) flash('复制失败');
+      if (task === current) flash(tr('复制失败'));
     }
   }
 
@@ -201,27 +202,27 @@
     style:--max-height={Math.min(385, Math.max(160, (window.screen.availHeight || 768) * .37)) + 'px'}>
     <div class="content">
       <div class="body" role="status" dir="auto" class:pinned
-        data-tauri-drag-region={pinned ? '' : undefined}>{#if stage === 'loading'}正在翻译…{:else if stage === 'error'}翻译失败{:else if stage === 'expired'}任务已失效，请重新划词或复制。{:else}{output}{/if}</div>
+        data-tauri-drag-region={pinned ? '' : undefined}>{#if stage === 'loading'}{tr('正在翻译…')}{:else if stage === 'error'}{tr('翻译失败')}{:else if stage === 'expired'}{tr('任务已失效，请重新划词或复制。')}{:else}{output}{/if}</div>
       {#if stage === 'error'}
-        <button onclick={() => task && start(task)}>重试</button>
-        <button onclick={() => invoke('open_translation_settings')}>服务设置</button>
+        <button onclick={() => task && start(task)}>{tr('重试')}</button>
+        <button onclick={() => invoke('open_translation_settings')}>{tr('服务设置')}</button>
       {/if}
     </div>
     <div class="tools" class:feedback={!!feedback}>
       {#if stage === 'done' || pinned}
-        <button aria-label={pinned ? '取消固定' : '固定浮窗'} aria-pressed={pinned} onclick={() => pin(!pinned)}><Icon name="pin" /></button>
+        <button aria-label={pinned ? tr('取消固定') : tr('固定浮窗')} aria-pressed={pinned} onclick={() => pin(!pinned)}><Icon name="pin" /></button>
       {/if}
       {#if stage === 'done'}
-        <button aria-label={feedback || '复制译文'} onclick={copy}>
+        <button aria-label={feedback || tr('复制译文')} onclick={copy}>
           {#if feedback && pinned && limits && limits[0] < 128}
-            <Icon name={feedback === '已复制' ? 'check' : 'retry'} />
+            <Icon name={feedback === tr('已复制') ? 'check' : 'retry'} />
           {:else if feedback}{feedback}{:else}<Icon name="copy" />{/if}
         </button>
       {/if}
-      <button aria-label="关闭浮窗" onclick={close}><Icon name="close" /></button>
+      <button aria-label={tr('关闭浮窗')} onclick={close}><Icon name="close" /></button>
     </div>
     {#if historyWarning && stage === 'done'}
-      <p class="history-warning" role="alert" title="本次历史未保存，请先复制译文。">历史未保存</p>
+      <p class="history-warning" role="alert" title={tr('本次历史未保存，请先复制译文。')}>{tr('历史未保存')}</p>
     {/if}
   </div>
 {/if}

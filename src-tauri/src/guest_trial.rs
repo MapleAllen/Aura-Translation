@@ -2,7 +2,6 @@ use crate::guest_endpoint::{parse_bundled_endpoint, parse_endpoint};
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
-use std::sync::OnceLock;
 use std::time::Duration;
 use tauri::State;
 use url::Url;
@@ -24,7 +23,6 @@ const LANGUAGES: &[&str] = &[
 
 pub struct GuestTrial {
     endpoint: Option<Url>,
-    client: OnceLock<Result<Client, reqwest::Error>>,
 }
 
 impl GuestTrial {
@@ -37,10 +35,7 @@ impl GuestTrial {
     }
 
     fn new(endpoint: Option<Url>) -> Self {
-        Self {
-            endpoint,
-            client: OnceLock::new(),
-        }
+        Self { endpoint }
     }
 
     pub fn status(&self) -> GuestTrialStatus {
@@ -55,27 +50,22 @@ impl GuestTrial {
         text: &str,
         source_lang: &str,
         target_lang: &str,
+        proxy: &crate::network::ProxySettings,
     ) -> Result<GuestTrialTranslation, GuestTrialError> {
         let endpoint = self
             .endpoint
             .as_ref()
             .ok_or_else(GuestTrialError::unavailable)?;
         let request = validate_request(text, source_lang, target_lang)?;
-        let client = self
-            .client
-            .get_or_init(|| {
-                let builder = Client::builder()
-                    .connect_timeout(Duration::from_secs(5))
-                    .timeout(Duration::from_secs(25))
-                    .retry(reqwest::retry::never())
-                    .redirect(reqwest::redirect::Policy::none());
-                if is_loopback(endpoint) {
-                    builder.no_proxy().build()
-                } else {
-                    builder.build()
-                }
-            })
-            .as_ref()
+        let route = crate::network::Route::resolve(proxy, is_loopback(endpoint))
+            .map_err(|_| GuestTrialError::unavailable())?;
+        let client = route
+            .apply(Client::builder())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(25))
+            .retry(reqwest::retry::never())
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
             .map_err(|_| GuestTrialError::unavailable())?;
 
         let mut response = client
@@ -297,12 +287,13 @@ pub async fn guest_trial_translate(
     source_lang: String,
     target_lang: String,
 ) -> Result<GuestTrialTranslation, GuestTrialError> {
-    if window.label() != crate::TRANSLATION_WINDOW_LABEL
-        || crate::current_config(&app).desktop.local_only
-    {
+    let prefs = crate::current_config(&app).desktop;
+    if window.label() != crate::TRANSLATION_WINDOW_LABEL || prefs.local_only {
         return Err(GuestTrialError::unavailable());
     }
-    trial.translate(&text, &source_lang, &target_lang).await
+    trial
+        .translate(&text, &source_lang, &target_lang, &prefs.proxy)
+        .await
 }
 
 #[cfg(test)]
@@ -382,7 +373,7 @@ mod tests {
         assert!(trial.status().available);
         assert_eq!(
             trial
-                .translate(" Hello! ", "auto", "Chinese")
+                .translate(" Hello! ", "auto", "Chinese", &Default::default())
                 .await
                 .unwrap()
                 .translated_text,
@@ -409,7 +400,7 @@ mod tests {
         let trial = GuestTrial::new(select_endpoint(None, Some(&url)));
 
         let error = trial
-            .translate("Hello", "auto", "Chinese")
+            .translate("Hello", "auto", "Chinese", &Default::default())
             .await
             .unwrap_err();
         assert_eq!(error.code, "budget_exhausted");
@@ -438,7 +429,7 @@ mod tests {
         let trial = GuestTrial::new(select_endpoint(None, Some(&url)));
 
         let error = trial
-            .translate("Hello", "auto", "Chinese")
+            .translate("Hello", "auto", "Chinese", &Default::default())
             .await
             .unwrap_err();
         assert_eq!(error.code, "upstream");

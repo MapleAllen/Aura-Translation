@@ -15,6 +15,7 @@ enum Phase {
     Checking,
     Current,
     Available,
+    Downloading,
     Installing,
     Failed,
 }
@@ -23,22 +24,74 @@ enum Phase {
 pub(crate) struct Status {
     phase: Phase,
     version: Option<String>,
+    notes: Option<String>,
+    downloaded: u64,
+    total: Option<u64>,
+    transfer: u32,
+    retry: bool,
 }
 
 #[derive(Default)]
 struct Session {
     phase: Phase,
     offer: Option<Update>,
+    transfer: u32,
+    downloaded: u64,
+    total: Option<u64>,
+    cancel: Option<oneshot::Sender<()>>,
+    retry: bool,
+    route: Option<network::Route>,
     exit: Option<(u32, oneshot::Sender<bool>)>,
 }
 
 impl Session {
+    fn matches_route(&self, current: Result<network::Route, String>) -> bool {
+        // The plugin reuses the client configurator from the check. Windows
+        // Internet Settings may have changed even with "System" still selected.
+        current.is_ok_and(|route| self.route.as_ref() == Some(&route))
+    }
+
+    fn decide_exit(&mut self, id: u32, decision: ExitDecision) -> bool {
+        if decision == ExitDecision::Prompt {
+            return false;
+        }
+        let Some((_, tx)) = self.exit.take_if(|(pending, _)| *pending == id) else {
+            return false;
+        };
+        let _ = tx.send(decision == ExitDecision::Exit);
+        true
+    }
+
     fn status(&self) -> Status {
         Status {
             phase: self.phase,
             version: self.offer.as_ref().map(|u| u.version.clone()),
+            notes: self.offer.as_ref().and_then(|u| u.body.clone()),
+            downloaded: self.downloaded,
+            total: self.total,
+            transfer: self.transfer,
+            retry: self.retry,
         }
     }
+    fn begin_download(&mut self) -> oneshot::Receiver<()> {
+        let (tx, rx) = oneshot::channel();
+        self.cancel = Some(tx);
+        self.transfer = self.transfer.wrapping_add(1);
+        self.downloaded = 0;
+        self.total = None;
+        self.retry = false;
+        self.phase = Phase::Downloading;
+        rx
+    }
+
+    fn cancel_download(&mut self, transfer: u32) {
+        if self.phase == Phase::Downloading && transfer == self.transfer {
+            if let Some(tx) = self.cancel.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
     fn publish(&mut self, app: &AppHandle, phase: Phase) {
         self.phase = phase;
         let _ = app.emit_to(
@@ -70,6 +123,9 @@ pub fn start(app: &AppHandle, enabled: bool) {
         session: SyncMutex::default(),
         enabled: tx,
     });
+    if crate::capabilities::scoop_managed() {
+        return;
+    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         loop {
@@ -88,6 +144,9 @@ pub fn start(app: &AppHandle, enabled: bool) {
 }
 
 fn authorize(window: &WebviewWindow) -> Result<(), String> {
+    if crate::capabilities::scoop_managed() {
+        return Err("请通过 Scoop 更新 Aura。".into());
+    }
     if window.label() != SETTINGS_WINDOW_LABEL {
         return Err("请在设置窗口中检查或安装更新。".into());
     }
@@ -108,9 +167,17 @@ pub(crate) async fn check_for_update(window: WebviewWindow) -> Result<(), String
     check(window.app_handle(), false).await
 }
 
+const ASSET_ARCH: &str = if cfg!(target_arch = "aarch64") {
+    "arm64"
+} else {
+    "x64"
+};
+
 fn trusted_asset(version: &str, url: &url::Url) -> bool {
-    !version.is_empty() && version.bytes().all(|c| c.is_ascii_digit() || c == b'.') &&
-        url.as_str() == format!("https://github.com/MapleAllen/Aura-Translation/releases/download/v{version}/Aura-Translation_{version}_x64-setup.exe")
+    let parts = version.split('.');
+    parts.clone().count() == 3
+        && parts.into_iter().all(|part| part.parse::<u16>().is_ok_and(|n| n.to_string() == part))
+        && url.as_str() == format!("https://github.com/MapleAllen/Aura-Translation/releases/download/v{version}/Aura-Translation_{version}_{ASSET_ARCH}-setup.exe")
 }
 
 async fn check(app: &AppHandle, automatic: bool) -> Result<(), String> {
@@ -118,22 +185,35 @@ async fn check(app: &AppHandle, automatic: bool) -> Result<(), String> {
     {
         let mut s = state.session.lock().unwrap();
         if (automatic && !*state.enabled.borrow())
-            || matches!(s.phase, Phase::Checking | Phase::Installing)
+            || matches!(
+                s.phase,
+                Phase::Checking | Phase::Downloading | Phase::Installing
+            )
         {
             return Ok(());
         }
+        s.retry = false;
         s.publish(app, Phase::Checking);
     }
+    let policy = current_config(app).desktop.proxy;
     let result = async {
+        let route = network::Route::resolve(&policy, false).map_err(|_| ())?;
+        let client_route = route.clone();
         let updater = app
             .updater_builder()
+            .configure_client(move |client| client_route.apply(client))
             .timeout(Duration::from_secs(20))
-            .build()?;
-        updater.check().await
+            .build()
+            .map_err(|_| ())?;
+        updater
+            .check()
+            .await
+            .map(|offer| (offer, route))
+            .map_err(|_| ())
     }
     .await;
     let mut s = state.session.lock().unwrap();
-    if automatic && !*state.enabled.borrow() {
+    if policy != current_config(app).desktop.proxy || (automatic && !*state.enabled.borrow()) {
         let phase = if s.offer.is_some() {
             Phase::Available
         } else {
@@ -143,7 +223,7 @@ async fn check(app: &AppHandle, automatic: bool) -> Result<(), String> {
         return Ok(());
     }
     match result {
-        Ok(Some(mut update))
+        Ok((Some(mut update), route))
             if trusted_asset(&update.version, &update.download_url)
                 && !update.signature.is_empty() =>
         {
@@ -151,7 +231,9 @@ async fn check(app: &AppHandle, automatic: bool) -> Result<(), String> {
                 && s.offer
                     .as_ref()
                     .is_none_or(|old| old.version != update.version);
+            update.body = update.body.map(|text| text.chars().take(4096).collect());
             update.timeout = Some(Duration::from_secs(240));
+            s.route = Some(route);
             s.offer = Some(update);
             s.publish(app, Phase::Available);
             drop(s);
@@ -164,11 +246,16 @@ async fn check(app: &AppHandle, automatic: bool) -> Result<(), String> {
                 );
             }
         }
-        Ok(None) => {
+        Ok((None, _)) => {
             s.offer = None;
             s.publish(app, Phase::Current);
         }
-        _ => {
+        other => {
+            diagnostics::record(if other.is_err() {
+                diagnostics::Code::UpdateCheck
+            } else {
+                diagnostics::Code::UpdateAsset
+            });
             s.offer = None;
             s.publish(app, Phase::Failed);
             return Err(FAILURE.into());
@@ -180,18 +267,8 @@ async fn check(app: &AppHandle, automatic: bool) -> Result<(), String> {
 // Match the editor's normal unsaved-draft prompt to this particular installation.
 // A rejection (or an unrelated future exit) must never install a cached update.
 pub fn resolve_exit(app: &AppHandle, id: u32, decision: ExitDecision) -> bool {
-    if decision == ExitDecision::Prompt {
-        return false;
-    }
-    let state = app.state::<Updates>();
-    let mut s = state.session.lock().unwrap();
-    if s.exit.as_ref().is_some_and(|(pending, _)| *pending == id) {
-        if let Some((_, tx)) = s.exit.take() {
-            let _ = tx.send(decision == ExitDecision::Exit);
-        }
-        return true;
-    }
-    false
+    app.try_state::<Updates>()
+        .is_some_and(|state| state.session.lock().unwrap().decide_exit(id, decision))
 }
 
 async fn approved_exit(app: &AppHandle) -> bool {
@@ -199,10 +276,46 @@ async fn approved_exit(app: &AppHandle) -> bool {
         return true;
     };
     let (tx, rx) = oneshot::channel();
-    request_editor_exit(app, &editor, |id| {
+    let Some(id) = request_editor_exit(app, &editor, |id| {
         app.state::<Updates>().session.lock().unwrap().exit = Some((id, tx));
+    }) else {
+        return false;
+    };
+    if let Ok(approved) = tokio::time::timeout(Duration::from_secs(300), rx).await {
+        return approved.unwrap_or(false);
+    }
+    // A stalled renderer must not block future installs or allow a delayed
+    // acknowledgement to be interpreted as an ordinary app exit.
+    update_live_window(&editor, |state| {
+        state.accept_exit_decision(id, ExitDecision::Cancel);
     });
-    rx.await.unwrap_or(false)
+    resolve_exit(app, id, ExitDecision::Cancel);
+    false
+}
+
+#[tauri::command]
+pub(crate) fn cancel_update(window: WebviewWindow, transfer: u32) -> Result<(), String> {
+    authorize(&window)?;
+    window
+        .state::<Updates>()
+        .session
+        .lock()
+        .unwrap()
+        .cancel_download(transfer);
+    Ok(())
+}
+
+fn update_error(error: tauri_plugin_updater::Error) -> String {
+    use tauri_plugin_updater::Error::*;
+    diagnostics::record(match error {
+        Minisign(_)
+        | Base64(_)
+        | SignatureUtf8(_)
+        | SignedVersionMismatch { .. }
+        | MissingSignedVersion => diagnostics::Code::UpdateSignature,
+        _ => diagnostics::Code::UpdateDownload,
+    });
+    "下载或签名验证失败，未安装更新。".into()
 }
 
 #[tauri::command]
@@ -210,7 +323,8 @@ pub(crate) async fn install_update(window: WebviewWindow, version: String) -> Re
     authorize(&window)?;
     let app = window.app_handle();
     let state = app.state::<Updates>();
-    let update = {
+    let route = network::Route::resolve(&current_config(app).desktop.proxy, false);
+    let (update, canceled) = {
         let mut s = state.session.lock().unwrap();
         let offer = s
             .offer
@@ -218,18 +332,62 @@ pub(crate) async fn install_update(window: WebviewWindow, version: String) -> Re
             .filter(|u| s.phase == Phase::Available && u.version == version)
             .cloned()
             .ok_or("版本已变化，请重新检查。")?;
-        s.publish(app, Phase::Installing);
-        offer
+        if !s.matches_route(route) {
+            s.offer = None;
+            s.route = None;
+            s.publish(app, Phase::Idle);
+            return Err("代理设置已变更，请重新检查。".into());
+        }
+        let cancel = s.begin_download();
+        s.publish(app, Phase::Downloading);
+        (offer, cancel)
     };
-    // The plugin checks the downloaded bytes against the embedded public key.
-    let result = match update.download(|_, _| {}, || {}).await {
-        Ok(bytes) if approved_exit(app).await => update
-            .install(bytes)
-            .map_err(|_| "安装程序未能启动，请稍后重试。".into()),
-        Ok(_) => Ok(()),
-        Err(_) => Err("下载或签名验证失败，未安装更新。".into()),
+    let mut last = Instant::now();
+    // Dropping the plugin future closes the HTTP stream. Only verified bytes
+    // from a transfer that still owns its cancellation sender may reach install.
+    let download = tokio::select! {
+        biased;
+        _ = canceled => None,
+        result = update.download(|count, total| {
+            let mut s = state.session.lock().unwrap();
+            s.downloaded = s.downloaded.saturating_add(count as u64);
+            s.total = total.filter(|size| *size > 0);
+            if last.elapsed() >= Duration::from_millis(100) || s.total == Some(s.downloaded) {
+                last = Instant::now();
+                s.publish(app, Phase::Downloading);
+            }
+        }, || {}) => Some(result)
     };
-    state.session.lock().unwrap().publish(app, Phase::Available);
+    let bytes = {
+        let mut s = state.session.lock().unwrap();
+        let active = s.cancel.take().is_some();
+        match download {
+            Some(Ok(bytes)) if active => {
+                s.publish(app, Phase::Installing);
+                bytes
+            }
+            Some(Err(error)) if active => {
+                s.retry = true;
+                s.publish(app, Phase::Available);
+                return Err(update_error(error));
+            }
+            _ => {
+                s.publish(app, Phase::Available);
+                return Ok(());
+            }
+        }
+    };
+    let result = if approved_exit(app).await {
+        update.install(bytes).map_err(|_| {
+            diagnostics::record(diagnostics::Code::UpdateInstall);
+            "安装程序未能启动，请稍后重试。".into()
+        })
+    } else {
+        Ok(())
+    };
+    let mut s = state.session.lock().unwrap();
+    s.retry = result.is_err();
+    s.publish(app, Phase::Available);
     result
 }
 
@@ -238,13 +396,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_saved_offer_cannot_keep_using_an_obsolete_windows_proxy() {
+        let route = |port| {
+            network::Route::resolve(
+                &network::ProxySettings::Custom {
+                    url: format!("http://proxy.local:{port}"),
+                },
+                false,
+            )
+        };
+        let mut session = Session::default();
+        assert!(!session.matches_route(route(3128)));
+        session.route = route(3128).ok();
+        assert!(session.matches_route(route(3128)));
+        assert!(!session.matches_route(route(3129)));
+        assert!(!session.matches_route(Ok(network::Route::Automatic)));
+        assert!(!session.matches_route(Err("registry unavailable".into())));
+    }
+
+    #[test]
+    fn a_superseded_exit_never_authorizes_an_install() {
+        let mut session = Session::default();
+        let (tx, mut rx) = oneshot::channel();
+        session.exit = Some((41, tx));
+        assert!(!session.decide_exit(40, ExitDecision::Exit));
+        assert!(!session.decide_exit(41, ExitDecision::Prompt));
+        assert!(session.decide_exit(41, ExitDecision::Cancel));
+        assert_eq!(rx.try_recv(), Ok(false));
+        assert!(!session.decide_exit(41, ExitDecision::Exit));
+    }
+
+    #[test]
+    fn cancellation_is_scoped_to_the_transfer_and_stops_at_install() {
+        let mut session = Session::default();
+        let mut first = session.begin_download();
+        let old = session.transfer;
+        session.cancel_download(old);
+        assert!(first.try_recv().is_ok());
+        let mut next = session.begin_download();
+        session.cancel_download(old);
+        assert!(session.cancel.is_some());
+        session.phase = Phase::Installing;
+        session.cancel_download(session.transfer);
+        assert!(matches!(
+            next.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
+    fn rejects_partial_version_and_repeated_dots() {
+        for version in ["1", "1..2", "0.1", "01.0.0", "1.2.3.4"] {
+            let url = format!("https://github.com/MapleAllen/Aura-Translation/releases/download/v{version}/Aura-Translation_{version}_{ASSET_ARCH}-setup.exe");
+            assert!(
+                !trusted_asset(version, &url.parse().unwrap()),
+                "accepted {version}"
+            );
+        }
+    }
+
+    #[test]
     fn opt_in_and_only_own_versioned_windows_installer() {
         let prefs: desktop::Preferences = serde_json::from_str("{}").unwrap();
         assert!(!prefs.check_updates);
-        let asset = "https://github.com/MapleAllen/Aura-Translation/releases/download/v0.4.1/Aura-Translation_0.4.1_x64-setup.exe";
+        let asset = format!("https://github.com/MapleAllen/Aura-Translation/releases/download/v0.4.1/Aura-Translation_0.4.1_{ASSET_ARCH}-setup.exe");
         assert!(trusted_asset("0.4.1", &asset.parse().unwrap()));
         assert!(!trusted_asset("0.4.0", &asset.parse().unwrap()));
         for bad in [
+            asset.replace(
+                ASSET_ARCH,
+                if ASSET_ARCH == "x64" { "arm64" } else { "x64" },
+            ),
             asset.replace("https:", "http:"),
             asset.replace("github.com", "example.org"),
             asset.replace("MapleAllen", "other"),

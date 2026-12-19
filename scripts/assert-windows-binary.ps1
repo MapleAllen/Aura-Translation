@@ -1,0 +1,26 @@
+#Requires -Version 7.2
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Path,
+    [Parameter(Mandatory)][ValidateSet('x64', 'arm64')][string]$Architecture,
+    [Parameter(Mandatory)][string]$Version
+)
+$ErrorActionPreference = 'Stop'
+$exe = Get-Item -LiteralPath $Path
+$info = $exe.VersionInfo
+if ($info.ProductName -cne 'Aura Translation' -or $info.ProductVersion -cne $Version -or
+    "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)" -cne $Version) {
+    throw "Unexpected product name or file version for $Architecture."
+}
+$stream = [IO.File]::OpenRead($exe.FullName)
+try {
+    $pe = [System.Reflection.PortableExecutable.PEReader]::new($stream)
+    $expected = if ($Architecture -eq 'x64') { 'Amd64' } else { 'Arm64' }
+    if ($pe.PEHeaders.CoffHeader.Machine.ToString() -ne $expected -or $pe.PEHeaders.PEHeader.Subsystem.ToString() -ne 'WindowsGui') {
+        throw "Expected a $Architecture Windows desktop executable."
+    }
+    Write-Output "Verified $Architecture Windows executable $Version."
+} finally {
+    if ($pe) { $pe.Dispose() }
+    $stream.Dispose()
+}

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { LANGUAGES, languageTag } from './languages';
+  import { systemMessage, tr } from './i18n.svelte';
+  import { languageTag, languageLabel } from './languages';
   import {
     formatHistoryTimestamp,
     formatTokenCount,
@@ -117,9 +118,6 @@
     }
   }
 
-  function languageLabel(code: string) {
-    return LANGUAGES.find((language) => language.code === code)?.label ?? code;
-  }
 
   $effect(() => {
     if (entries.length === 0) {
@@ -141,33 +139,33 @@
   <div class="flex wrap history-filters">
     <input
       type="search"
-      aria-label="搜索历史"
+      aria-label={tr('搜索历史')}
       class="grow"
-      placeholder="搜索原文、译文或方案"
+      placeholder={tr('搜索原文、译文或方案')}
       data-testid="history-search"
       bind:value={searchQuery}
     />
-    <select aria-label="状态" data-testid="history-status-filter" bind:value={statusFilter}>
-      <option value="all">全部状态</option><option value="success">成功</option><option value="error">
-        失败
+    <select aria-label={tr('状态')} data-testid="history-status-filter" bind:value={statusFilter}>
+      <option value="all">{tr('全部状态')}</option><option value="success">{tr('成功')}</option><option value="error">
+        {tr('失败')}
       </option>
     </select>
-    <select aria-label="语言对" data-testid="history-language-filter" bind:value={languagePairFilter}>
-      <option value="all">全部语言对</option>{#each languagePairs as [value, label]}<option {value}>
+    <select aria-label={tr('语言对')} data-testid="history-language-filter" bind:value={languagePairFilter}>
+      <option value="all">{tr('全部语言对')}</option>{#each languagePairs as [value, label]}<option {value}>
           {label}
         </option>{/each}
     </select>
     {#if confirmingClear}<div class="flex" data-testid="clear-confirm-group">
-        <button class="danger" data-testid="clear-confirm-commit" onclick={commitClear}>确认清空全部</button>
-        <button class="btn" data-testid="clear-confirm-cancel" onclick={cancelClearConfirm}>取消</button>
+        <button class="danger" data-testid="clear-confirm-commit" onclick={commitClear}>{tr('确认清空全部')}</button>
+        <button class="btn" data-testid="clear-confirm-cancel" onclick={cancelClearConfirm}>{tr('取消')}</button>
       </div>
     {:else}<button class="danger" data-testid="clear-all-button" onclick={enterClearConfirm}>
-        清空历史
+        {tr('清空历史')}
       </button>{/if}
   </div>{/if}
-{#if !entries.length}<p class="panel empty" data-testid="history-empty">暂无翻译历史</p>
+{#if !entries.length}<p class="panel empty" data-testid="history-empty">{tr('暂无翻译历史')}</p>
 {:else if !filteredEntries.length}<p class="panel empty" data-testid="history-no-results">
-    没有符合当前筛选条件的历史记录。
+    {tr('没有符合当前筛选条件的历史记录。')}
   </p>
 {:else}
   <div class="panel" data-testid="history-list">
@@ -185,7 +183,7 @@
               {sourcePreview(entry.source_text)}
             </span>
             <small>
-              {entry.status === 'success' ? sourcePreview(entry.translated_text) : '失败'} · {profileName(entry)}
+              {entry.status === 'success' ? sourcePreview(entry.translated_text) : tr('失败')} · {profileName(entry)}
               · {providerLabel(entry.provider)} · {entry.model}
             </small>
           </button>
@@ -194,7 +192,7 @@
           </time>
           {#if entry.translated_text}<button
               class="icon"
-              aria-label="复制译文"
+              aria-label={tr('复制译文')}
               data-testid={'history-copy-' + entry.id}
               onclick={() => oncopy?.(entry.id)}
             >
@@ -202,7 +200,7 @@
             </button>{/if}
           <button
             class="icon"
-            aria-label="删除记录"
+            aria-label={tr('删除记录')}
             data-testid={'history-delete-' + entry.id}
             onclick={() => (deleting = entry.id)}
           >
@@ -218,8 +216,8 @@
                 ondelete?.(entry.id);
               }}
             >
-              确认删除此记录
-            </button><button onclick={() => (deleting = '')}>取消</button>
+              {tr('确认删除此记录')}
+            </button><button onclick={() => (deleting = '')}>{tr('取消')}</button>
           </div>{/if}
         {#if expandedEntryId === entry.id}
           <div
@@ -227,7 +225,7 @@
             data-testid={`history-details-${entry.id}`}
           >
             <div>
-              <p class="aura-section-title">原文</p>
+              <p class="aura-section-title">{tr('原文')}</p>
               <p
                 class="aura-passage mt-2 whitespace-pre-wrap wrap-anywhere text-xs leading-6 text-aura-text-dim"
                 lang={languageTag(entry.source_lang)}
@@ -238,7 +236,7 @@
             </div>
 
             <div>
-              <p class="aura-section-title">{entry.status === 'success' ? '译文' : '错误'}</p>
+              <p class="aura-section-title">{entry.status === 'success' ? tr('译文') : tr('错误')}</p>
               <p
                 class={`mt-2 whitespace-pre-wrap wrap-anywhere text-xs leading-6 ${
                   entry.status === 'success' ? 'aura-passage text-aura-text' : 'text-aura-error/90'
@@ -246,7 +244,7 @@
                 lang={entry.status === 'success' ? languageTag(entry.target_lang) : undefined}
                 dir={entry.status === 'success' ? 'auto' : undefined}
               >
-                {entry.status === 'success' ? entry.translated_text : (entry.error_message ?? '翻译失败。')}
+                {entry.status === 'success' ? entry.translated_text : systemMessage(entry.error_message ?? '翻译失败。')}
               </p>
             </div>
 
@@ -254,34 +252,34 @@
               <div
                 class="md:col-span-2 flex flex-wrap gap-x-4 gap-y-1 border-t border-aura-border pt-3 text-xs text-aura-text-muted"
               >
-                <span class="font-mono">输入 {formatTokenCount(entry.usage.prompt_tokens)}</span>
-                <span class="font-mono">输出 {formatTokenCount(entry.usage.completion_tokens)}</span>
-                <span class="font-mono">总计 {formatTokenCount(entry.usage.total_tokens)}</span>
+                <span class="font-mono">{tr('输入')} {formatTokenCount(entry.usage.prompt_tokens)}</span>
+                <span class="font-mono">{tr('输出')} {formatTokenCount(entry.usage.completion_tokens)}</span>
+                <span class="font-mono">{tr('总计')} {formatTokenCount(entry.usage.total_tokens)}</span>
               </div>
             {/if}
 
             <div class="md:col-span-2">
-              <p class="sub">原方案 · {validAddress(entry) ? destination(entry.api_base_url) : '地址无效'} · {entry.model}</p>
-              {#if unverifiedStdio(entry)}<p role="alert">无法核实原程序，请检查后使用当前方案重译。</p>{/if}
+              <p class="sub">{tr('原方案 ·')} {validAddress(entry) ? destination(entry.api_base_url) : tr('地址无效')} · {entry.model}</p>
+              {#if unverifiedStdio(entry)}<p role="alert">{tr('无法核实原程序，请检查后使用当前方案重译。')}</p>{/if}
               {#if current}<p class="sub">
-                  当前方案 · {validAddress(current) ? destination(current.api_base_url) : '地址无效'} · {current.model}
+                  {tr('当前方案 ·')} {validAddress(current) ? destination(current.api_base_url) : tr('地址无效')} · {current.model}
                 </p>{/if}
               <div class="flex wrap">
                 <button
                   class="btn"
                   disabled={replayBlocked(current, entry)}
                   data-testid={'history-retry-' + entry.id}
-                  title={'使用原始配置重试：' + providerLabel(entry.provider) + ' · ' + entry.model}
+                  title={tr('使用原始配置重试：') + providerLabel(entry.provider) + ' · ' + entry.model}
                   onclick={() => replay.request(entry.id, true)}
                 >
-                  原方案重译
+                  {tr('原方案重译')}
                 </button>
                 <button
                   class="btn"
                   disabled={replayBlocked(current, current)}
                   onclick={() => replay.request(entry.id, false)}
                 >
-                  当前方案重译
+                  {tr('当前方案重译')}
                 </button>
               </div>
             </div>

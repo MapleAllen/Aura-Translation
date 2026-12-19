@@ -269,10 +269,7 @@ impl TranslationHistoryStore {
 }
 
 fn history_path() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("aura-translation")
-        .join("history.json")
+    crate::config::settings_dir().join("history.json")
 }
 
 fn current_timestamp_ms() -> u64 {

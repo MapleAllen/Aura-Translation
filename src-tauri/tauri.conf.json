@@ -82,6 +82,7 @@
   },
   "plugins": {
     "updater": {
+      "requireSignedVersion": true,
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFEMjlFRkFGNkEzNzY2QUMKUldTc1pqZHFyKzhwcmZiQmE1UGgrMVI2Z0hwd3daVitoVjNsdHFNM2daUEVNYU40QmhmZThkR1EK",
       "endpoints": ["https://github.com/MapleAllen/Aura-Translation/releases/latest/download/latest.json"],
       "windows": { "installMode": "passive" }
@@ -90,6 +91,16 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "windows": {
+      "allowDowngrades": false,
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false,
+        "installerHooks": "installer/hooks.nsh"
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
