@@ -1,12 +1,20 @@
 import { afterEach, expect, it } from 'vitest';
 import { setInterfaceLanguage, tr, systemMessage } from './i18n.svelte';
 import english from './locales/en.json';
+import guestEnglish from './locales/guest.en.json';
 
 afterEach(() => setInterfaceLanguage('zh-CN'));
 
+it('only loads the online guest catalog for opted-in builds', () => {
+  expect(Object.hasOwn(english, 'Aura 在线试译')).toBe(false);
+  setInterfaceLanguage('en');
+  expect(tr('Aura 在线试译')).toBe('Aura online trial');
+  expect(tr('保存并试译示例')).toBe('Save and try a sample');
+});
+
 it('preserves every template argument and treats interpolated data as literal text', () => {
   const placeholders = (text: string) => text.match(/\{\d+\}/g)?.sort() ?? [];
-  for (const [key, label] of Object.entries(english)) {
+  for (const [key, label] of Object.entries({ ...english, ...guestEnglish })) {
     expect(label.trim(), key).toBeTruthy();
     expect(placeholders(label), key).toEqual(placeholders(key));
   }

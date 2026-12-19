@@ -1,0 +1,5 @@
+{
+  "identifier": "guest-translation",
+  "windows": ["translation"],
+  "permissions": ["guest-translate"]
+}

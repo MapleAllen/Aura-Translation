@@ -1444,7 +1444,7 @@
             >
               {@render icon('arrow-up-right')}{resumeDraft
                 ? tr('返回翻译')
-                : showGuestEntry
+                : guestTrialEnabled && showGuestEntry
                   ? tr('返回在线试译')
                   : tr('打开翻译')}
             </button>

@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$Path,
     [Parameter(Mandatory)][ValidateSet('x64', 'arm64')][string]$Architecture,
-    [Parameter(Mandatory)][string]$Version
+    [Parameter(Mandatory)][string]$Version,
+    [switch]$RequireNoGuestTrial
 )
 $ErrorActionPreference = 'Stop'
 $exe = Get-Item -LiteralPath $Path
@@ -20,6 +21,10 @@ try {
     $expected = if ($Architecture -eq 'x64') { 'Amd64' } else { 'Arm64' }
     if ($pe.PEHeaders.CoffHeader.Machine.ToString() -ne $expected -or $pe.PEHeaders.PEHeader.Subsystem.ToString() -ne 'WindowsGui') {
         throw "Expected a $Architecture Windows desktop executable."
+    }
+    if ($RequireNoGuestTrial) {
+        & node "$PSScriptRoot/check-trial-bundle.mjs" --binary $exe.FullName
+        if ($LASTEXITCODE) { throw 'Guest trial check failed for the Windows application.' }
     }
     Write-Output "Verified $Architecture Windows executable $Version."
 } finally {

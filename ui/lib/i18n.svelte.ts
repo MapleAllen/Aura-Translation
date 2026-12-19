@@ -1,4 +1,8 @@
-import english from './locales/en.json';
+import baseEnglish from './locales/en.json';
+import guestEnglish from './locales/guest.en.json';
+import { guestTrialEnabled } from './buildFeatures';
+
+const english: Record<string, string> = guestTrialEnabled ? { ...baseEnglish, ...guestEnglish } : baseEnglish;
 
 export type InterfaceLanguage = 'zh-CN' | 'en';
 let language = $state<InterfaceLanguage>('zh-CN');

@@ -9,7 +9,18 @@ pub(crate) fn text<'a>(language: &str, label: &'a str) -> &'a str {
         return label;
     }
     let catalog = ENGLISH.get_or_init(|| {
-        serde_json::from_str(include_str!("../../ui/lib/locales/en.json")).unwrap_or_default()
+        let catalog =
+            serde_json::from_str(include_str!("../../ui/lib/locales/en.json")).unwrap_or_default();
+        #[cfg(feature = "guest-trial")]
+        let catalog = {
+            let mut catalog: HashMap<String, String> = catalog;
+            let guest: HashMap<String, String> =
+                serde_json::from_str(include_str!("../../ui/lib/locales/guest.en.json"))
+                    .unwrap_or_default();
+            catalog.extend(guest);
+            catalog
+        };
+        catalog
     });
     catalog.get(label).map(String::as_str).unwrap_or(label)
 }

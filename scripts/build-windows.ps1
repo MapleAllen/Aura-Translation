@@ -32,7 +32,7 @@ try {
     node scripts/check-trial-bundle.mjs
     if ($LASTEXITCODE) { throw 'Unexpected guest trial code in frontend.' }
     $release = "$root/src-tauri/target/$Target/release"
-    & "$PSScriptRoot/assert-windows-binary.ps1" "$release/aura-translation.exe" $arch $version
+    & "$PSScriptRoot/assert-windows-binary.ps1" "$release/aura-translation.exe" $arch $version -RequireNoGuestTrial
     $setup = Get-Item -LiteralPath "$release/bundle/nsis/Aura Translation_${version}_${arch}-setup.exe"
     if ($setup.Length -lt 100000) { throw "Incomplete installer for $arch." }
 } finally {

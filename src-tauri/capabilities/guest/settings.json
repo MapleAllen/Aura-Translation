@@ -1,0 +1,5 @@
+{
+  "identifier": "guest-settings",
+  "windows": ["settings"],
+  "permissions": ["guest-status"]
+}

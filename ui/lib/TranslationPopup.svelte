@@ -140,15 +140,15 @@
   else onescape?.();
 }} />
 
-<main aria-label={guest ? tr('Aura 在线试译') : tr('Aura 翻译')}>
+<main aria-label={guestTrialEnabled && guest ? tr('Aura 在线试译') : tr('Aura 翻译')}>
   <header data-testid="popup-status-bar" data-tauri-drag-region>
     <div class="lights">
       <button aria-label={tr('关闭翻译窗')} title={tr('关闭翻译窗')} onclick={ondismiss}>×</button>
       <button aria-label={tr('最小化')} title={tr('最小化')} onclick={() => getCurrentWindow().minimize()}>−</button>
       <button aria-label={tr('切换最大化')} title={tr('切换最大化')} onclick={() => getCurrentWindow().toggleMaximize()}>+</button>
     </div>
-    <h1 data-tauri-drag-region data-testid={guest ? 'guest-trial-title' : 'window-drag-handle'}>
-      {guest ? tr('试译一段文字') : 'Aura Translation'}
+    <h1 data-tauri-drag-region data-testid={guestTrialEnabled && guest ? 'guest-trial-title' : 'window-drag-handle'}>
+      {guestTrialEnabled && guest ? tr('试译一段文字') : 'Aura Translation'}
     </h1>
     {#if !guest}
       <button data-testid="recent-toggle-button" aria-label={tr('近期翻译')} title={tr('近期翻译')} aria-expanded={recent}
@@ -186,7 +186,7 @@
   <div class="panes" data-testid="popup-main-surface">
     <div class="pane">
       <textarea aria-label={tr('原文')} data-testid="translation-source-input" dir="auto" lang={languageTag(sourceLang)}
-        aria-describedby={guest ? 'guest-trial-notice' : undefined} spellcheck="false" autocomplete="off"
+        aria-describedby={guestTrialEnabled && guest ? 'guest-trial-notice' : undefined} spellcheck="false" autocomplete="off"
         value={draftSourceText} readonly={busy} placeholder={tr('输入或粘贴原文…')}
         oninput={event => ondraftsourcechange(event.currentTarget.value)} onkeydown={shortcuts}></textarea>
       <div class="actions">
@@ -238,14 +238,14 @@
   {#if languageConflict}
     <div class="error" role="alert">{tr('源语言和目标语言必须不同。')}</div>
   {:else if viewState === 'error'}
-    <div class="error" role="alert" data-testid={guest ? 'guest-trial-error' : undefined}>
+    <div class="error" role="alert" data-testid={guestTrialEnabled && guest ? 'guest-trial-error' : undefined}>
       <span>{systemMessage(errorMessage)}</span>
       {#if !guest && !onopensettings}<button disabled={!canTranslate} onclick={onretry}>{tr('重试')}</button>{/if}
       {#if onopensettings && !guest}<button onclick={onopensettings}>{tr('服务设置')}</button>{/if}
     </div>
   {/if}
   <footer>
-    {#if guest}
+    {#if guestTrialEnabled && guest}
       <small id="guest-trial-notice">{tr('提交试译后，这段原文会发送到 Aura 在线试译服务。')}</small>
       <button onclick={onopensettings}>{tr('服务设置')}</button>
     {:else}
@@ -267,8 +267,8 @@
     {#if busy && !guest}
       <button class="primary" data-translation-cancel onclick={oncancel}><Icon name="stop" />{tr('取消翻译')}</button>
     {:else}
-      <button class="primary" data-testid={guest ? 'guest-trial-submit' : 'translate-submit'}
-        disabled={!canTranslate} onclick={ontranslatedraft}><Icon name="submit" />{guest ? tr('试译') : tr('翻译')}</button>
+      <button class="primary" data-testid={guestTrialEnabled && guest ? 'guest-trial-submit' : 'translate-submit'}
+        disabled={!canTranslate} onclick={ontranslatedraft}><Icon name="submit" />{guestTrialEnabled && guest ? tr('试译') : tr('翻译')}</button>
     {/if}
   </footer>
 </main>

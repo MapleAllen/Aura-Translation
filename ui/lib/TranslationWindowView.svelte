@@ -86,7 +86,7 @@
   let pendingPinChange = Promise.resolve();
   let popupElement = $state<HTMLDivElement | null>(null);
   type GuestTrialStatus = { available: boolean; max_characters: number };
-  const guestTrialExample = 'Could you send me the updated draft before tomorrow’s meeting?';
+  const guestTrialExample = guestTrialEnabled ? 'Could you send me the updated draft before tomorrow’s meeting?' : '';
 
   type TranslationChunkPayload = {
     request_id: number;

@@ -45,9 +45,21 @@ test('every local window has its own minimal ACL with no raw plugin access', () 
   assert.ok(!commands.settings.includes('translate_text'));
   assert.ok(commands.settings.includes('recover_data_file'));
   assert.ok(commands.translation.includes('translate_text'));
-  const registered = read('src-tauri/src/lib.rs').split('tauri::generate_handler![')[1].split('])')[0]
-    .split('\n').filter(line => !line.includes('#[')).map(s => s.trim().replace(/,$/, '').split('::').at(-1)).filter(Boolean);
+  const handlers = read('src-tauri/src/lib.rs').split('tauri::generate_handler![')[1].split('])')[0]
+    .split('\n').filter(line => !line.includes('#[')).map(s => s.trim().replace(/,$/, '')).filter(Boolean);
+  const registered = handlers.filter(s => !s.startsWith('guest_trial::')).map(s => s.split('::').at(-1));
   assert.deepEqual([...new Set(Object.values(commands).flat())].sort(), registered.sort());
+  const extra = json('permissions/guest/commands.json').permission;
+  assert.equal(extra.length, 2);
+  for (const [label, id, command] of [
+    ['settings', 'guest-status', 'get_guest_trial_status'],
+    ['translation', 'guest-translate', 'guest_trial_translate'],
+  ]) {
+    const cap = json('capabilities/guest/' + label + '.json');
+    assert.deepEqual(cap, { identifier: 'guest-' + label, windows: [label], permissions: [id] });
+    assert.deepEqual(extra.find(r => r.identifier === id)?.commands, { allow: [command] });
+    assert.ok(handlers.includes('guest_trial::' + command));
+  }
 });
 
 test('official builds exclude the optional guest trial and avoid broadcasting settings', () => {

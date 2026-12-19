@@ -79,7 +79,7 @@ try {
         $release = "$root/src-tauri/target/$($target.triple)/release"
         $exe = "$release/aura-translation.exe"
         if (!(Test-Path -LiteralPath $exe)) { throw "Missing $arch application binary." }
-        & "$PSScriptRoot/assert-windows-binary.ps1" -Path $exe -Architecture $arch -Version $version
+        & "$PSScriptRoot/assert-windows-binary.ps1" -Path $exe -Architecture $arch -Version $version -RequireNoGuestTrial
         $appName = "Aura-Translation_${version}_${arch}-scoop.exe"
         $appPath = Join-Path $stage $appName
         $signArgs = @('sign', '/sha1', $CertificateThumbprint, '/fd', 'SHA256', '/tr', $TimestampUrl, '/td', 'SHA256')
@@ -88,7 +88,7 @@ try {
         # Let Tauri apply the NSIS marker before our signing callback.
         & node $cli bundle --ci --bundles nsis --target $target.triple --config $bundleConfig
         if ($LASTEXITCODE) { throw "Signed packaging failed for $arch." }
-        & "$PSScriptRoot/assert-windows-binary.ps1" -Path $appPath -Architecture $arch -Version $version
+        & "$PSScriptRoot/assert-windows-binary.ps1" -Path $appPath -Architecture $arch -Version $version -RequireNoGuestTrial
         Assert-AuraSigned $appPath
         $name = "Aura-Translation_${version}_${arch}-setup.exe"
         $file = Join-Path $stage $name
