@@ -8,7 +8,7 @@ Security fixes target the latest released version of Aura Translation.
 
 Please do not report suspected vulnerabilities through a public issue.
 
-Use GitHub's private vulnerability reporting or open a private security advisory for this repository. Include:
+Use GitHub's private vulnerability reporting or open a private security advisory for this repository. Provide the following information.
 
 - Affected version or commit.
 - Operating system and install method.
@@ -19,7 +19,11 @@ Use GitHub's private vulnerability reporting or open a private security advisory
 
 Aura Translation stores user preferences and recent translation history locally. API keys default to the OS credential store on supported desktop builds, with plaintext config storage available only as an explicit fallback.
 
-For a Windows support request, start with the diagnostic summary in About. It contains the application version, processor architecture, Windows build, WebView2 version, scale and recent event codes. Aura's rotating operational log records a timestamp and a fixed code. Diagnostic collection does not upload logs.
+Deleting a profile removes its provider-specific entries from the credential store. Unrelated profiles and legacy shared provider accounts are preserved. The settings window manages credentials. The translation editor receives an opaque reference tied to the current process, profile, provider, endpoint and key. Translation requests are sent by the native client. The WebView connection policy limits frontend network access to the local app and IPC.
+
+For a Windows support request, start with the diagnostic summary in About. It contains the application version, processor architecture, Windows build, WebView2 version, scale and recent event codes. Aura's rotating operational log records a timestamp and a fixed code. All windows share a limit of one frontend error event per 30 seconds. Network and updater errors can identify a timeout, TLS failure or proxy problem without recording the request or response. Diagnostic collection does not upload logs.
+
+If a local file is unreadable at startup, Settings may offer a backup and reset. The original file is preserved byte for byte under a `.recovery-*.bak` suffix before replacement. These local backups can contain source text, translations, settings and plaintext fallback keys. Keep them private. The optional uninstall data purge includes these backups.
 
 The optional migration file is plain text. It omits credential fields, endpoints, MCP launch and authorization data, application paths and history. Prompts, glossaries, profile names, model names and executable names can still reveal private information. Review the file before sharing it and only import templates from a trusted source.
 

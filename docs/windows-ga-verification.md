@@ -1,10 +1,52 @@
 # Aura Translation Windows 发布验收记录
 
-2026-12-19，基于 `d0552476c0a407932213c9b47d0e3fbc3ce923ac` 的本地改动。版本仍为 `0.4.0`。两种架构都已构建并解包检查。**尚未签发或发布 1.0 GA。**
+## 1.0.0-rc.1 本地验收
+
+2026-12-19。保留应用标识 `com.aura.translation`。默认构建与发布包裁剪游客在线试译，允许开发者通过源码显式启用。当前阶段使用无发布密钥的 CI 与未签名安装包。**尚未签发 RC，也未发布 1.0 GA。**
 
 本次运行环境为 Windows x64 26300.10251、WebView2 159.0.4402.72、Node.js 24.18.0、npm 12.0.2、Rust 1.95.0。ARM64 使用 MSVC 交叉编译。完整构建、签名及环境配置见 [RELEASING.md](../RELEASING.md)。
 
-## 验证结果
+| 范围 | 实测结果 | 验收边界 |
+| --- | --- | --- |
+| 自动化 | Svelte 0 错误、0 警告，Vitest 16 个文件 287 项通过，Node 6 项通过。Rust 默认测试 289 项通过，3 项按环境单独执行。默认和全部功能的 Clippy 均通过 `-D warnings`。可选试译专项 5 项通过。 | 首次 GitHub 检查在 Rust 1.100 新增的像素分组检查上失败。改用固定四字节分组后，远端严格检查通过。按提交核对[候选分支的 Actions 记录](https://github.com/MapleAllen/Aura-Translation/actions/workflows/windows.yml?query=branch%3Arelease%2Fwindows-1.0-rc)。 |
+| 窗口权限 | 真实 WebView2 在隔离标识下启动。设置、双语、浮窗和图标窗口均按权限拒绝越权命令，网页对回环服务的直接请求被 CSP 阻止。编辑器收不到原始密钥，过期凭据引用被拒绝。唯一成功的本机翻译由原生客户端发出。 | 使用独立数据目录、凭据命名空间、注册表路径与本地测试服务。测试前后原有配置的哈希一致。 |
+| 试译裁剪 | 前端产物和原生调试 EXE 分别检查关闭、开启两种状态。关闭时不包含游客 IPC、入口和授权。实际 WebView2 调用游客命令被拒绝。 | 源码可选功能的测试未连接外部试译服务。自有服务的示例翻译仍可使用。 |
+| 损坏恢复 | 真实设置页先取消一次配置修复，再逐项确认三份损坏的 JSON，逐字节核对备份并重新读取新文件。测试还覆盖文件变化、新版格式、替换失败、运行期间历史损坏及重复方案标识。 | 恢复副本含原始字节，需要按敏感数据保管。枚举、路径和摘要校验在 Rust 内执行。 |
+| 凭据及落盘 | 通过设置窗口创建测试方案，核实系统凭据存在、切回方案后能够加载、删除后凭据消失。测试密钥从未写到 JSON。模拟删除多个账户中途失败和两份文件分别提交失败，凭据均可回滚。 | 临时独占句柄验证 Windows 最终替换的短暂退避。未模拟每个安全软件的扫描策略。 |
+| 取词 | 普通权限测试进程只读查询真实管理员 Windows Terminal，返回 `Err(Elevated)`。受限句柄返回 `AccessDenied`，两种结果分别提示并禁止剪贴板兜底。系统计算器在独立窗口和 `ApplicationFrameHost` 两种状态均定位到真实应用 PID 并保留根 HWND。Chromium 专项通过。 | 此次管理员终端允许令牌查询。拒绝访问不能单独证明提权。计算器验证的是应用身份，未读取用户窗口内容。 |
+| 网络 | 验证 `socks=` 分流优先级、回环绕过、IPv4 与仅 IPv6 服务。回环 CONNECT 代理分别使用手动分流及自定义路由，6 次握手中仅受信且主机名匹配的 2 次发出 HTTP 请求。未受信和主机名不匹配均被拒绝。 | 测试 CA 仅给隔离测试客户端使用，未写入 Windows 根证书库。企业内网、代理登录及私有根证书部署仍需实测。 |
+| 诊断 | 64 次前端异常与 1 次后台事件只产生 2 条日志，30 秒后可再次记录。TLS、代理与超时分别产生固定的 `NETWORK_*` 和 `UPDATE_*` 事件码，复制摘要沿用同样的代码。 | 不记录实际 URL、证书内容、错误消息、请求或响应正文。 |
+| 界面与单实例 | 无头 Edge 使用两种语言、两种尺寸及 100%、125%、150%、200% 设备缩放，160 组布局和 8 组恢复弹窗通过。两次登录启动保持隐藏，设置唤醒、最小化恢复原 HWND、4 次并发启动复用一个进程通过。 | 布局使用模拟数据和设备像素比。当前主机仅一块活动显示器，仍需真实混合 DPI 跨屏验收。 |
+
+### 安装包升级和验签
+
+[托管 Windows x64 实测](https://github.com/MapleAllen/Aura-Translation/actions/runs/50498489833/job/155818789288)使用公开发布的 0.4.0 安装包和候选分支构建的 1.0.0-rc.1 安装包。校验历史安装包 SHA-256 后静默安装、升级并卸载，检查注册版本、安装路径、主程序字节、无意外启动、无意外自启，以及配置、历史和恢复副本保留。该步骤使用一次性 Windows Server 运行器，不能代替 Windows 10 和 11 桌面人工验收。
+
+旧版更新器只接受稳定版本号。0.4.0 历史签名未绑定版本号，本次升级演练固定已发布安装包的 SHA-256。保留新版严格验签策略，拒绝无匹配版本的签名。候选分支的构建使用临时测试证书与一次性更新密钥演练签名，实际交付的未签名本地安装包不携带这些测试签名。
+
+### 关键回归
+
+- `windows_socks_is_a_fallback_and_does_not_replace_protocol_entries` 原先报“系统代理未提供 HTTP 或 HTTPS 服务器。”。现在纯 SOCKS 分流可用，专用协议配置优先。
+- `direct_localhost_reaches_both_loopback_families_without_dns` 原先报 `localhost did not reach ::1`。现在两个回环地址分别独立监听时均能连接。
+- `history_damaged_during_use_is_not_overwritten_before_recovery` 原先报 `assertion failed: record_sample(&mut store, 2).is_err()`。现在保存、删除和清空都会保护原始损坏文件。
+- `checked_replacement_revalidates_after_windows_sharing_violations` 原先只校验一次。现在 Windows 最终替换因短时占用而退避 10、20、40、80 毫秒，每次再次尝试前都复查恢复文件。若期间内容变化，保留原文件和备份。
+
+### 复验真实窗口
+
+从普通权限的开发者 PowerShell 运行。管理员终端只查询进程令牌。打包应用测试需要事先确认的根窗口句柄与真实应用 PID，均为十进制。不要使用 `ApplicationFrameHost` 的进程 ID 代替真实应用 ID。
+
+```powershell
+$env:AURA_TEST_ELEVATED_PID = Read-Host 'PID of an elevated test terminal'
+cargo test --locked --lib --manifest-path src-tauri/Cargo.toml elevated_window_reports -- --ignored --nocapture
+$env:AURA_TEST_FRAME_HWND = Read-Host 'Root HWND of a packaged test app'
+$env:AURA_TEST_PACKAGED_PID = Read-Host 'Packaged process PID'
+cargo test --locked --lib --manifest-path src-tauri/Cargo.toml packaged_window_uses -- --ignored --nocapture
+cargo test --locked --lib --manifest-path src-tauri/Cargo.toml headless_chromium -- --ignored
+```
+
+## 0.4.0 预览阶段记录
+
+以下记录保留初次演练结果，基线为 `d0552476c0a407932213c9b47d0e3fbc3ce923ac`。RC 的检查结果见上文。
 
 | 项目 | 本次证据 | 验收边界 |
 | --- | --- | --- |
@@ -20,7 +62,7 @@
 | 数据迁移与语言 | 测试覆盖备份允许字段、敏感内容、越界与冲突、导入权限和过期预览。前端与原生界面共用中英文词典。 | 导入新增方案，规则默认停用。自由文本仍需人工审阅。重置只恢复操作偏好并关闭自动触发，保留用户数据和隐私设置。系统和第三方返回的文本可能沿用原语言。 |
 | 分发 | 版本、清单等 3 项脚本测试通过。actionlint 和 PowerShell 语法检查通过。x64 与 ARM64 主程序的 PE 架构、GUI 子系统、产品版本及 NSIS 标识均匹配。 | GitHub Actions 未远程运行。没有新建标签、Release、包管理器投稿或仓库密钥。 |
 
-## 签名与打包回归
+### 预览阶段签名与打包回归
 
 使用临时自签名发布者证书、回环地址上的测试 RFC 3161 服务和一次性更新密钥。没有将测试证书添加到系统信任库。两种架构分别检查主程序、5 个 NSIS 插件、卸载程序及最终安装包。两轮打包发现了以下问题。
 
@@ -30,7 +72,7 @@
 
 `scripts/test-bundle-signing.ps1` 可独立复验两种架构的签名、打包和解包过程。该自动化回归使用短期自签名证书，跳过时间戳服务。正式流程始终要求可信发布者、时间戳和更新验签。
 
-## 后台采样
+### 预览阶段后台采样
 
 在相同时间段启动两个计时线程，固定输入时间戳，模拟开启划词、没有活动浮窗的空闲状态。旧线程固定等待 8 毫秒，新线程调用当前 `IdleSampler::delay`，两者都用 `park_timeout`。实验不读取按键或剪贴板。
 
@@ -43,8 +85,8 @@
 
 ## 对外发布前
 
-- [ ] 在干净 Windows x64、原生 ARM64 机器分别测试中英文安装、无 WebView2 引导、升级、自启、交互式清理与默认保留。用临时账户验证凭据的选择性删除。
-- [ ] 分别验证打包应用、管理员终端、PDF/自绘窗口、演示和全屏游戏。切换窗口、暂停恢复和更换方案时，确认不会发送旧选区或旧剪贴板内容。
+- [ ] 在干净的 Windows 10 和 11 x64、原生 ARM64 机器分别测试中英文安装、无 WebView2 引导、升级、自启、交互式清理与默认保留。用临时账户验证凭据的选择性删除。核对可信发布者及实际 SmartScreen 表现。
+- [ ] 在已完成管理员终端权限和 UWP 身份检查的基础上，继续测试 UWP 选区、PDF/自绘窗口、混合 DPI 多屏、演示和全屏游戏。切换窗口、暂停恢复和更换方案时，确认不会发送旧选区或旧剪贴板内容。
 - [ ] 在企业代理与内部根证书环境测试翻译、服务探测和 GitHub 更新。验证回环服务不经过代理，失败时不会降低 TLS 校验要求。
-- [ ] 录入新版本、审查标签目标和受保护发布环境，在 GitHub Actions 上使用正式证书、可信时间戳和匹配客户端公钥的更新密钥生成草稿。候选包应与通过验收的提交一致。
-- [ ] 从已安装的前一版本检查更新、查看说明、取消重试、保留未保存草稿并完成升级。核对两个架构的公开下载及哈希后，再提交 WinGet 和 Scoop 清单。
+- [ ] 审查候选标签目标和受保护发布环境，在 GitHub Actions 上使用正式证书、可信时间戳和匹配客户端公钥的更新密钥生成候选草稿。候选包应与通过验收的提交一致。RC 不改变稳定更新源。
+- [ ] 用安装包复验 0.4.0 到签名 RC 的升级。通过 RC 验收后再构建和签发稳定版，从已安装的前一版本检查稳定更新、查看说明、取消重试、保留未保存草稿并完成升级。核对两个架构的公开下载及哈希后，再提交 WinGet 和 Scoop 清单。
