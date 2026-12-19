@@ -50,6 +50,7 @@ test('maps each Windows installer and standalone app to its own architecture and
 test('aborts on missing files, mixed versions, modified files or unsafe output names', (t) => {
   const root = fixture(t);
   const generate = version => distribution(root, join(root, 'out'), version);
+  assert.throws(() => generate('1.0.0-rc.1'), /Invalid version/);
   assert.throws(() => generate('1.2.0'));
   assert.throws(() => generate('../outside'));
   writeFileSync(join(root, 'Aura-Translation_1.0.0_x64-setup.exe'), 'changed');

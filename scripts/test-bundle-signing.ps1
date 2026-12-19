@@ -45,7 +45,8 @@ try {
         -SignTool (Get-AuraSignTool) -SignArguments @('sign', '/f', $pfx, '/p', 'fixture-only', '/fd', 'SHA256')
     # Compare against the app actually embedded in the unsigned smoke build.
     # The raw executable on disk has had its NSIS bundle marker restored.
-    $reference = @(Get-ChildItem -Path "$root/$relative/bundle/nsis/*-setup.exe" -File)
+    $version = (Get-Content -LiteralPath "$root/package.json" -Raw | ConvertFrom-Json).version
+    $reference = @(Get-Item -LiteralPath "$root/$relative/bundle/nsis/Aura Translation_${version}_${Architecture}-setup.exe")
     if ($reference.Count -ne 1) { throw 'Expected one unsigned smoke installer.' }
     $original = Expand-AuraInstaller -Installer $reference[0].FullName -Directory "$stage/reference"
     $plan = Get-Content -LiteralPath "$stage/sign-$Architecture.json" -Raw | ConvertFrom-Json

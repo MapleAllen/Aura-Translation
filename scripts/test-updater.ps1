@@ -11,7 +11,7 @@ $temp = [IO.Directory]::CreateTempSubdirectory('aura-signer-').FullName
 try {
     $key = Join-Path $temp 'test.key'
     $file = Join-Path $temp 'fixture.bin'
-    $version = '1.2.3'
+    $version = (Get-Content -LiteralPath "$root/package.json" -Raw | ConvertFrom-Json).version
     'Temporary Aura update verification fixture' | Set-Content -LiteralPath $file
     & node $cli signer generate --ci -w $key -p 'fixture-only' | Out-Null
     if ($LASTEXITCODE) { throw 'Could not generate the disposable signing key.' }
@@ -27,7 +27,8 @@ try {
     }
     & $verify $file "$file.sig" "$key.pub" $version
     if ($LASTEXITCODE) { throw 'The release verifier rejected a correctly signed fixture.' }
-    & $verify $file "$file.sig" "$key.pub" '2.0.0' 2>$null
+    $other = if ($version.Contains('-rc.')) { $version.Split('-')[0] } else { "$version-rc.1" }
+    & $verify $file "$file.sig" "$key.pub" $other 2>$null
     if (!$LASTEXITCODE) { throw 'A different version passed verification.' }
     'Modified' | Add-Content -LiteralPath $file
     & $verify $file "$file.sig" "$key.pub" $version 2>$null

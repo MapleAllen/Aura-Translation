@@ -4,10 +4,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 
-function stable(value) {
-  if (typeof value !== 'string' || !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(value)
-    || value.split('.').some(n => Number(n) > 65535)) {
-    throw new Error('Expected a stable major.minor.patch version with Windows-compatible components.');
+function releaseVersion(value) {
+  if (typeof value !== 'string' || !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-rc\.[1-9]\d*)?$/.test(value)
+    || value.split(/\.|-rc\./).some(n => Number(n) > 65535)) {
+    throw new Error('Expected X.Y.Z or X.Y.Z-rc.N with Windows-compatible components.');
   }
   return value;
 }
@@ -18,7 +18,7 @@ export function versions(root = project, { set, tag } = {}) {
     'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock'];
   const [pkg, lock, tauri, cargo, cargoLock] = files.map(read);
   const json = [pkg, lock, tauri].map(value => JSON.parse(value));
-  const version = stable(json[0].version);
+  const version = releaseVersion(json[0].version);
   const app = /^(\[package\]\r?\nname = "aura-translation"\r?\nversion = ")([^"]+)"/m;
   const entry = /^(\[\[package\]\]\r?\nname = "aura-translation"\r?\nversion = ")([^"]+)"/m;
   const refs = [json[1].version, json[1].packages[''].version, json[2].version,
@@ -26,7 +26,7 @@ export function versions(root = project, { set, tag } = {}) {
   if (refs.some(value => value !== version)) throw new Error('Version mismatch in npm, Tauri or Cargo metadata.');
   if (tag !== undefined && tag !== 'v' + version) throw new Error('Tag must match v' + version);
   if (set === undefined) return version;
-  stable(set);
+  releaseVersion(set);
   const next = [
     pkg.replace(/^  "version": "[^"]+"/m, '  "version": "' + set + '"'),
     lock.replace(/^  "version": "[^"]+"/m, '  "version": "' + set + '"')
@@ -44,7 +44,7 @@ export function versions(root = project, { set, tag } = {}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [mode, value, ...extra] = process.argv.slice(2);
   if (extra.length || (mode !== undefined && (!['--tag', '--set'].includes(mode) || !value))) {
-    throw new Error('Usage: node scripts/version.mjs [--tag vX.Y.Z | --set X.Y.Z]');
+    throw new Error('Usage: node scripts/version.mjs [--tag vX.Y.Z[-rc.N] | --set X.Y.Z[-rc.N]]');
   }
   console.log(versions(project, mode === '--set' ? { set: value } : { tag: value }));
 }

@@ -8,8 +8,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $exe = Get-Item -LiteralPath $Path
 $info = $exe.VersionInfo
+$numericVersion = $Version -creplace '-rc\.[1-9][0-9]*$', ''
 if ($info.ProductName -cne 'Aura Translation' -or $info.ProductVersion -cne $Version -or
-    "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)" -cne $Version) {
+    $info.FileVersion -cne $Version -or
+    "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)" -cne $numericVersion) {
     throw "Unexpected product name or file version for $Architecture."
 }
 $stream = [IO.File]::OpenRead($exe.FullName)
