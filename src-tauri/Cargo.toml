@@ -1,6 +1,6 @@
 [package]
 name = "aura-translation"
-version = "0.4.0"
+version = "1.0.0-rc.1"
 description = "Lightweight floating desktop translation utility"
 authors = ["MapleAllen"]
 edition = "2021"
