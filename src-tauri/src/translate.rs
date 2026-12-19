@@ -402,17 +402,13 @@ fn check_binding(
     Ok(())
 }
 
-/// Emits request-scoped `translation-error` on failure.
-#[tauri::command]
-pub async fn translate_text(
-    app: AppHandle,
-    window: tauri::WebviewWindow,
-    clients: State<'_, crate::network::Clients>,
-    history: State<'_, crate::HistoryState>,
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EditorRequest {
     text: String,
     source_lang: String,
     target_lang: String,
-    api_key: String,
+    credential_ref: String,
     model: String,
     request_id: u64,
     dispatch_id: Option<u32>,
@@ -422,7 +418,42 @@ pub async fn translate_text(
     automatic: Option<bool>,
     automatic_token: Option<u64>,
     history_stdio_binding: Option<String>,
+}
+
+impl EditorRequest {
+    fn parse(body: &tauri::ipc::InvokeBody) -> Result<Self, String> {
+        let tauri::ipc::InvokeBody::Json(value) = body else {
+            return Err("无效的翻译请求".into());
+        };
+        // Keep the flat IPC shape. Serde errors may quote private request data.
+        Self::deserialize(value).map_err(|_| "无效的翻译请求".into())
+    }
+}
+
+/// Emits request-scoped `translation-error` on failure.
+#[tauri::command]
+pub async fn translate_text(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    clients: State<'_, crate::network::Clients>,
+    history: State<'_, crate::HistoryState>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
+    let EditorRequest {
+        text,
+        source_lang,
+        target_lang,
+        credential_ref,
+        model,
+        request_id,
+        dispatch_id,
+        api_base_url,
+        provider,
+        profile_id,
+        automatic,
+        automatic_token,
+        history_stdio_binding,
+    } = EditorRequest::parse(request.body())?;
     let mut config = crate::current_config(&app);
     let auto = automatic.unwrap_or(false);
     // X11 uses a reservation ticket because there is no cross-app selection source.
@@ -463,10 +494,10 @@ pub async fn translate_text(
         crate::history::verify_stdio_binding(&config, Some(binding))?;
     }
     crate::desktop::validate_model(&config.desktop, &model)?;
-    if config.api_key.trim() != api_key.trim() && provider.supports_key() {
+    if crate::secrets::credential_ref(&config) != credential_ref {
         return Err("服务凭据已更改，请刷新后重试".into());
     }
-    if let Some(message) = validate_trial_inputs(&provider, &api_key, &model) {
+    if let Some(message) = validate_trial_inputs(&provider, &config.api_key, &model) {
         return Err(message.into());
     }
     let prefs = config.desktop.clone();
@@ -532,7 +563,7 @@ pub async fn translate_text(
         text: &text,
         source_lang: &source_lang,
         target_lang: &target_lang,
-        api_key: &api_key,
+        api_key: &config.api_key,
         model: &model,
         api_base_url,
         provider: &provider,
@@ -739,7 +770,7 @@ async fn stream_translation<S: TranslationEventSink>(
             send_translation_request(sink, client, request, request_id, retry_config),
         )
         .await
-        .map_err(|_| "等待首字超时，请调整服务时限".to_owned())??
+        .map_err(first_token_timeout)??
     } else {
         send_translation_request(sink, client, request, request_id, retry_config).await?
     };
@@ -788,7 +819,8 @@ async fn send_translation_request<S: TranslationEventSink>(
                 failure
             }
             Err(error) => {
-                let failure = StreamFailure::Other(describe_transport_error(&error));
+                let failure =
+                    StreamFailure::Other(describe_transport_error(&error, request.config));
                 if !is_retryable_transport_error(&error) {
                     return Err(failure);
                 }
@@ -806,6 +838,11 @@ async fn send_translation_request<S: TranslationEventSink>(
         sink.notify_background_retry(attempt);
         tokio::time::sleep(Duration::from_millis(delay)).await;
     }
+}
+
+fn first_token_timeout(_: tokio::time::error::Elapsed) -> String {
+    crate::diagnostics::record(crate::diagnostics::Code::NetworkTimeout);
+    "等待首字超时，请调整服务时限".to_owned()
 }
 
 fn has_translation_text(text: &str) -> bool {
@@ -833,12 +870,13 @@ async fn read_translation_stream<S: TranslationEventSink>(
         let part = if waiting_for_text {
             tokio::time::timeout_at(deadline, stream.next())
                 .await
-                .map_err(|_| "等待首字超时，请调整服务时限".to_owned())?
+                .map_err(first_token_timeout)?
         } else {
             stream.next().await
         };
         let Some(chunk) = part else { break };
         let chunk = chunk.map_err(|e| {
+            crate::diagnostics::service_failure(&e, None);
             if e.is_timeout() {
                 "Provider request timed out".to_string()
             } else {
@@ -1009,7 +1047,7 @@ fn build_chat_request_body(request: &TranslationRequest<'_>) -> serde_json::Valu
             { "role": "user", "content": request.text }
         ],
         "temperature": 0.3,
-        "stream": !request.config.is_some_and(|c|c.recipe.stream=="json")
+        "stream": request.config.is_none_or(|c| c.recipe.stream != "json")
     });
 
     if matches!(request.provider, Provider::DeepSeek | Provider::OpenRouter)
@@ -1080,8 +1118,8 @@ fn is_retryable_transport_error(err: &reqwest::Error) -> bool {
     err.is_connect() || err.is_timeout()
 }
 
-pub(crate) fn describe_transport_error(err: &reqwest::Error) -> String {
-    crate::diagnostics::record(crate::diagnostics::Code::Network);
+pub(crate) fn describe_transport_error(err: &reqwest::Error, config: Option<&AppConfig>) -> String {
+    crate::diagnostics::service_failure(err, config);
     if err.is_timeout() && err.is_connect() {
         "连接翻译服务超时"
     } else if err.is_timeout() {
@@ -2554,9 +2592,24 @@ mod tests {
     }
 
     #[test]
+    fn editor_ipc_accepts_credential_references_and_rejects_raw_keys() {
+        let mut data = serde_json::json!({
+            "text": "sample", "sourceLang": "auto", "targetLang": "Chinese",
+            "credentialRef": "opaque", "model": "demo", "requestId": 1, "profileId": "default",
+            "apiBaseUrl": "https://example.invalid/v1", "provider": "compatible"
+        });
+        let request = EditorRequest::parse(&tauri::ipc::InvokeBody::Json(data.clone())).unwrap();
+        assert_eq!(request.credential_ref, "opaque");
+        data["apiKey"] = "synthetic-secret".into();
+        let error = EditorRequest::parse(&tauri::ipc::InvokeBody::Json(data))
+            .err()
+            .unwrap();
+        assert_eq!(error, "无效的翻译请求");
+    }
+
+    #[test]
     fn credential_assignments_are_ineligible_for_automatic_send_and_history() {
         let mut config = AppConfig::default();
-        config.aura_guard_enabled = true;
         config.desktop.limit = 500;
         for sample in [
             "Header: ghp_synthetic",
@@ -2582,7 +2635,6 @@ mod tests {
     #[test]
     fn automatic_limits_and_binding_are_rechecked() {
         let mut c = AppConfig::default();
-        c.aura_guard_enabled = true;
         c.desktop.limit = 6;
         assert!(automatic_allowed(&c, "你好"));
         assert!(!automatic_allowed(&c, "1234567"));

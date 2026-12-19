@@ -5,7 +5,9 @@ mod clipboard_monitor;
 mod config;
 mod desktop;
 mod diagnostics;
+#[cfg(feature = "guest-trial")]
 mod guest_endpoint;
+#[cfg(feature = "guest-trial")]
 mod guest_trial;
 mod history;
 mod hotkey;
@@ -19,6 +21,7 @@ mod mcp_job;
 mod network;
 mod profiles;
 mod readiness;
+mod recovery;
 mod secrets;
 mod selection;
 #[cfg(test)]
@@ -60,7 +63,9 @@ const TRAY_OPEN_TRANSLATION_ID: &str = "open-translation";
 const TRAY_COPY_ID: &str = "copy-toggle";
 const DEFAULT_TRANSLATION_WIDTH: f64 = 880.0;
 const DEFAULT_TRANSLATION_HEIGHT: f64 = 520.0;
+#[cfg(feature = "guest-trial")]
 const GUEST_TRIAL_WIDTH: f64 = 464.0;
+#[cfg(feature = "guest-trial")]
 const GUEST_TRIAL_HEIGHT: f64 = 420.0;
 const DEFAULT_SETTINGS_WIDTH: f64 = 1040.0;
 const DEFAULT_SETTINGS_HEIGHT: f64 = 716.0;
@@ -80,6 +85,7 @@ struct SettingsMutationState(Mutex<u64>);
 
 #[derive(Serialize)]
 struct SettingsSnapshot {
+    recovery_files: Vec<recovery::Target>,
     config: AppConfig,
     hotkey_registered: bool,
     revision: u64,
@@ -661,6 +667,7 @@ struct ReadinessProbeCache {
     result: Option<readiness::ProviderProbeResult>,
 }
 
+#[derive(Default)]
 struct StartupLoadIssues {
     config: Vec<String>,
     profiles: Vec<String>,
@@ -682,8 +689,8 @@ struct LogicalWorkArea {
 }
 
 #[tauri::command]
-fn get_config(state: State<'_, ConfigState>) -> AppConfig {
-    state.read().unwrap().clone()
+fn get_config(state: State<'_, ConfigState>) -> secrets::EditorConfig {
+    state.read().unwrap().clone().into()
 }
 
 #[tauri::command]
@@ -707,6 +714,7 @@ fn settings_snapshot(
     let credential_warning = secrets::credential_warning(&config);
     let runtime_status = readiness::build_runtime_status(&config);
     SettingsSnapshot {
+        recovery_files: app.state::<recovery::Pending>().files(),
         hotkey_registered: hotkey_registered(app, &config.hotkey),
         config,
         credential_warning,
@@ -737,13 +745,8 @@ fn get_provider_defaults(provider: Provider) -> ProviderDefaults {
 }
 
 #[tauri::command]
-fn load_provider_api_key(provider: Provider, profile_id: Option<String>) -> Result<String, String> {
-    secrets::load_provider_api_key(&provider, profile_id.as_deref())
-}
-
-#[tauri::command]
 fn get_translation_profiles(state: State<'_, ProfilesState>) -> profiles::TranslationProfilesStore {
-    state.read().unwrap().snapshot()
+    state.read().unwrap().snapshot().for_editor()
 }
 
 #[tauri::command]
@@ -811,7 +814,9 @@ async fn activate_translation_profile(
     app: AppHandle,
     profile_id: String,
 ) -> Result<profiles::TranslationProfilesStore, String> {
-    activate_profile_by_id(&app, &profile_id).await
+    activate_profile_by_id(&app, &profile_id)
+        .await
+        .map(profiles::TranslationProfilesStore::for_editor)
 }
 
 #[tauri::command]
@@ -962,11 +967,6 @@ fn apply_history_profile(
     request_config.target_lang.clone_from(&entry.target_lang);
     request_config.model.clone_from(&entry.model);
     Ok(())
-}
-
-#[tauri::command]
-fn get_runtime_status(state: State<'_, ConfigState>) -> readiness::RuntimeStatus {
-    readiness::build_runtime_status(&state.read().unwrap())
 }
 
 #[tauri::command]
@@ -1177,24 +1177,6 @@ fn same_trial_config(saved: &AppConfig, expected: &AppConfig) -> bool {
         && saved.desktop.proxy == expected.desktop.proxy
         && saved.desktop.local_only == expected.desktop.local_only
         && (!saved.provider.supports_key() || saved.api_key.trim() == expected.api_key.trim())
-}
-
-#[tauri::command]
-async fn realign_translation_window(
-    app: AppHandle,
-    state: State<'_, ConfigState>,
-    runtime: State<'_, RuntimeState>,
-) -> Result<(), String> {
-    let Some(window) = app.get_webview_window(TRANSLATION_WINDOW_LABEL) else {
-        return Ok(());
-    };
-
-    let config = state.read().unwrap().clone();
-    if config.window_pinned {
-        return Ok(());
-    }
-
-    position_translation_near_anchor(&window, runtime.inner(), None).await
 }
 
 #[tauri::command]
@@ -1460,23 +1442,26 @@ fn persist_profile_config(
 ) -> Result<Option<&'static str>, String> {
     let mut current = state.write().unwrap();
     let mut profiles = profiles_state.write().unwrap();
+    let removed = profiles
+        .profiles
+        .iter()
+        .filter(|old| {
+            next_profiles.as_ref().is_some_and(|next| {
+                old.id != config.active_profile_id && !next.profiles.iter().any(|p| p.id == old.id)
+            })
+        })
+        .map(|p| p.id.as_str())
+        .collect::<Vec<_>>();
     let mut next_profiles = next_profiles.unwrap_or_else(|| profiles.snapshot());
     preserve_runtime_config_fields(config, &current);
-    let change = match old_config {
-        Some(old) => secrets::stage_api_key(config, old)?,
-        None => None,
-    };
+    let changes = secrets::PendingKeys::stage(config, old_config, removed.into_iter())?;
     if let Err(error) = config.save() {
-        if let Some(change) = change {
-            change.rollback(true)?;
-        }
+        changes.rollback(true)?;
         return Err(error);
     }
     if let Err(error) = next_profiles.sync_active_profile_from_config(config) {
         let restored = current.save();
-        if let Some(change) = change {
-            change.rollback(restored.is_ok())?;
-        }
+        changes.rollback(restored.is_ok())?;
         if let Err(restore_error) = restored {
             return Err(format!(
                 "{error} Unable to restore the previous configuration: {restore_error}"
@@ -1490,7 +1475,7 @@ fn persist_profile_config(
     if let Some(old) = old_config {
         secrets::remove_replaced_system_key(config, old);
     }
-    Ok(change.and_then(secrets::PendingKey::commit))
+    Ok(changes.commit())
 }
 
 fn preserve_runtime_config_fields(config: &mut AppConfig, current: &AppConfig) {
@@ -1537,10 +1522,24 @@ fn current_config(app: &AppHandle) -> AppConfig {
     app.state::<ConfigState>().read().unwrap().clone()
 }
 
-fn initialize_profiles_and_secrets(app: &AppHandle) -> Result<(), String> {
+fn initialize_profiles_and_secrets(
+    app: &AppHandle,
+    issues: &StartupLoadIssues,
+) -> Result<(), String> {
     let config_state = app.state::<ConfigState>();
     let profiles_state = app.state::<ProfilesState>();
     let mut config = config_state.read().unwrap().clone();
+
+    // A startup fallback is never an authoritative source for a healthy file.
+    // Defer migration and any two-file writes until the user has recovered it.
+    if !issues.config.is_empty() {
+        return Ok(());
+    }
+    if !issues.profiles.is_empty() {
+        let result = secrets::hydrate_api_key(&mut config);
+        *config_state.write().unwrap() = config;
+        return result;
+    }
 
     profiles_state
         .write()
@@ -1573,7 +1572,21 @@ fn initialize_profiles_and_secrets(app: &AppHandle) -> Result<(), String> {
 fn emit_config_updated(app: &AppHandle, config: &AppConfig) {
     #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
     updates::preference_changed(app, config.desktop.check_updates);
-    let _ = app.emit("config-updated", config.clone());
+    // Settings reloads its own privileged snapshot. The two editors only need
+    // a credential reference to detect a stale request. The icon gets neither.
+    let _ = app.emit_to(
+        tauri::EventTarget::webview_window(SETTINGS_WINDOW_LABEL),
+        "config-updated",
+        (),
+    );
+    let editor = secrets::EditorConfig::from(config.clone());
+    for label in [TRANSLATION_WINDOW_LABEL, "aura"] {
+        let _ = app.emit_to(
+            tauri::EventTarget::webview_window(label),
+            "config-updated",
+            &editor,
+        );
+    }
 }
 
 fn emit_startup_load_issues(app: &AppHandle, issues: &StartupLoadIssues) {
@@ -2070,39 +2083,6 @@ fn show_and_focus_translation_window(window: &WebviewWindow) -> tauri::Result<()
     Ok(())
 }
 
-#[tauri::command]
-async fn hide_translation_on_blur(window: WebviewWindow, generation: u32) -> Result<bool, String> {
-    if window.label() != TRANSLATION_WINDOW_LABEL {
-        return Ok(false);
-    }
-
-    // An older WebView event must not hide a popup recalled in the meantime. Check and hide on
-    // the native event loop so a show cannot be processed between reading focus and hiding.
-    let app = window.app_handle().clone();
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    app.run_on_main_thread(move || {
-        let app = window.app_handle();
-        let current = app
-            .state::<TranslationWindowGeneration>()
-            .0
-            .load(Ordering::SeqCst);
-        let result = if generation == current
-            && !current_config(app).window_pinned
-            && matches!(window.is_visible(), Ok(true))
-            && matches!(window.is_focused(), Ok(false))
-        {
-            window.hide().map(|()| true).map_err(|err| err.to_string())
-        } else {
-            Ok(false)
-        };
-        let _ = sender.send(result);
-    })
-    .map_err(|err| err.to_string())?;
-    receiver
-        .await
-        .map_err(|_| "Failed to check translation window focus.".to_string())?
-}
-
 /// Called on the GUI thread. The native dispatcher distinguishes the specific window even when
 /// a replacement has the same label.
 fn update_live_window(window: &WebviewWindow, update: impl FnOnce(&mut WindowReadiness)) -> bool {
@@ -2356,6 +2336,7 @@ fn should_show_settings_on_startup(config: &AppConfig) -> bool {
     !config.setup_completed || secrets::credential_warning(config).is_some()
 }
 
+#[cfg(feature = "guest-trial")]
 fn should_show_guest_trial(app: &AppHandle, config: &AppConfig) -> bool {
     !config.desktop.local_only
         && readiness::should_prompt_for_setup(config)
@@ -2496,7 +2477,7 @@ struct ReservedTranslationPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     approved_current: Option<ReplayDestination>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    original_config: Option<AppConfig>,
+    original_config: Option<secrets::EditorConfig>,
     automatic: bool,
 }
 
@@ -2581,7 +2562,7 @@ async fn trigger_reserved_translation(
         dispatch_id,
         automatic: ticket.is_automatic(),
         approved_current: ticket.replay.as_ref().map(|r| r.current.clone()),
-        original_config,
+        original_config: original_config.map(Into::into),
     };
     match handoff
         .emit("trigger-translate", payload, Some(ticket))
@@ -2687,6 +2668,7 @@ async fn handoff_empty_translation(
     Ok(())
 }
 
+#[cfg(feature = "guest-trial")]
 async fn show_guest_trial_window(app: AppHandle) {
     let first_open = app.get_webview_window(TRANSLATION_WINDOW_LABEL).is_none();
     let handoff = match ensure_window(&app, TRANSLATION_WINDOW_LABEL).await {
@@ -2778,12 +2760,11 @@ async fn show_settings_window_at(
 async fn handle_tray_primary_action(app: AppHandle) {
     let config = current_config(&app);
     if readiness::should_prompt_for_setup(&config) {
+        #[cfg(feature = "guest-trial")]
         if should_show_guest_trial(&app, &config) {
-            show_guest_trial_window(app).await;
-        } else {
-            show_settings_window(app).await;
+            return show_guest_trial_window(app).await;
         }
-        return;
+        return show_settings_window(app).await;
     }
 
     show_existing_translation_window(app).await;
@@ -3467,12 +3448,13 @@ fn build_tray(app: &AppHandle) -> Result<(), String> {
             }
             _ => {}
         })
-        .on_tray_icon_event(move |tray, event| match event {
-            TrayIconEvent::Click {
+        .on_tray_icon_event(move |tray, event| {
+            if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
-            } => {
+            } = event
+            {
                 #[cfg(target_os = "windows")]
                 {
                     let app = tray.app_handle().clone();
@@ -3481,7 +3463,6 @@ fn build_tray(app: &AppHandle) -> Result<(), String> {
                     });
                 }
             }
-            _ => {}
         })
         .build(app)
         .map_err(|e| format!("Failed to build tray icon: {}", e))?;
@@ -3505,6 +3486,7 @@ async fn handle_hotkey_pressed(app: AppHandle) {
     use tauri_plugin_clipboard_manager::ClipboardExt;
 
     let config = current_config(&app);
+    #[cfg(feature = "guest-trial")]
     if should_show_guest_trial(&app, &config) {
         show_guest_trial_window(app).await;
         return;
@@ -3660,10 +3642,11 @@ pub fn run() {
     }));
     #[cfg(windows)]
     let builder = builder.manage(transfer::Pending::default());
+    #[cfg(feature = "guest-trial")]
+    let builder = builder.manage(guest_trial::GuestTrial::from_environment());
     let mut builder = builder
         .manage(selection::SelectionState::default())
         .manage(network::Clients::default())
-        .manage(guest_trial::GuestTrial::from_environment())
         .manage(SettingsMutationState::default())
         .manage(readiness_state)
         .manage(ui_ready_state)
@@ -3727,10 +3710,10 @@ pub fn run() {
             selection::bubble_pin,
             selection::dismiss_bubble,
             get_settings_snapshot,
+            recovery::recover_data_file,
             retry_saved_hotkey,
             get_provider_defaults,
             get_system_capabilities,
-            load_provider_api_key,
             get_translation_profiles,
             create_translation_profile,
             rename_translation_profile,
@@ -3741,7 +3724,6 @@ pub fn run() {
             delete_translation_history_entry,
             clear_translation_history,
             replay_translation_history_entry,
-            get_runtime_status,
             probe_provider,
             mark_ui_ready,
             respond_to_exit,
@@ -3751,15 +3733,15 @@ pub fn run() {
             trial_translate,
             release_request_reservation,
             save_window_placement,
-            realign_translation_window,
             open_translation_editor,
             start_new_translation,
             open_translation_settings,
             dismiss_translation_window,
-            hide_translation_on_blur,
             read_translation_clipboard,
             copy_result_to_clipboard,
+            #[cfg(feature = "guest-trial")]
             guest_trial::get_guest_trial_status,
+            #[cfg(feature = "guest-trial")]
             guest_trial::guest_trial_translate,
             translate::translate_text,
             translate::cancel_translate
@@ -3768,8 +3750,13 @@ pub fn run() {
             trace_ui_event(app.app_handle(), "setup-start");
             diagnostics::start();
             let startup_load_issues = load_primary_state(app.app_handle());
+            let recovery = recovery::Pending::startup(&startup_load_issues);
+            let needs_recovery = !recovery.files().is_empty();
+            app.manage(recovery);
 
-            if let Err(err) = initialize_profiles_and_secrets(app.app_handle()) {
+            if let Err(err) =
+                initialize_profiles_and_secrets(app.app_handle(), &startup_load_issues)
+            {
                 #[cfg(target_os = "linux")]
                 {
                     eprintln!("[aura][secrets] {err}");
@@ -3847,15 +3834,18 @@ pub fn run() {
             if tray_ready && launch == Launch::Login {
                 return Ok(());
             }
-            if launch == Launch::Translate && interaction::is_ready(&startup_config) {
-                tauri::async_runtime::spawn(show_existing_translation_window(app.handle().clone()));
-            } else if launch != Launch::Settings
+            #[cfg(feature = "guest-trial")]
+            if !needs_recovery
+                && launch != Launch::Settings
                 && should_show_guest_trial(app.app_handle(), &startup_config)
             {
-                let app_handle = app.app_handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    show_guest_trial_window(app_handle).await;
-                });
+                tauri::async_runtime::spawn(show_guest_trial_window(app.handle().clone()));
+                return Ok(());
+            }
+            if needs_recovery {
+                tauri::async_runtime::spawn(show_settings_window(app.handle().clone()));
+            } else if launch == Launch::Translate && interaction::is_ready(&startup_config) {
+                tauri::async_runtime::spawn(show_existing_translation_window(app.handle().clone()));
             } else if should_show_settings_on_startup(&startup_config)
                 || !tray_ready
                 || matches!(launch, Launch::Settings | Launch::Translate)

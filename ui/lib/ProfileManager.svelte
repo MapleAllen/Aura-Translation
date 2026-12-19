@@ -133,6 +133,7 @@
 
             {#if confirmingDeleteId === profile.id}
               <div class="flex flex-wrap items-center gap-2" data-testid="delete-confirm-group">
+                <span>{tr('同时移除此方案保存的系统凭据。')}</span>
                 <button
                   class="btn"
                   data-variant="primary"

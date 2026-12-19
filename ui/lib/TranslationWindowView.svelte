@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { guestTrialEnabled } from './buildFeatures';
   import { systemMessage, tr } from './i18n.svelte';
   import { listen, type EventCallback } from '@tauri-apps/api/event';
   import { applyAppearance } from './theme';
@@ -449,10 +450,10 @@
     taskConfig = null;
     void cancelCurrentTranslation();
     currentRequestId += 1;
-    guestMode = asGuest;
+    guestMode = guestTrialEnabled && asGuest;
 
     translatedTextTriggerText = '';
-    draftSourceText = asGuest ? guestTrialExample : '';
+    draftSourceText = guestTrialEnabled && asGuest ? guestTrialExample : '';
     translatedText = '';
     translatedTargetLang = undefined;
     previousTranslation = null;
@@ -565,7 +566,7 @@
     automaticToken?: number,
   ) {
     lastRequestConfig = cloneAppConfig(requestConfig);
-    if (['deepseek', 'openrouter'].includes(requestConfig.provider) && !requestConfig.api_key) {
+    if (['deepseek', 'openrouter'].includes(requestConfig.provider) && !requestConfig.credential_ref && !requestConfig.api_key) {
       if (dispatchId !== undefined) void releaseReservation(dispatchId);
       showTranslationFailure('No API key configured.');
       return;
@@ -594,7 +595,7 @@
   async function submitTranslation(intent: 'draft' | 'retry') {
     const text = draftSourceText.trim();
     if (!text) return;
-    if (guestMode) {
+    if (guestTrialEnabled && guestMode) {
       await submitGuestTrial();
       return;
     }
@@ -951,7 +952,7 @@
       // Subscribe before reading the initial snapshot so saves during startup
       // cannot fall between get_config and the first update listener.
       unlisteners.push(
-        await listen<AppConfig>('config-updated', (event) => {
+        await listenEditor<AppConfig>('config-updated', (event) => {
           if (disposed) return;
           config = cloneAppConfig(event.payload);
           if (requestError?.unconfirmedProfile === config.active_profile_id) acceptProfile(config);
@@ -984,7 +985,7 @@
         }),
       );
 
-      unlisteners.push(
+      if (guestTrialEnabled) unlisteners.push(
         await listenEditor<GuestTrialStatus | undefined>('show-guest-trial', async (event) => {
           if (event.payload) {
             guestAvailable = event.payload.available;

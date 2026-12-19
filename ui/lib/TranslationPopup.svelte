@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { guestTrialEnabled } from './buildFeatures';
   import { systemMessage, tr } from './i18n.svelte';
   import { onDestroy } from 'svelte';
   import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -59,7 +60,7 @@
   let {
     viewState, sourceText, draftSourceText, sourceLang, targetLang, changedDirection, resultConfig,
     modelLabel, retryAttempt, translatedText, previousTranslatedText, errorMessage, hasDraftChanges, usage,
-    windowPinned, guest, maxCharacters, canSubmit, ondraftsourcechange, onlanguages,
+    windowPinned, guest: requestedGuest, maxCharacters, canSubmit, ondraftsourcechange, onlanguages,
     switchingProfile,
     onescape,
     onpastesource, ontranslatedraft, onresetdraft, onstartnew, onopensettings, onTogglePinned,
@@ -67,6 +68,7 @@
     recentError, onprofilechange, recent = $bindable(false), oncopyrecent, onretryrecent,
   }: Props = $props();
 
+  const guest = $derived(guestTrialEnabled && requestedGuest);
   const providerLabel: Record<Provider, string> = {
     deepseek: 'DeepSeek', openrouter: 'OpenRouter', ollama: 'Ollama', compatible: tr('兼容接口'), mcp: 'MCP',
   };

@@ -104,17 +104,37 @@ fn manual(raw: &str, bypass: &str) -> Result<Route, String> {
     };
     let (mut http, mut https) = (None, None);
     if raw.contains('=') {
+        let mut socks = None;
         for field in raw.split(';') {
             if let Some((proto, server)) = field.split_once('=') {
+                let server = server.trim();
+                if server.is_empty() {
+                    continue;
+                }
                 match proto.trim().to_ascii_lowercase().as_str() {
                     "http" => http = Some(parse(server)?),
                     "https" => https = Some(parse(server)?),
+                    "socks" => socks = Some(server),
                     _ => {}
                 }
             }
         }
+        // Explicit protocol routes win, regardless of field order. For an
+        // unqualified SOCKS address, keep DNS resolution on the proxy.
+        if let Some(server) = socks.filter(|_| http.is_none() || https.is_none()) {
+            let proxy = if server.contains("://") {
+                endpoint(server)?
+            } else {
+                endpoint(&format!("socks5h://{server}"))?
+            };
+            if !matches!(proxy.scheme(), "socks5" | "socks5h") {
+                return Err(INVALID.into());
+            }
+            http.get_or_insert_with(|| proxy.clone());
+            https.get_or_insert(proxy);
+        }
         if http.is_none() && https.is_none() {
-            return Err("系统代理未提供 HTTP 或 HTTPS 服务器。".into());
+            return Err("系统代理未提供 HTTP、HTTPS 或 SOCKS5 服务器。".into());
         }
     } else {
         http = Some(parse(raw)?);
@@ -170,6 +190,17 @@ fn bypassed(url: &Url, pattern: &str) -> bool {
 }
 
 impl Route {
+    pub(crate) fn for_service(config: &crate::AppConfig) -> Result<Self, String> {
+        let direct = config.desktop.local_only
+            || config.api_base_url.starts_with("stdio:")
+            || Url::parse(&config.api_base_url).is_ok_and(|u| desktop::local(&u));
+        Self::resolve(&config.desktop.proxy, direct)
+    }
+
+    pub(crate) fn uses_proxy(&self, url: &Url) -> bool {
+        self.server(url).is_some()
+    }
+
     pub(crate) fn resolve(settings: &ProxySettings, direct: bool) -> Result<Self, String> {
         if direct {
             return Ok(Self::Direct);
@@ -214,11 +245,17 @@ impl Route {
     }
 
     pub(crate) fn apply(&self, builder: ClientBuilder) -> ClientBuilder {
-        let builder = builder.tls_backend_native();
+        // Keep localhost inside the loopback boundary on dual-stack and
+        // single-stack machines, even when hosts/DNS has been customized.
+        let builder = builder.tls_backend_native().resolve_to_addrs(
+            "localhost",
+            &[
+                std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+                std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0)),
+            ],
+        );
         match self {
-            Self::Direct => builder
-                .no_proxy()
-                .resolve("localhost", "127.0.0.1:0".parse().unwrap()),
+            Self::Direct => builder.no_proxy(),
             Self::Automatic => builder,
             Self::Explicit { .. } => {
                 let route = self.clone();
@@ -236,8 +273,12 @@ impl Route {
             .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|_| {
-                diagnostics::record(diagnostics::Code::Network);
+            .map_err(|error| {
+                diagnostics::record(diagnostics::transport_code(
+                    &error,
+                    Some(self),
+                    diagnostics::Code::Network,
+                ));
                 "无法初始化网络连接".to_string()
             })
     }
@@ -248,10 +289,8 @@ impl Route {
 pub(crate) struct Clients(Mutex<Option<(Route, Duration, Client)>>);
 impl Clients {
     pub(crate) fn for_service(&self, config: &crate::AppConfig) -> Result<Client, String> {
-        let direct = config.desktop.local_only
-            || config.api_base_url.starts_with("stdio:")
-            || Url::parse(&config.api_base_url).is_ok_and(|u| desktop::local(&u));
-        let route = Route::resolve(&config.desktop.proxy, direct)?;
+        let route = Route::for_service(config)
+            .inspect_err(|_| diagnostics::record(diagnostics::Code::NetworkProxy))?;
         let timeout = Duration::from_secs(desktop::timeout(&config.recipe));
         let mut pool = self.0.lock().unwrap();
         if let Some((previous, bound, client)) = pool.as_ref() {
@@ -428,6 +467,64 @@ mod tests {
                 .status(),
             200
         );
+    }
+
+    #[test]
+    fn windows_socks_is_a_fallback_and_does_not_replace_protocol_entries() {
+        let https: Url = "https://github.com/asset".parse().unwrap();
+        let http: Url = "http://api.example.test/".parse().unwrap();
+        let socks = manual("socks=127.0.0.1:1080", "<local>;*.internal").unwrap();
+        for remote in [&http, &https] {
+            let server = socks.server(remote).unwrap();
+            assert_eq!(server.scheme(), "socks5h");
+            assert_eq!(server.port(), Some(1080));
+        }
+        assert!(socks.server(&"http://printer".parse().unwrap()).is_none());
+        assert!(socks.server(&"https://[::1]".parse().unwrap()).is_none());
+        let split = manual("HTTP=office.test:8080; SOCKS=socks5://[::1]:1080;", "").unwrap();
+        assert_eq!(split.server(&http).unwrap().host_str(), Some("office.test"));
+        assert_eq!(split.server(&https).unwrap().scheme(), "socks5");
+        assert!(manual("socks=http://wrong:80", "").is_err());
+        assert!(manual("socks=user:pass@host:1234", "").is_err());
+    }
+
+    #[tokio::test]
+    async fn direct_localhost_reaches_both_loopback_families_without_dns() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for host in ["::1", "127.0.0.1"] {
+            let listener = tokio::net::TcpListener::bind((host, 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut stream, peer) = listener.accept().await.unwrap();
+                assert!(peer.ip().is_loopback());
+                let mut input = [0; 1024];
+                let n = stream.read(&mut input).await.unwrap();
+                assert!(input[..n].starts_with(b"GET /check HTTP/1.1"));
+                stream
+                    .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+            });
+            let route = Route::resolve(
+                &ProxySettings::Custom {
+                    url: "socks5://127.0.0.1:1".into(),
+                },
+                true,
+            )
+            .unwrap();
+            let response = route
+                .client(Duration::from_secs(4))
+                .unwrap()
+                .get(format!("http://localhost:{port}/check"))
+                .send()
+                .await;
+            assert!(
+                response.is_ok(),
+                "localhost did not reach {host}: {response:?}"
+            );
+            assert_eq!(response.unwrap().status(), 204);
+            server.await.unwrap();
+        }
     }
 
     #[test]

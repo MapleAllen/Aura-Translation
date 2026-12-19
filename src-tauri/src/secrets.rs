@@ -22,6 +22,51 @@ pub fn system_storage_supported() -> bool {
     ))
 }
 
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct EditorConfig {
+    #[serde(flatten)]
+    pub(crate) config: AppConfig,
+    credential_ref: String,
+}
+
+impl From<AppConfig> for EditorConfig {
+    fn from(mut config: AppConfig) -> Self {
+        let credential_ref = credential_ref(&config);
+        config.api_key.clear();
+        Self {
+            credential_ref,
+            config,
+        }
+    }
+}
+
+/// The editor can detect a stale credential without ever receiving its value.
+/// The reference is local to this process, profile, provider and endpoint.
+pub(crate) fn credential_ref(config: &AppConfig) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use hmac::{Hmac, Mac};
+    static SECRET: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    if !config.provider.supports_key() || config.api_key.trim().is_empty() {
+        return String::new();
+    }
+    let key = SECRET.get_or_init(|| {
+        let mut key = [0; 32];
+        getrandom::fill(&mut key).expect("OS randomness unavailable");
+        key
+    });
+    let mut tag = Hmac::<sha2::Sha256>::new_from_slice(key).expect("fixed-size HMAC key");
+    for value in [
+        config.active_profile_id.as_str(),
+        config.provider.as_str(),
+        config.provider.canonical_base_url(&config.api_base_url),
+        config.api_key.trim(),
+    ] {
+        tag.update(&(value.len() as u64).to_le_bytes());
+        tag.update(value.as_bytes());
+    }
+    URL_SAFE_NO_PAD.encode(tag.finalize().into_bytes())
+}
+
 // Only the original default profile may use a pre-profile cloud credential.
 fn legacy_account(config: &AppConfig) -> bool {
     config.active_profile_id == crate::profiles::DEFAULT_PROFILE_ID
@@ -208,6 +253,58 @@ impl PendingKey {
     }
 }
 
+#[must_use]
+#[derive(Default)]
+pub(super) struct PendingKeys(Vec<PendingKey>);
+
+impl PendingKeys {
+    pub(super) fn stage<'a>(
+        config: &mut AppConfig,
+        old: Option<&AppConfig>,
+        removed: impl Iterator<Item = &'a str>,
+    ) -> Result<Self, String> {
+        let mut changes = Self::default();
+        let Some(old) = old else { return Ok(changes) };
+        changes.0.extend(stage_api_key(config, old)?);
+        // A profile can have old keys from previously selected providers.
+        // Only its namespaced accounts belong to this transaction.
+        for id in removed {
+            for provider in [
+                Provider::DeepSeek,
+                Provider::OpenRouter,
+                Provider::Compatible,
+                Provider::Mcp,
+            ] {
+                match PendingKey::stage(provider.profile_secret_account_name(id), None) {
+                    Ok(change) => changes.0.extend(change),
+                    Err(error) => {
+                        changes.rollback(true)?;
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        Ok(changes)
+    }
+
+    pub(super) fn rollback(self, restored: bool) -> Result<(), String> {
+        let mut result = Ok(());
+        for change in self.0.into_iter().rev() {
+            // Always attempt every account, even if one rollback has failed.
+            result = result.and(change.rollback(restored));
+        }
+        result
+    }
+
+    pub(super) fn commit(self) -> Option<&'static str> {
+        let mut warning = None;
+        for change in self.0 {
+            warning = warning.or(change.commit());
+        }
+        warning
+    }
+}
+
 pub(super) fn stage_api_key(
     config: &mut AppConfig,
     old_config: &AppConfig,
@@ -293,6 +390,7 @@ pub fn remove_replaced_system_key(config: &AppConfig, old_config: &AppConfig) {
     }
 }
 
+#[cfg(test)]
 pub fn load_provider_api_key(
     provider: &Provider,
     profile_id: Option<&str>,
@@ -429,6 +527,36 @@ mod tests {
     use super::*;
     use crate::config::Provider;
 
+    #[test]
+    fn editor_config_only_exposes_a_process_local_reference_that_expires_on_change() {
+        let mut saved = AppConfig {
+            api_key: "synthetic-secret".into(),
+            ..Default::default()
+        };
+        let view = EditorConfig::from(saved.clone());
+        let json = serde_json::to_string(&view).unwrap();
+        assert!(!json.contains("synthetic-secret"));
+        assert!(view.config.api_key.is_empty());
+        assert!(!view.credential_ref.is_empty());
+        assert_eq!(
+            view.credential_ref,
+            EditorConfig::from(saved.clone()).credential_ref
+        );
+        saved.active_profile_id = "other".into();
+        assert_ne!(
+            view.credential_ref,
+            EditorConfig::from(saved.clone()).credential_ref
+        );
+        saved.active_profile_id = "default".into();
+        saved.api_key = "changed".into();
+        assert_ne!(
+            view.credential_ref,
+            EditorConfig::from(saved.clone()).credential_ref
+        );
+        saved.api_key.clear();
+        assert!(EditorConfig::from(saved).credential_ref.is_empty());
+    }
+
     fn persist_api_key(config: &mut AppConfig, old: &AppConfig) -> Result<(), String> {
         if let Some(change) = stage_api_key(config, old)? {
             assert!(change.commit().is_none());
@@ -437,11 +565,10 @@ mod tests {
     }
 
     fn secure_config() -> AppConfig {
-        let mut config = AppConfig::default();
-        config.provider = Provider::DeepSeek;
-        config.api_key = "sk-test".to_string();
-        config.api_key_storage = ApiKeyStorage::System;
-        config
+        AppConfig {
+            api_key: "sk-test".into(),
+            ..Default::default()
+        }
     }
 
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
@@ -713,10 +840,11 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     #[test]
     fn clears_auth_free_provider_keys() {
         let old_config = AppConfig::default();
-        let mut config = AppConfig::default();
-        config.provider = Provider::Ollama;
-        config.api_key = "sk-should-be-cleared".to_string();
-        config.api_key_storage = ApiKeyStorage::System;
+        let mut config = AppConfig {
+            provider: Provider::Ollama,
+            api_key: "sk-should-be-cleared".into(),
+            ..Default::default()
+        };
 
         persist_api_key(&mut config, &old_config).expect("ollama should not need a secret");
         assert!(config.api_key.is_empty());

@@ -125,6 +125,8 @@ SectionEnd
 try {
     New-Item -ItemType Directory -Path "$dir/data" | Out-Null
     Set-Content -LiteralPath "$dir/data/config.json" -Value '{}'
+    $backups = @('config.json.recovery-1-0.bak', 'profiles.json.recovery-2-1.bak', 'history.json.recovery-3-0.bak')
+    foreach ($file in $backups + 'other.bak') { Set-Content -LiteralPath "$dir/data/$file" -Value 'test' }
     Set-Content -LiteralPath "$dir/data/unrelated.json" -Value '{}'
     Set-Content -LiteralPath "$dir/data/unrelated.pending" -Value 'other task'
     $markers = @("profile:${id}:provider:mcp", 'provider:compatible') | ForEach-Object {
@@ -140,6 +142,9 @@ try {
     $raw = [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$base\Run", $service, $null)
     if (($raw -join ',') -ne '171,205,1,2') { throw 'An unrelated binary Run value changed.' }
     if (!(Test-Path -LiteralPath "$dir/data/config.json")) { throw 'Silent uninstall deleted user data.' }
+    foreach ($file in $backups) {
+        if (!(Test-Path -LiteralPath "$dir/data/$file")) { throw 'Silent uninstall deleted a recovery backup.' }
+    }
     foreach ($name in $owned + $other) {
         if (![AuraTestCredential]::Exists($name)) { throw 'Silent uninstall removed a credential.' }
     }
@@ -148,6 +153,10 @@ try {
         throw 'Unexpected data cleanup scope.'
     }
     if (!(Test-Path -LiteralPath "$dir/data/unrelated.pending")) { throw 'Unrelated pending file removed.' }
+    if (!(Test-Path -LiteralPath "$dir/data/other.bak")) { throw 'Unrelated backup removed.' }
+    foreach ($file in $backups) {
+        if (Test-Path -LiteralPath "$dir/data/$file") { throw 'Aura recovery backup was left behind.' }
+    }
     foreach ($marker in $markers) {
         if (Test-Path -LiteralPath "$dir/data/$marker") { throw 'Aura credential marker was left behind.' }
     }

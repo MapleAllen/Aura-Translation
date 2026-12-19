@@ -113,6 +113,13 @@ impl TranslationProfilesStore {
         self.clone()
     }
 
+    pub(crate) fn for_editor(mut self) -> Self {
+        for profile in &mut self.profiles {
+            profile.api_key.clear();
+        }
+        self
+    }
+
     pub fn find(&self, profile_id: &str) -> Option<TranslationProfile> {
         self.profiles
             .iter()
@@ -120,17 +127,21 @@ impl TranslationProfilesStore {
             .cloned()
     }
 
+    pub(crate) fn seeded(config: &AppConfig) -> Self {
+        let profile = TranslationProfile::from_config(
+            config.active_profile_id.clone(),
+            DEFAULT_PROFILE_NAME,
+            config,
+        );
+        Self {
+            active_profile_id: profile.id.clone(),
+            profiles: vec![profile],
+        }
+    }
+
     pub fn ensure_seeded_from_config(&mut self, config: &mut AppConfig) -> Result<(), String> {
         if self.profiles.is_empty() {
-            let profile = TranslationProfile::from_config(
-                config.active_profile_id.clone(),
-                DEFAULT_PROFILE_NAME,
-                config,
-            );
-            let seeded = Self {
-                active_profile_id: profile.id.clone(),
-                profiles: vec![profile],
-            };
+            let seeded = Self::seeded(config);
             seeded.save()?;
             *self = seeded;
             return Ok(());
@@ -246,7 +257,7 @@ impl TranslationProfilesStore {
     }
 }
 
-fn profiles_path() -> PathBuf {
+pub(crate) fn profiles_path() -> PathBuf {
     crate::config::settings_dir().join("profiles.json")
 }
 

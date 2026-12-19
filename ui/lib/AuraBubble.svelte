@@ -139,7 +139,7 @@
     async function subscribe<T>(name: string, handler: (payload: T) => void) {
       const stop = await listen<T>(name, ({ payload }) => {
         if (!disposed) handler(payload);
-      }, name === 'config-updated' ? undefined : { target: { kind: 'WebviewWindow', label: 'aura' } });
+      }, { target: { kind: 'WebviewWindow', label: 'aura' } });
       if (disposed) stop();
       else off.push(stop);
     }

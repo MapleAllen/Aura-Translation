@@ -346,14 +346,19 @@ pub(crate) async fn discover(
     let mut response = req
         .send()
         .await
-        .map_err(|e| crate::translate::describe_transport_error(&e))?;
+        .map_err(|e| crate::translate::describe_transport_error(&e, Some(&config)))?;
     if !response.status().is_success() {
         return Err(crate::readiness::provider_http_error_message(
             response.status(),
         ));
     }
     let mut bytes = Vec::new();
-    while let Some(part) = response.chunk().await.map_err(|_| "模型列表读取中断")? {
+    while let Some(part) = response
+        .chunk()
+        .await
+        .inspect_err(|e| crate::diagnostics::service_failure(e, None))
+        .map_err(|_| "模型列表读取中断")?
+    {
         if bytes.len() + part.len() > 2 * 1024 * 1024 {
             return Err("模型列表超限".into());
         }
@@ -379,8 +384,10 @@ mod tests {
     use super::*;
     #[test]
     fn pause_masks_access_without_changing_an_application_override() {
-        let mut p = Preferences::default();
-        p.paused_until = u64::MAX;
+        let mut p = Preferences {
+            paused_until: u64::MAX,
+            ..Default::default()
+        };
         assert!(p.app_enabled("editor"));
         assert!(!p.allows("editor"));
         assert!(!p.app_enabled(""));

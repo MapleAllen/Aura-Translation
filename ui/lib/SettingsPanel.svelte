@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { guestTrialEnabled, getGuestStatus } from './buildFeatures';
   import { systemMessage, tr } from './i18n.svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
@@ -44,7 +45,9 @@
     models: string[];
   };
 
+  type RecoveryTarget = 'config' | 'profiles' | 'history';
   type SettingsSnapshot = {
+    recovery_files?: RecoveryTarget[];
     config: AppConfig;
     hotkey_registered: boolean;
     revision: number;
@@ -156,7 +159,7 @@
   );
   const d = $derived(live.desktop);
   const showGuestEntry = $derived(
-    !d.local_only && !activeSettings?.credential_warning && guestAvailable && runtimeStatus?.can_translate_now === false,
+    guestTrialEnabled && !d.local_only && !activeSettings?.credential_warning && guestAvailable && runtimeStatus?.can_translate_now === false,
   );
   const needsServiceSetup = $derived(
     !resumeDraft && !showGuestEntry && runtimeStatus?.can_translate_now === false,
@@ -220,7 +223,7 @@
         clearProviderFeedback();
       }
       requestSettingsRefresh();
-    })
+    }, { target: { kind: 'WebviewWindow', label: 'settings' } })
       .then((stop) => {
         if (disposed) stop();
         else unlisten = stop;
@@ -303,7 +306,7 @@
       const [snapshot, nextCapabilities, guestStatus] = await Promise.all([
         invoke<SettingsSnapshot>('get_settings_snapshot'),
         invoke<SystemCapabilities>('get_system_capabilities'),
-        invoke<{ available: boolean }>('get_guest_trial_status').catch(() => null),
+        getGuestStatus(),
       ]);
       capabilities = nextCapabilities;
       applySettingsSnapshot(snapshot, { discardDraft: true });
@@ -927,9 +930,44 @@
   type RangeKey = 'delay' | 'font' | 'opacity';
   let rangePreview = $state<{ key: RangeKey; value: number } | null>(null);
   type ImportPreview = { ticket: number; profiles: number; rules: number; skipped: number };
-  type ConfirmationChange = DesktopChange | { install: string } | { transfer: 'reset' | 'export' } | { transfer: 'import'; preview: ImportPreview };
+  type ConfirmationChange = DesktopChange | { repair: RecoveryTarget } | { install: string } | { transfer: 'reset' | 'export' } | { transfer: 'import'; preview: ImportPreview };
   let transferMessage = $state('');
   const transferBlocked = $derived(preferenceBusy || hasUnsavedChanges || settingsConflict || !activeSettings);
+  const recoveryFiles = $derived(activeSettings?.recovery_files ?? []);
+  let recoveryMessage = $state('');
+
+  function confirmRecovery(target: RecoveryTarget) {
+    if (transferBlocked) return;
+    const effect = target === 'config'
+      ? tr('重置应用设置，默认仅在本机翻译，暂停记录历史。保留可用的翻译方案。')
+      : target === 'profiles'
+        ? tr('仅根据当前配置重建一个翻译方案。其他方案需从备份手动恢复。')
+        : tr('清空当前历史列表，之后按已有偏好记录。');
+    confirmChange(tr('修复 {0}.json？', target),
+      tr('{0} 会先在数据目录保存原文件的 .bak 副本。备份可能包含密钥或原文等敏感信息，请妥善保管。', effect),
+      tr('备份并重置'), { repair: target });
+  }
+
+  async function recoverFile(target: RecoveryTarget, expectedRevision: number) {
+    if (transferBlocked || !recoveryFiles.includes(target)) return;
+    applyingProfile = true;
+    recoveryMessage = '';
+    panelErrorMessage = '';
+    try {
+      const backup = await invoke<string>('recover_data_file', { target, expectedRevision });
+      recoveryMessage = tr('已恢复，原文件已备份到数据目录中的 {0}。', backup);
+      await reloadSettings(true).catch(() => { settingsRefreshFailed = true; });
+      if (target === 'history' && activeSection === 'history') await refreshHistory();
+    } catch (error) {
+      if (error === 'settings_conflict') await recoverStaleSettings();
+      else panelErrorMessage = error === 'recovery_changed'
+        ? tr('文件已更改或应用设置不可用。请先检查原文件，再重新启动 Aura。')
+        : tr('未能修复文件。请检查数据目录的写入权限和可用空间后重试。');
+    } finally {
+      applyingProfile = false;
+      void synchronizeSettings();
+    }
+  }
 
   async function transfer(action: 'export' | 'preview' | 'import', preview?: ImportPreview) {
     if (!activeSettings || transferBlocked) return;
@@ -1065,8 +1103,8 @@
       if (desktop?.proxy !== undefined) clearProviderFeedback();
       if (desktop?.local_only !== undefined) {
         clearProviderFeedback();
-        if (!desktop.local_only) {
-          const status = await invoke<{ available: boolean }>('get_guest_trial_status').catch(() => null);
+        if (guestTrialEnabled && !desktop.local_only) {
+          const status = await getGuestStatus();
           guestAvailable = status?.available === true;
         }
       }
@@ -1189,6 +1227,11 @@
   async function acceptChange() {
     if (!confirmation || confirmation.revision !== activeSettings?.revision || preferenceBusy) return;
     const pending = confirmation;
+    if ('repair' in pending.change) {
+      cancelConfirmation();
+      await recoverFile(pending.change.repair, pending.revision);
+      return;
+    }
     if ('transfer' in pending.change) {
       const task = pending.change;
       confirmation = null;
@@ -1407,6 +1450,21 @@
             </button>
           {/if}
         </div>
+        {#if configLoaded && recoveryFiles.length}
+          <div class="note" role="alert" data-testid="data-recovery">
+            <p>{tr('部分本地文件无法解析。可先备份，再单独重置损坏的文件。')}</p>
+            {#if hasUnsavedChanges}<p>{tr('修复前请先放弃未保存的更改。')}</p>{/if}
+            <div class="flex wrap">
+              {#each recoveryFiles as file (file)}
+                <button class="btn" disabled={transferBlocked || (file === 'profiles' && recoveryFiles.includes('config'))}
+                  onclick={() => confirmRecovery(file)}>
+                  {file === 'config' ? tr('修复应用设置') : file === 'profiles' ? tr('修复翻译方案') : tr('修复历史记录')}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+        {#if recoveryMessage}<p class="note" role="status">{recoveryMessage}</p>{/if}
         {#if activeSettings?.credential_warning && (!editingProfile || activeSettings.credential_warning !== saveErrorMessage)}
           <p class="note danger" role="alert">{tr(activeSettings.credential_warning)}</p>
         {/if}

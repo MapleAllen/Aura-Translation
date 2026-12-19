@@ -8,6 +8,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 use tauri::{Manager, WebviewWindow};
 
@@ -44,7 +45,13 @@ pub(crate) enum Code {
     UpdateDownload,
     UpdateSignature,
     UpdateInstall,
+    UpdateTimeout,
+    UpdateTls,
+    UpdateProxy,
     Network,
+    NetworkTimeout,
+    NetworkTls,
+    NetworkProxy,
     Autostart,
     McpJob,
     Daemon,
@@ -196,10 +203,89 @@ pub(crate) enum FrontendError {
 
 #[tauri::command]
 pub(crate) fn report_frontend_error(kind: FrontendError) {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    if !admit_frontend_error(&LAST, Instant::now()) {
+        return;
+    }
     record(match kind {
         FrontendError::Error => Code::FrontendError,
         FrontendError::Rejection => Code::FrontendRejection,
     });
+}
+
+fn admit_frontend_error(last: &Mutex<Option<Instant>>, now: Instant) -> bool {
+    let Ok(mut last) = last.try_lock() else {
+        return false;
+    };
+    if last.is_some_and(|time| now.saturating_duration_since(time) < Duration::from_secs(30)) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+// Inspect typed errors only. Never format a URL, OS error, header, certificate
+// or message. TLS can be nested inside an io::Error from the connector.
+fn is_tls_error(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut cause = Some(error);
+    while let Some(current) = cause {
+        if current.is::<native_tls::Error>() {
+            return true;
+        }
+        if let Some(io) = current.downcast_ref::<io::Error>() {
+            if let Some(inner) = io.get_ref() {
+                cause = Some(inner);
+                continue;
+            }
+        }
+        cause = current.source();
+    }
+    false
+}
+
+pub(crate) fn transport_code(
+    error: &reqwest::Error,
+    route: Option<&crate::network::Route>,
+    fallback: Code,
+) -> Code {
+    let update = matches!(fallback, Code::UpdateCheck | Code::UpdateDownload);
+    if error.is_timeout() {
+        if update {
+            Code::UpdateTimeout
+        } else {
+            Code::NetworkTimeout
+        }
+    } else if is_tls_error(error) {
+        if update {
+            Code::UpdateTls
+        } else {
+            Code::NetworkTls
+        }
+    } else if error.status() == Some(reqwest::StatusCode::PROXY_AUTHENTICATION_REQUIRED)
+        || (error.is_connect()
+            && route.is_some_and(|r| error.url().is_some_and(|u| r.uses_proxy(u))))
+    {
+        if update {
+            Code::UpdateProxy
+        } else {
+            Code::NetworkProxy
+        }
+    } else {
+        fallback
+    }
+}
+
+pub(crate) fn service_failure(error: &reqwest::Error, config: Option<&crate::AppConfig>) {
+    let route = config
+        .filter(|_| error.is_connect())
+        .and_then(|c| crate::network::Route::for_service(c).ok());
+    record(transport_code(error, route.as_ref(), Code::Network));
+}
+
+pub(crate) fn http_status(status: reqwest::StatusCode) {
+    if status == reqwest::StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+        record(Code::NetworkProxy);
+    }
 }
 
 #[cfg(windows)]
@@ -304,6 +390,113 @@ fn open_folder(dir: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rate_limit_reopens_after_thirty_seconds_without_blocking_concurrent_calls() {
+        let now = Instant::now();
+        let last = Mutex::new(None);
+        assert!(admit_frontend_error(&last, now));
+        assert!(!admit_frontend_error(&last, now + Duration::from_secs(29)));
+        assert!(admit_frontend_error(&last, now + Duration::from_secs(30)));
+        let _busy = last.lock().unwrap();
+        assert!(!admit_frontend_error(&last, now + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn native_frontend_error_limit_is_shared_across_windows_and_event_kinds() {
+        const CHILD: &str = "AURA_DIAGNOSTIC_RATE_FIXTURE";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "diagnostics::tests::native_frontend_error_limit_is_shared_across_windows_and_event_kinds", "--nocapture"])
+                .env(CHILD, "1").output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("verified rate limit"));
+            return;
+        }
+        let dir = crate::config::TestDirectory::new();
+        assert!(LOG.set(Mutex::new(Log::new(Some(dir.0.clone())))).is_ok());
+        for _ in 0..32 {
+            report_frontend_error(FrontendError::Error);
+            report_frontend_error(FrontendError::Rejection);
+        }
+        record(Code::Hotkey);
+        let contents = fs::read_to_string(dir.0.join(FILES[0])).unwrap();
+        assert_eq!(
+            contents.lines().count(),
+            2,
+            "a burst should write one frontend event and preserve backend errors"
+        );
+        assert!(contents.contains("FRONTEND_ERROR") && contents.contains("HOTKEY"));
+        println!("verified rate limit");
+    }
+
+    async fn failed_request(kind: &str) -> (reqwest::Error, crate::network::Route) {
+        use crate::network::{ProxySettings, Route};
+        use std::net::TcpListener;
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let route = if kind == "proxy" {
+            Route::resolve(
+                &ProxySettings::Custom {
+                    url: format!("http://{address}"),
+                },
+                false,
+            )
+            .unwrap()
+        } else {
+            Route::Direct
+        };
+        let target = match kind {
+            "proxy" => "https://example.invalid/private-test-only".to_string(),
+            "tls" => format!("https://{address}/private-test-only"),
+            _ => format!("http://{address}/private-test-only"),
+        };
+        let client = route
+            .apply(reqwest::Client::builder())
+            .timeout(std::time::Duration::from_millis(500))
+            .build()
+            .unwrap();
+        let kind = kind.to_owned();
+        let worker = std::thread::spawn(move || {
+            let (mut connection, _) = server.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            assert!(connection.read(&mut buf).unwrap() > 0);
+            match kind.as_str() {
+                "proxy" => connection
+                    .write_all(
+                        b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n",
+                    )
+                    .unwrap(),
+                "tls" => connection.write_all(&[21, 3, 3, 0, 2, 2, 40]).unwrap(),
+                _ => std::thread::sleep(std::time::Duration::from_millis(650)),
+            }
+        });
+        let error = client.get(target).send().await.unwrap_err();
+        worker.join().unwrap();
+        (error, route)
+    }
+
+    #[tokio::test]
+    async fn transport_failures_only_produce_fixed_service_and_update_codes() {
+        for kind in ["timeout", "proxy", "tls"] {
+            let (error, route) = failed_request(kind).await;
+            for (stage, prefix) in [
+                (Code::Network, "NETWORK"),
+                (Code::UpdateCheck, "UPDATE"),
+                (Code::UpdateDownload, "UPDATE"),
+            ] {
+                let code = transport_code(&error, Some(&route), stage);
+                assert_eq!(
+                    serde_json::to_value(code).unwrap(),
+                    format!("{prefix}_{}", kind.to_ascii_uppercase())
+                );
+            }
+        }
+    }
 
     #[test]
     fn panic_hook_records_only_the_time_and_event_code() {

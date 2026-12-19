@@ -13,6 +13,7 @@ export type AppConfig = {
   desktop?: DesktopPreferences;
   recipe?: Recipe;
   api_key: string;
+  credential_ref?: string;
   api_key_storage: ApiKeyStorage;
   active_profile_id: string;
   model: string;

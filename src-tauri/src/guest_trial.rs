@@ -58,6 +58,7 @@ impl GuestTrial {
             .ok_or_else(GuestTrialError::unavailable)?;
         let request = validate_request(text, source_lang, target_lang)?;
         let route = crate::network::Route::resolve(proxy, is_loopback(endpoint))
+            .inspect_err(|_| crate::diagnostics::record(crate::diagnostics::Code::NetworkProxy))
             .map_err(|_| GuestTrialError::unavailable())?;
         let client = route
             .apply(Client::builder())
@@ -66,6 +67,7 @@ impl GuestTrial {
             .retry(reqwest::retry::never())
             .redirect(reqwest::redirect::Policy::none())
             .build()
+            .inspect_err(|e| crate::diagnostics::service_failure(e, None))
             .map_err(|_| GuestTrialError::unavailable())?;
 
         let mut response = client
@@ -74,6 +76,11 @@ impl GuestTrial {
             .send()
             .await
             .map_err(|error| {
+                crate::diagnostics::record(crate::diagnostics::transport_code(
+                    &error,
+                    Some(&route),
+                    crate::diagnostics::Code::Network,
+                ));
                 if error.is_timeout() {
                     GuestTrialError::timeout()
                 } else {
@@ -81,6 +88,7 @@ impl GuestTrial {
                 }
             })?;
         let status = response.status();
+        crate::diagnostics::http_status(status);
         let retry_after = response
             .headers()
             .get(reqwest::header::RETRY_AFTER)
@@ -228,6 +236,7 @@ fn validate_request<'a>(
 async fn read_response(response: &mut reqwest::Response) -> Result<Vec<u8>, GuestTrialError> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|error| {
+        crate::diagnostics::service_failure(&error, None);
         if error.is_timeout() {
             GuestTrialError::timeout()
         } else {

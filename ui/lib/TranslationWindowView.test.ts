@@ -1647,7 +1647,7 @@ describe('translation window empty entry', () => {
     await vi.waitFor(() => expect(requests()).toHaveLength(2));
     expect(requests()[1]).toMatchObject({
       text: 'Retry locally.', profileId: 'work', apiBaseUrl: 'http://127.0.0.1:8787/v1',
-      provider: 'compatible', model: 'local', apiKey: '', targetLang: 'English',
+      provider: 'compatible', model: 'local', credentialRef: '', targetLang: 'English',
     });
   });
 

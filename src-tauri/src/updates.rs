@@ -197,19 +197,20 @@ async fn check(app: &AppHandle, automatic: bool) -> Result<(), String> {
     }
     let policy = current_config(app).desktop.proxy;
     let result = async {
-        let route = network::Route::resolve(&policy, false).map_err(|_| ())?;
+        let route =
+            network::Route::resolve(&policy, false).map_err(|_| diagnostics::Code::UpdateProxy)?;
         let client_route = route.clone();
         let updater = app
             .updater_builder()
             .configure_client(move |client| client_route.apply(client))
             .timeout(Duration::from_secs(20))
             .build()
-            .map_err(|_| ())?;
+            .map_err(|e| update_code(&e, Some(&route), diagnostics::Code::UpdateCheck))?;
         updater
             .check()
             .await
+            .map_err(|e| update_code(&e, Some(&route), diagnostics::Code::UpdateCheck))
             .map(|offer| (offer, route))
-            .map_err(|_| ())
     }
     .await;
     let mut s = state.session.lock().unwrap();
@@ -251,11 +252,7 @@ async fn check(app: &AppHandle, automatic: bool) -> Result<(), String> {
             s.publish(app, Phase::Current);
         }
         other => {
-            diagnostics::record(if other.is_err() {
-                diagnostics::Code::UpdateCheck
-            } else {
-                diagnostics::Code::UpdateAsset
-            });
+            diagnostics::record(other.err().unwrap_or(diagnostics::Code::UpdateAsset));
             s.offer = None;
             s.publish(app, Phase::Failed);
             return Err(FAILURE.into());
@@ -305,17 +302,21 @@ pub(crate) fn cancel_update(window: WebviewWindow, transfer: u32) -> Result<(), 
     Ok(())
 }
 
-fn update_error(error: tauri_plugin_updater::Error) -> String {
+fn update_code(
+    error: &tauri_plugin_updater::Error,
+    route: Option<&network::Route>,
+    fallback: diagnostics::Code,
+) -> diagnostics::Code {
     use tauri_plugin_updater::Error::*;
-    diagnostics::record(match error {
+    match error {
+        Reqwest(error) => diagnostics::transport_code(error, route, fallback),
         Minisign(_)
         | Base64(_)
         | SignatureUtf8(_)
         | SignedVersionMismatch { .. }
         | MissingSignedVersion => diagnostics::Code::UpdateSignature,
-        _ => diagnostics::Code::UpdateDownload,
-    });
-    "下载或签名验证失败，未安装更新。".into()
+        _ => fallback,
+    }
 }
 
 #[tauri::command]
@@ -369,7 +370,12 @@ pub(crate) async fn install_update(window: WebviewWindow, version: String) -> Re
             Some(Err(error)) if active => {
                 s.retry = true;
                 s.publish(app, Phase::Available);
-                return Err(update_error(error));
+                diagnostics::record(update_code(
+                    &error,
+                    s.route.as_ref(),
+                    diagnostics::Code::UpdateDownload,
+                ));
+                return Err("下载或签名验证失败，未安装更新。".into());
             }
             _ => {
                 s.publish(app, Phase::Available);
@@ -446,7 +452,7 @@ mod tests {
 
     #[test]
     fn rejects_partial_version_and_repeated_dots() {
-        for version in ["1", "1..2", "0.1", "01.0.0", "1.2.3.4"] {
+        for version in ["1", "1..2", "0.1", "01.0.0", "1.2.3.4", "1.0.0-rc.1"] {
             let url = format!("https://github.com/MapleAllen/Aura-Translation/releases/download/v{version}/Aura-Translation_{version}_{ASSET_ARCH}-setup.exe");
             assert!(
                 !trusted_asset(version, &url.parse().unwrap()),

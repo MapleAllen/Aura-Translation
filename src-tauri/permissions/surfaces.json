@@ -1,0 +1,107 @@
+{
+  "permission": [
+    {
+      "identifier": "settings-commands",
+      "description": "Commands used by the settings webview.",
+      "commands": {
+        "allow": [
+          "activate_translation_profile",
+          "applications",
+          "cancel_backup",
+          "cancel_update",
+          "check_for_update",
+          "clear_translation_history",
+          "commit_backup",
+          "copy_diagnostics",
+          "copy_translation_history_entry",
+          "create_translation_profile",
+          "delete_translation_history_entry",
+          "delete_translation_profile",
+          "discover_models",
+          "export_backup",
+          "get_autostart",
+          "get_guest_trial_status",
+          "get_provider_defaults",
+          "get_settings_snapshot",
+          "get_system_capabilities",
+          "get_translation_history",
+          "install_update",
+          "mark_ui_ready",
+          "open_local_folder",
+          "open_translation_editor",
+          "preview_backup",
+          "probe_provider",
+          "recover_data_file",
+          "rename_translation_profile",
+          "replay_translation_history_entry",
+          "report_frontend_error",
+          "retry_saved_hotkey",
+          "save_config",
+          "save_window_placement",
+          "set_autostart",
+          "trial_translate",
+          "update_status"
+        ]
+      }
+    },
+    {
+      "identifier": "translation-commands",
+      "description": "Commands used by the translation webview.",
+      "commands": {
+        "allow": [
+          "activate_translation_profile",
+          "cancel_translate",
+          "copy_result_to_clipboard",
+          "copy_translation_history_entry",
+          "dismiss_translation_window",
+          "get_config",
+          "get_system_capabilities",
+          "get_translation_history",
+          "get_translation_profiles",
+          "guest_trial_translate",
+          "mark_ui_ready",
+          "open_translation_settings",
+          "read_translation_clipboard",
+          "release_request_reservation",
+          "replay_translation_history_entry",
+          "report_frontend_error",
+          "respond_to_exit",
+          "save_window_placement",
+          "set_automatic_clipboard_blocked",
+          "set_window_pinned",
+          "start_new_translation",
+          "translate_text"
+        ]
+      }
+    },
+    {
+      "identifier": "aura-commands",
+      "description": "Commands used by the aura webview.",
+      "commands": {
+        "allow": [
+          "bubble_bounds",
+          "bubble_pin",
+          "cancel_translate",
+          "copy_result_to_clipboard",
+          "dismiss_bubble",
+          "mark_ui_ready",
+          "open_translation_settings",
+          "report_frontend_error",
+          "translate_text"
+        ]
+      }
+    },
+    {
+      "identifier": "selection-icon-commands",
+      "description": "Commands used by the selection-icon webview.",
+      "commands": {
+        "allow": [
+          "accept_selection",
+          "bubble_bounds",
+          "mark_ui_ready",
+          "report_frontend_error"
+        ]
+      }
+    }
+  ]
+}

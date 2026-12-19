@@ -23,6 +23,8 @@ enum ReadError {
     Unsupported,
     #[cfg(windows)]
     Elevated,
+    #[cfg(windows)]
+    AccessDenied,
     Blocked,
 }
 
@@ -86,6 +88,10 @@ fn read_notice(error: ReadError) -> &'static str {
     match error {
         #[cfg(windows)]
         ReadError::Elevated => ELEVATED,
+        #[cfg(windows)]
+        ReadError::AccessDenied => {
+            "Windows 拒绝访问当前窗口。该窗口可能以管理员权限运行或受系统保护，请手动输入文字。"
+        }
         ReadError::Unsupported => UNAVAILABLE,
         _ => "无法安全读取选区。请重新选择较短的文字，或在独立翻译窗口中粘贴。",
     }
@@ -228,13 +234,13 @@ mod platform {
         }
     }
 
-    fn elevated(process: HANDLE) -> Option<bool> {
+    fn elevated(process: HANDLE) -> Result<bool, ReadError> {
         use windows::Win32::Security::{
             GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
         };
         unsafe {
             let mut token = HANDLE::default();
-            OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+            OpenProcessToken(process, TOKEN_QUERY, &mut token)?;
             let mut info = TOKEN_ELEVATION::default();
             let mut len = 0;
             let result = GetTokenInformation(
@@ -245,33 +251,49 @@ mod platform {
                 &mut len,
             );
             let _ = CloseHandle(token);
-            result.ok().map(|_| info.TokenIsElevated != 0)
+            result?;
+            Ok(info.TokenIsElevated != 0)
         }
     }
 
-    fn elevation_boundary(pid: u32) -> bool {
-        static OWN: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    fn elevation_boundary(pid: u32) -> Result<(), ReadError> {
+        static OWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         unsafe {
-            if *OWN.get_or_init(|| elevated(GetCurrentProcess())) != Some(false) {
-                return false;
-            }
-            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-                return false;
+            let own = match OWN.get() {
+                Some(&value) => value,
+                None => {
+                    let value = elevated(GetCurrentProcess())?;
+                    let _ = OWN.set(value);
+                    value
+                }
             };
+            if own {
+                return Ok(());
+            }
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;
             let high = elevated(process);
             let _ = CloseHandle(process);
-            high == Some(true)
+            if high? {
+                return Err(ReadError::Elevated);
+            }
+            Ok(())
         }
     }
 
     fn identify(w: HWND) -> Option<Source> {
+        identify_checked(w).ok()
+    }
+    pub fn explicit_source() -> Result<Source, ReadError> {
+        identify_checked(unsafe { GetForegroundWindow() })
+    }
+    fn identify_checked(w: HWND) -> Result<Source, ReadError> {
         unsafe {
             let mut pid = 0;
             GetWindowThreadProcessId(w, Some(&mut pid));
             if pid == 0 || pid == std::process::id() {
-                return None;
+                return Err(ReadError::Blocked);
             }
-            let mut id = process_path(pid)?;
+            let mut id = query_process_path(pid)?;
             // Keep the root HWND for all focus checks. Rules and UIA use the
             // unambiguous packaged child, never the shared frame process.
             if id.ends_with("\\applicationframehost.exe") {
@@ -281,15 +303,17 @@ mod platform {
                 )) as usize;
                 let expected = format!(
                     "{}\\applicationframehost.exe",
-                    String::from_utf16(system.get(..len)?).ok()?.to_lowercase()
+                    String::from_utf16(system.get(..len).ok_or(ReadError::Blocked)?)
+                        .map_err(|_| ReadError::Blocked)?
+                        .to_lowercase()
                 );
                 if id != expected {
-                    return None;
+                    return Err(ReadError::Blocked);
                 }
-                pid = packaged_core(w, pid)?;
-                id = process_path(pid)?;
+                pid = packaged_core(w, pid).ok_or(ReadError::Blocked)?;
+                id = query_process_path(pid)?;
             }
-            Some(Source {
+            Ok(Source {
                 id,
                 pid,
                 window: w.0 as usize,
@@ -297,8 +321,11 @@ mod platform {
         }
     }
     fn process_path(pid: u32) -> Option<String> {
+        query_process_path(pid).ok()
+    }
+    fn query_process_path(pid: u32) -> Result<String, ReadError> {
         unsafe {
-            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;
             let mut buf = [0u16; 2048];
             let mut len = buf.len() as u32;
             let ok = QueryFullProcessImageNameW(
@@ -308,11 +335,11 @@ mod platform {
                 &mut len,
             );
             let _ = CloseHandle(h);
-            ok.ok()?;
+            ok?;
             let id = String::from_utf16(&buf[..len as usize])
-                .ok()?
+                .map_err(|_| ReadError::Blocked)?
                 .to_lowercase();
-            Some(id)
+            Ok(id)
         }
     }
     pub fn source() -> Option<Source> {
@@ -652,7 +679,11 @@ mod platform {
     }
 
     impl From<windows::core::Error> for ReadError {
-        fn from(_: windows::core::Error) -> Self {
+        fn from(error: windows::core::Error) -> Self {
+            // Access denial is evidence of a boundary, not proof of elevation.
+            if error.code() == windows::Win32::Foundation::E_ACCESSDENIED {
+                return Self::AccessDenied;
+            }
             // An unknown owner, focus or password flag is never permission to read.
             Self::Blocked
         }
@@ -859,9 +890,7 @@ mod platform {
 
     impl<'a> Focus<'a> {
         fn capture(client: &IUIAutomation, s: &'a Source) -> Result<Self, ReadError> {
-            if elevation_boundary(s.pid) {
-                return Err(ReadError::Elevated);
-            }
+            elevation_boundary(s.pid)?;
             let hwnd = native_focus(s)?;
             let edit = plain_edit(hwnd)?;
             let mut pid = 0;
@@ -874,6 +903,9 @@ mod platform {
                             .is_some_and(|id| id == s.id || id.ends_with("\\msedgewebview2.exe")))
                 {
                     return Err(ReadError::Blocked);
+                }
+                if pid != s.pid {
+                    elevation_boundary(pid)?;
                 }
                 let element = match client.GetFocusedElement() {
                     Ok(el) => el,
@@ -1067,6 +1099,50 @@ mod platform {
             assert_eq!(
                 hotkey_input(Some(decode(&text, 32000)), || panic!("clipboard")),
                 Err(ReadError::Blocked)
+            );
+        }
+
+        #[test]
+        #[ignore = "requires AURA_TEST_ELEVATED_PID for a known elevated test window"]
+        fn elevated_window_reports_a_specific_permission_boundary() {
+            let target = std::env::var("AURA_TEST_ELEVATED_PID")
+                .unwrap()
+                .parse::<u32>()
+                .unwrap();
+            assert!(!unsafe { elevated(GetCurrentProcess()) }.unwrap());
+            let result = elevation_boundary(target);
+            eprintln!("elevated test window permission result: {result:?}");
+            assert!(matches!(
+                result,
+                Err(ReadError::Elevated | ReadError::AccessDenied)
+            ));
+        }
+
+        #[test]
+        fn token_query_on_a_handle_without_query_rights_is_access_denied() {
+            unsafe {
+                let process = OpenProcess(PROCESS_SYNCHRONIZE, false, std::process::id()).unwrap();
+                let result = elevated(process);
+                CloseHandle(process).unwrap();
+                assert_eq!(result, Err(ReadError::AccessDenied));
+                assert!(elevated(GetCurrentProcess()).is_ok());
+            }
+        }
+
+        #[test]
+        fn access_denied_explains_the_boundary_without_claiming_elevation_or_copying() {
+            use windows::Win32::Foundation::{E_ACCESSDENIED, E_INVALIDARG};
+            let denied = ReadError::from(windows::core::Error::from(E_ACCESSDENIED));
+            let result = hotkey_input(Some(Err(denied)), || panic!("clipboard was read"));
+            let message = result.map_err(read_notice).unwrap_err();
+            assert!(
+                message.contains("拒绝访问"),
+                "unexpected access-denied notice: {message}"
+            );
+            assert_ne!(message, ELEVATED);
+            assert_eq!(
+                ReadError::from(windows::core::Error::from(E_INVALIDARG)),
+                ReadError::Blocked
             );
         }
 
@@ -1444,7 +1520,7 @@ impl SelectionState {
     }
     fn set_pin(&self, token: u64, pinned: bool) -> bool {
         let mut tasks = self.tasks.write().unwrap();
-        if !tasks.result.as_ref().is_some_and(|r| r.token == token) {
+        if tasks.result.as_ref().is_none_or(|r| r.token != token) {
             return false;
         }
         tasks.pinned = pinned;
@@ -1848,7 +1924,7 @@ pub async fn bubble_bounds(
 #[derive(Serialize, Clone)]
 struct Automatic {
     text: String,
-    config: AppConfig,
+    config: secrets::EditorConfig,
     icon: bool,
     automatic: bool,
     token: u64,
@@ -1884,7 +1960,7 @@ fn submit(
     tauri::async_runtime::spawn(async move {
         let payload = Automatic {
             text,
-            config,
+            config: config.into(),
             icon,
             automatic: true,
             token,
@@ -1949,7 +2025,7 @@ async fn deliver(app: &AppHandle, payload: Automatic, compact: bool) -> Result<(
                     let _ = w.emit_to(
                         tauri::EventTarget::webview_window(ICON_WINDOW),
                         "ui-language",
-                        &payload.config.desktop.language,
+                        &payload.config.config.desktop.language,
                     );
                     return w
                         .emit_to(
@@ -2183,6 +2259,9 @@ pub async fn explicit_selection(
     }
     let point = anchor(app);
     let selection = tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        let source = platform::explicit_source()?;
+        #[cfg(not(windows))]
         let source = platform::source().ok_or(ReadError::Blocked)?;
         let result = platform::selected(&source, 32000, point);
         if platform::source().as_ref() != Some(&source) {
@@ -2366,8 +2445,8 @@ fn released(app: &AppHandle, gesture: Gesture, prefs: &desktop::Preferences) {
                 return;
             }
             #[cfg(windows)]
-            Err(ReadError::Elevated) if dragged => {
-                update_status(&app, Some(ELEVATED));
+            Err(error @ (ReadError::Elevated | ReadError::AccessDenied)) if dragged => {
+                update_status(&app, Some(read_notice(error)));
                 return;
             }
             Err(_) => return,

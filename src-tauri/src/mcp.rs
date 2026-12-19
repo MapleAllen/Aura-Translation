@@ -12,7 +12,7 @@ enum Session<'a> {
         session: Option<String>,
     },
     Pipe {
-        child: Child,
+        child: Box<Child>,
         out: BufReader<ChildStdout>,
         #[cfg(windows)]
         _job: std::os::windows::io::OwnedHandle,
@@ -107,7 +107,7 @@ impl<'a> Session<'a> {
             let mut child = command.spawn().map_err(|_| "无法启动已确认的 MCP 程序")?;
             let out = BufReader::new(child.stdout.take().ok_or("MCP 输出不可用")?);
             Self::Pipe {
-                child,
+                child: Box::new(child),
                 out,
                 #[cfg(windows)]
                 _job,
@@ -205,7 +205,7 @@ impl<'a> Session<'a> {
                 let mut res = req
                     .send()
                     .await
-                    .map_err(|e| crate::translate::describe_transport_error(&e))?;
+                    .map_err(|e| crate::translate::describe_transport_error(&e, Some(config)))?;
                 if !res.status().is_success() {
                     return Err(format!(
                         "MCP {method} · {}",
@@ -238,7 +238,12 @@ impl<'a> Session<'a> {
                 let mut data = Vec::new();
                 let mut event = Vec::new();
                 let mut total = 0;
-                while let Some(part) = res.chunk().await.map_err(|_| "MCP 响应中断")? {
+                while let Some(part) = res
+                    .chunk()
+                    .await
+                    .inspect_err(|e| crate::diagnostics::service_failure(e, None))
+                    .map_err(|_| "MCP 响应中断")?
+                {
                     total += part.len();
                     if total > MAX {
                         return Err("MCP 响应超限".into());

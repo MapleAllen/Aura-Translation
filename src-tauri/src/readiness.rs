@@ -179,13 +179,16 @@ pub async fn probe_provider(client: &Client, config: &AppConfig) -> ProviderProb
         Err(err) => {
             return ProviderProbeResult {
                 ok: false,
-                message: crate::translate::describe_transport_error(&err),
+                message: crate::translate::describe_transport_error(&err, Some(config)),
             };
         }
     };
 
     if response.status().is_success() {
-        return match has_probe_completion(response).await {
+        return match has_probe_completion(response)
+            .await
+            .inspect_err(|e| crate::diagnostics::service_failure(e, None))
+        {
             Ok(true) => ProviderProbeResult {
                 ok: true,
                 message: format!(
@@ -216,6 +219,7 @@ pub async fn probe_provider(client: &Client, config: &AppConfig) -> ProviderProb
 }
 
 pub(super) fn provider_http_error_message(status: StatusCode) -> String {
+    crate::diagnostics::http_status(status);
     match status {
         StatusCode::UNAUTHORIZED => "认证失败。请检查当前服务商的 API Key。".to_owned(),
         StatusCode::FORBIDDEN => "服务商拒绝了本次请求。请检查账号权限和模型访问权限。".to_owned(),
@@ -393,21 +397,22 @@ mod tests {
         assert_eq!(status.level, RuntimeStatusLevel::NeedsSetup);
         assert!(!status.can_translate_now);
         assert!(should_prompt_for_setup(&config));
-        assert_eq!(
-            status
+        assert!(
+            !status
                 .checklist
                 .iter()
                 .find(|item| item.code == "api_key")
                 .unwrap()
-                .ok,
-            false
+                .ok
         );
     }
 
     #[test]
     fn local_only_status_never_offers_an_unusable_destination() {
-        let mut c = AppConfig::default();
-        c.api_key = "synthetic".to_owned();
+        let mut c = AppConfig {
+            api_key: "synthetic".into(),
+            ..Default::default()
+        };
         c.desktop.local_only = true;
         assert!(!build_runtime_status(&c).can_translate_now);
         c.provider = Provider::Ollama;

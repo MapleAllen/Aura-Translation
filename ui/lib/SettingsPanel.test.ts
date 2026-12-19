@@ -2074,6 +2074,39 @@ describe('SettingsPanel', () => {
     expect(document.documentElement.lang).toBe('zh-CN');
   });
 
+  it('recovers only a confirmed damaged file and refreshes the settings revision', async () => {
+    let pending = true;
+    overrideCommand('get_settings_snapshot', () => Promise.resolve({
+      ...snapshot(), revision: pending ? 1 : 2, recovery_files: pending ? ['profiles', 'history'] : ['history'],
+    }));
+    overrideCommand('recover_data_file', () => { pending = false; return Promise.resolve('profiles.json.recovery-1.bak'); });
+    renderPanel();
+    await fireEvent.click(await screen.findByText('修复翻译方案'));
+    expect(screen.getByRole('dialog')).toHaveTextContent('profiles.json');
+    expect(screen.getByRole('dialog')).toHaveTextContent('.bak');
+    expect(screen.getByRole('dialog')).toHaveTextContent('敏感信息');
+    await fireEvent.click(within(screen.getByRole('dialog')).getByText('取消'));
+    expect(invokeMock).not.toHaveBeenCalledWith('recover_data_file', expect.anything());
+    await fireEvent.click(screen.getByText('修复翻译方案'));
+    await fireEvent.click(within(screen.getByRole('dialog')).getByText('备份并重置'));
+    expect(invokeMock).toHaveBeenCalledWith('recover_data_file', { target: 'profiles', expectedRevision: 1 });
+    expect(await screen.findByText(/已恢复.*profiles.json.recovery-1.bak/)).toBeVisible();
+    expect(screen.queryByText('修复翻译方案')).toBeNull();
+    expect(screen.getByText('修复历史记录')).toBeVisible();
+  });
+
+  it('keeps a failed recovery available and hides raw errors from the user', async () => {
+    overrideCommand('get_settings_snapshot', () => Promise.resolve({ ...snapshot(), recovery_files: ['config'] }));
+    overrideCommand('recover_data_file', () => Promise.reject('synthetic-sensitive-error'));
+    renderPanel();
+    await fireEvent.click(await screen.findByText('修复应用设置'));
+    expect(screen.getByRole('dialog')).toHaveTextContent('仅在本机');
+    await fireEvent.click(within(screen.getByRole('dialog')).getByText('备份并重置'));
+    expect(await screen.findByText(/未能修复文件/)).toBeVisible();
+    expect(screen.getByText('修复应用设置')).toBeEnabled();
+    expect(screen.queryByText(/synthetic-sensitive-error/)).toBeNull();
+  });
+
   it('previews an import without sending profile data and requires the current ticket', async () => {
     overrideCommand('preview_backup', () => Promise.resolve({ ticket: 7, profiles: 2, rules: 1, skipped: 3 }));
     overrideCommand('commit_backup', () => Promise.resolve());
