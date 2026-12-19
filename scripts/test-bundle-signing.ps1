@@ -70,6 +70,8 @@ try {
             throw 'Expected an intact signature from the untrusted test certificate.'
         }
     }
+    & "$PSScriptRoot/test-updater.ps1" -Installer $setup[0].FullName
+    if ($LASTEXITCODE) { throw 'Installer signature smoke test failed.' }
     if ((Get-FileHash -LiteralPath $source).Hash -ne $hash) { throw 'Original build artifact changed.' }
     "PASS $Architecture captured the exact signed NSIS payload and rejected untrusted publisher status."
 } finally {
