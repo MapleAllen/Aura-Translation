@@ -511,10 +511,11 @@ mod platform {
             let _ = DeleteDC(dc);
             let _ = DestroyIcon(info.hIcon);
         }
-        if pixels.chunks_exact(4).all(|p| p[3] == 0) {
+        let (bgra, _) = pixels.as_chunks_mut::<4>();
+        if bgra.iter().all(|p| p[3] == 0) {
             return None;
         }
-        for p in pixels.chunks_exact_mut(4) {
+        for p in bgra {
             p.swap(0, 2);
         }
         let mut png = Vec::new();
@@ -1099,6 +1100,45 @@ mod platform {
             assert_eq!(
                 hotkey_input(Some(decode(&text, 32000)), || panic!("clipboard")),
                 Err(ReadError::Blocked)
+            );
+        }
+
+        #[test]
+        #[ignore = "requires AURA_TEST_FRAME_HWND and AURA_TEST_PACKAGED_PID of a packaged test app"]
+        fn packaged_window_uses_the_true_application_pid_and_retains_the_root_hwnd() {
+            use windows::Win32::Storage::Packaging::Appx::GetPackageFamilyName;
+            let root = std::env::var("AURA_TEST_FRAME_HWND")
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            let pid = std::env::var("AURA_TEST_PACKAGED_PID")
+                .unwrap()
+                .parse::<u32>()
+                .unwrap();
+            let frame = HWND(root as *mut _);
+            let mut host = 0;
+            unsafe {
+                GetWindowThreadProcessId(frame, Some(&mut host));
+                let app = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).unwrap();
+                let mut package = [0u16; 256];
+                let mut len = package.len() as u32;
+                let result = GetPackageFamilyName(app, &mut len, Some(PWSTR(package.as_mut_ptr())));
+                CloseHandle(app).unwrap();
+                assert!(result.is_ok() && len > 1);
+            }
+            let identified = identify_checked(frame).unwrap();
+            assert_eq!(identified.window, root);
+            assert_eq!(identified.pid, pid);
+            assert_eq!(identified.id, query_process_path(pid).unwrap());
+            if host != pid {
+                assert!(query_process_path(host)
+                    .unwrap()
+                    .ends_with("\\applicationframehost.exe"));
+                assert_eq!(packaged_core(frame, host), Some(pid));
+            }
+            eprintln!(
+                "Packaged identity verified. Shared ApplicationFrameHost: {}",
+                host != pid
             );
         }
 
