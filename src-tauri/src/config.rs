@@ -185,7 +185,10 @@ impl<'de> Deserialize<'de> for AppConfig {
             #[serde(default)]
             api_key: String,
             api_key_storage: Option<ApiKeyStorage>,
-            #[serde(default = "default_active_profile_id")]
+            #[serde(
+                default = "default_active_profile_id",
+                deserialize_with = "crate::profiles::deserialize_profile_id"
+            )]
             active_profile_id: String,
             model: Option<String>,
             #[serde(default = "default_source_lang")]
@@ -418,14 +421,21 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<O
     }
 }
 
-fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+fn replace_file(
+    from: &Path,
+    to: &Path,
+    mut validate: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
     // A scanner can briefly hold the destination without FILE_SHARE_DELETE.
-    // Retry only the final rename, keeping both the old file and the synced temp.
+    // Recheck any recovery precondition after each delay. The file may have
+    // changed while we were waiting for the scanner to release its handle.
+    validate()?;
     #[cfg(windows)]
     for delay in [10, 20, 40, 80] {
         match fs::rename(from, to) {
             Err(error) if matches!(error.raw_os_error(), Some(5 | 32 | 33)) => {
                 std::thread::sleep(std::time::Duration::from_millis(delay));
+                validate()?;
             }
             result => return result,
         }
@@ -440,7 +450,7 @@ pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), Stri
 pub(crate) fn write_json_checked(
     path: &Path,
     value: &impl Serialize,
-    validate: impl FnOnce() -> std::io::Result<()>,
+    validate: impl FnMut() -> std::io::Result<()>,
 ) -> Result<(), String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let tmp = path.with_extension(format!(
@@ -466,8 +476,7 @@ pub(crate) fn write_json_checked(
         drop(file);
         #[cfg(test)]
         crate::settings_commit_tests::before_replace(path)?;
-        validate()?;
-        replace_file(&tmp, path)
+        replace_file(&tmp, path, validate)
     };
     write().map_err(|e| {
         let _ = fs::remove_file(&tmp);
@@ -502,6 +511,36 @@ impl Drop for TestDirectory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn checked_replacement_revalidates_after_windows_sharing_violations() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TestDirectory::new();
+        let path = dir.0.join("config.json");
+        fs::write(&path, b"damaged").unwrap();
+        let handle = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&path)
+            .unwrap();
+        let mut checks = 0;
+        let result = write_json_checked(&path, &2, || {
+            checks += 1;
+            if fs::read(&path)? != b"damaged" {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            // Simulate an edit immediately after the first validation.
+            // The open handle prevents that attempt from replacing the file.
+            fs::write(&path, b"changed")?;
+            Ok(())
+        });
+        drop(handle);
+        assert!(result.is_err());
+        assert_eq!(checks, 2);
+        assert_eq!(fs::read(&path).unwrap(), b"changed");
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
 
     #[cfg(windows)]
     #[test]

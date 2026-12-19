@@ -158,13 +158,15 @@ impl Pending {
             Target::History => serde_json::json!([]),
         };
         let name = backup(&path, &bytes).map_err(|_| FAILED)?;
+        let mut changed = false;
         config::write_json_checked(&path, &replacement, || {
             if target.damaged_bytes().as_deref() != Some(bytes.as_slice()) {
+                changed = true;
                 return Err(io::ErrorKind::InvalidData.into());
             }
             Ok(())
         })
-        .map_err(|_| FAILED)?;
+        .map_err(|_| if changed { CHANGED } else { FAILED })?;
         if let Some(reset) = next_config {
             *config = reset;
         }
@@ -324,6 +326,44 @@ mod tests {
         assert_eq!(fs::read(dir.join("history.json")).unwrap(), b" [ ] ");
         session.config.save().unwrap();
         assert!(session.repair(&pending, Target::Config).is_err());
+    }
+
+    #[test]
+    fn invalid_profile_ids_cannot_be_used_as_credential_accounts() {
+        for invalid in ["", "  ", "profile\0other"] {
+            let mut value = serde_json::to_value(AppConfig::default()).unwrap();
+            value["active_profile_id"] = invalid.into();
+            assert!(serde_json::from_value::<AppConfig>(value).is_err());
+            let mut store = TranslationProfilesStore::seeded(&AppConfig::default());
+            store.profiles[0].id = invalid.to_owned();
+            let value = serde_json::to_value(store).unwrap();
+            assert!(serde_json::from_value::<TranslationProfilesStore>(value).is_err());
+        }
+    }
+
+    #[test]
+    fn duplicate_profile_accounts_are_recoverable_before_any_credential_change() {
+        let dir = config::settings_dir();
+        let mut session = Session::default();
+        session.config.save().unwrap();
+        let path = dir.join("profiles.json");
+        let mut store = TranslationProfilesStore::seeded(&session.config);
+        let mut duplicate = store.profiles[0].clone();
+        duplicate.id.make_ascii_uppercase();
+        store.profiles.push(duplicate);
+        let bytes = serde_json::to_vec(&store).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let (mut loaded, issues) = TranslationProfilesStore::load_with_issues();
+        assert_eq!(issues.len(), 1);
+        assert!(loaded.profiles.is_empty());
+        assert!(loaded
+            .ensure_seeded_from_config(&mut session.config)
+            .is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let pending = Pending::detect(Target::Profiles);
+        let name = session.repair(&pending, Target::Profiles).unwrap();
+        assert_eq!(fs::read(dir.join(name)).unwrap(), bytes);
+        assert_eq!(session.profiles.profiles.len(), 1);
     }
 
     #[test]

@@ -239,6 +239,9 @@ impl TranslationHistoryStore {
         if let Some(error) = &self.load_error {
             return Err(error.clone());
         }
+        // A file can also become unreadable after startup. Leave it intact
+        // for the explicit backup and recovery flow on the next launch.
+        read_json::<Vec<TranslationHistoryEntry>>(&self.path)?;
         write_json(&self.path, &entries)
     }
 }
@@ -656,6 +659,21 @@ mod tests {
         assert_eq!(store.list()[0].usage.as_ref().unwrap().total_tokens, 16);
         assert!(store.clear().expect("clear should succeed").is_empty());
         assert!(fixture.load().list().is_empty());
+    }
+
+    #[test]
+    fn history_damaged_during_use_is_not_overwritten_before_recovery() {
+        let fixture = HistoryFixture::new();
+        let mut store = fixture.load();
+        record_sample(&mut store, 1).unwrap();
+        let id = store.list()[0].id.clone();
+        let broken = b"[{\"source\":\"private-value\",";
+        fs::write(&fixture.path, broken).unwrap();
+        assert!(record_sample(&mut store, 2).is_err());
+        assert!(store.delete(&id).is_err());
+        assert!(store.clear().is_err());
+        assert_eq!(store.list()[0].id, id);
+        assert_eq!(fs::read(&fixture.path).unwrap(), broken);
     }
 
     #[test]

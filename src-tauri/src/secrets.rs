@@ -12,6 +12,7 @@ const SERVICE_NAME: &str = "Aura Translation";
 thread_local! {
     static TEST_STORE: std::cell::RefCell<std::collections::HashMap<String, String>> = Default::default();
     pub(super) static FAIL_KEY_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static FAIL_KEY_DELETE: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
 }
 
 pub fn system_storage_supported() -> bool {
@@ -513,6 +514,11 @@ fn delete_system_api_key(account_name: &str) -> Result<(), String> {
     any(target_os = "windows", target_os = "macos", target_os = "linux")
 ))]
 fn delete_system_api_key(account_name: &str) -> Result<(), String> {
+    let failure = FAIL_KEY_DELETE.take();
+    if failure.as_deref() == Some(account_name) {
+        return Err("Simulated credential delete failure".into());
+    }
+    FAIL_KEY_DELETE.set(failure);
     TEST_STORE.with_borrow_mut(|store| store.remove(account_name));
     Ok(())
 }

@@ -140,7 +140,10 @@ impl Log {
         self.recent
             .iter()
             .rev()
-            .map(|c| format!("{c:?}"))
+            .filter_map(|code| match serde_json::to_value(code) {
+                Ok(serde_json::Value::String(name)) => Some(name),
+                _ => None,
+            })
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -436,8 +439,8 @@ mod tests {
 
     async fn failed_request(kind: &str) -> (reqwest::Error, crate::network::Route) {
         use crate::network::{ProxySettings, Route};
-        use std::net::TcpListener;
-        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = server.local_addr().unwrap();
         let route = if kind == "proxy" {
             Route::resolve(
@@ -457,27 +460,35 @@ mod tests {
         };
         let client = route
             .apply(reqwest::Client::builder())
-            .timeout(std::time::Duration::from_millis(500))
+            .timeout(if kind == "timeout" {
+                Duration::from_millis(500)
+            } else {
+                Duration::from_secs(4)
+            })
             .build()
             .unwrap();
-        let kind = kind.to_owned();
-        let worker = std::thread::spawn(move || {
-            let (mut connection, _) = server.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            assert!(connection.read(&mut buf).unwrap() > 0);
-            match kind.as_str() {
+        let worker =
+            async {
+                let (mut connection, _) = server.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                assert!(connection.read(&mut buf).await.unwrap() > 0);
+                match kind {
                 "proxy" => connection
                     .write_all(
                         b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n",
                     )
+                    .await
                     .unwrap(),
-                "tls" => connection.write_all(&[21, 3, 3, 0, 2, 2, 40]).unwrap(),
-                _ => std::thread::sleep(std::time::Duration::from_millis(650)),
+                "tls" => connection.write_all(&[21, 3, 3, 0, 2, 2, 40]).await.unwrap(),
+                _ => tokio::time::sleep(Duration::from_millis(650)).await,
             }
-        });
-        let error = client.get(target).send().await.unwrap_err();
-        worker.join().unwrap();
-        (error, route)
+            };
+        let (response, ()) = tokio::time::timeout(Duration::from_secs(6), async {
+            tokio::join!(client.get(target).send(), worker)
+        })
+        .await
+        .expect("loopback request did not finish");
+        (response.unwrap_err(), route)
     }
 
     #[tokio::test]
@@ -555,7 +566,13 @@ mod tests {
             format!("{output}{{\"time\":0,\"code\":\"sk-never-echo\"}}\n"),
         )
         .unwrap();
-        assert_eq!(Log::new(Some(dir)).summary_codes(), "Panic");
+        let mut recovered = Log::new(Some(dir));
+        recovered.remember(Code::NetworkTls);
+        recovered.remember(Code::UpdateProxy);
+        assert_eq!(
+            recovered.summary_codes(),
+            "UPDATE_PROXY, NETWORK_TLS, PANIC"
+        );
         assert!(serde_json::from_str::<FrontendError>("\"user input\"").is_err());
         assert_eq!(numeric_version("123.0.1.0"), "123.0.1.0");
         assert_eq!(numeric_version("123.0 private"), "unknown");

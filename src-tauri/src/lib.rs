@@ -1442,19 +1442,21 @@ fn persist_profile_config(
 ) -> Result<Option<&'static str>, String> {
     let mut current = state.write().unwrap();
     let mut profiles = profiles_state.write().unwrap();
-    let removed = profiles
-        .profiles
-        .iter()
-        .filter(|old| {
-            next_profiles.as_ref().is_some_and(|next| {
-                old.id != config.active_profile_id && !next.profiles.iter().any(|p| p.id == old.id)
-            })
-        })
-        .map(|p| p.id.as_str())
-        .collect::<Vec<_>>();
-    let mut next_profiles = next_profiles.unwrap_or_else(|| profiles.snapshot());
     preserve_runtime_config_fields(config, &current);
+    let removed = if let Some(next) = &next_profiles {
+        let remaining: std::collections::HashSet<_> =
+            next.profiles.iter().map(|p| p.id.as_str()).collect();
+        profiles
+            .profiles
+            .iter()
+            .map(|p| p.id.as_str())
+            .filter(|id| *id != config.active_profile_id && !remaining.contains(id))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let changes = secrets::PendingKeys::stage(config, old_config, removed.into_iter())?;
+    let mut next_profiles = next_profiles.unwrap_or_else(|| profiles.snapshot());
     if let Err(error) = config.save() {
         changes.rollback(true)?;
         return Err(error);

@@ -8,10 +8,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const DEFAULT_PROFILE_ID: &str = "default";
 const DEFAULT_PROFILE_NAME: &str = "Default";
 
+pub(crate) fn deserialize_profile_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let id = String::deserialize(deserializer)?;
+    if id.trim().is_empty() || id.contains('\0') {
+        return Err(serde::de::Error::custom("无效的翻译方案标识"));
+    }
+    Ok(id)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TranslationProfile {
     #[serde(default)]
     pub recipe: crate::desktop::Recipe,
+    #[serde(deserialize_with = "deserialize_profile_id")]
     pub id: String,
     pub name: String,
     pub api_key: String,
@@ -73,7 +84,21 @@ impl TranslationProfile {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TranslationProfilesStore {
     pub active_profile_id: String,
+    #[serde(deserialize_with = "unique_profiles")]
     pub profiles: Vec<TranslationProfile>,
+}
+
+fn unique_profiles<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<TranslationProfile>, D::Error> {
+    let profiles = Vec::<TranslationProfile>::deserialize(deserializer)?;
+    // Generated IDs are ASCII. A case-only alias must never share a Windows
+    // credential target with another profile or be deleted along with it.
+    let mut ids = std::collections::HashSet::with_capacity(profiles.len());
+    if profiles.iter().any(|p| !ids.insert(p.id.to_lowercase())) {
+        return Err(serde::de::Error::custom("翻译方案标识重复"));
+    }
+    Ok(profiles)
 }
 
 impl Default for TranslationProfilesStore {

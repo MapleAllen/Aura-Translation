@@ -191,6 +191,13 @@ fn deleting_an_active_profile_rolls_back_all_provider_keys_until_both_files_comm
         .commit()
         .is_none());
     let previous = || secrets::load_provider_api_key(&Provider::DeepSeek, Some(&id)).unwrap();
+    // The earlier provider has already been staged when deletion of the
+    // current provider fails. Both must still be available after rollback.
+    secrets::FAIL_KEY_DELETE.set(Some(Provider::Compatible.profile_secret_account_name(&id)));
+    assert!(settings.delete(&id).is_err());
+    assert_eq!(previous(), previous_provider.api_key);
+    assert_eq!(compatible_key(&id), SECOND);
+    assert_eq!(settings.revision, 2);
     for filename in ["config.json", "profiles.json"] {
         FAIL_REPLACE.set(Some(filename));
         assert!(settings.delete(&id).is_err());
