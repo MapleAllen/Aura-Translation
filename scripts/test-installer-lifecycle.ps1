@@ -9,6 +9,7 @@ param(
     [string]$CurrentBinary
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/windows-signing.ps1"
 $id = [guid]::NewGuid().ToString('N')
 $base = "Software\AuraLifecycleTest-$id"
 $root = (New-Item -ItemType Directory -Path "$env:TEMP\AuraLifecycleTest-$id").FullName
@@ -33,7 +34,7 @@ function Invoke-Fixture([string]$Exe, [string]$Options, [switch]$ExpectFailure) 
 try {
     $templatePath = (Resolve-Path -LiteralPath $Template).Path
     $dir = Split-Path $templatePath
-    $source = Get-Content -LiteralPath $templatePath -Raw
+    $source = Read-AuraNsisTemplate $templatePath
     if (!$source.Contains('!define INSTALLMODE "currentUser"') -or
         !$source.Contains('!define UNINSTALLERSIGNCOMMAND ""') -or
         !$source.Contains('!define ALLOWDOWNGRADES "false"') -or
@@ -93,7 +94,7 @@ try {
         $script = $script -replace '(?m)^!define VERSIONWITHBUILD "[^"]+"', "!define VERSIONWITHBUILD `"$numeric.0`""
         $script = $script -replace '(?m)^!define OUTFILE "[^"]+"', "!define OUTFILE `"setup-$v.exe`""
         $script | Set-Content -LiteralPath "$root\fixture.nsi" -Encoding utf8BOM
-        & $Compiler /V2 "$root\fixture.nsi"
+        & $Compiler /V2 /WX "$root\fixture.nsi"
         if ($LASTEXITCODE) { throw "makensis failed for $v" }
     }
     Invoke-Fixture "$root\setup-0.4.0.exe" "/S /NS /D=$dest"

@@ -1,6 +1,5 @@
 #Requires -Version 7.2
-# Tauri runs this command on the app, NSIS plug-ins, uninstaller and installer.
-# The signing plan is generated in a private staging directory by windows-release.ps1.
+# Disposable test-bundle-signing.ps1 fixture only. No release credential or network signer.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Plan,

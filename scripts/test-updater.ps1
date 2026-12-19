@@ -7,7 +7,7 @@ $root = Split-Path $PSScriptRoot
 $cli = "$root/node_modules/@tauri-apps/cli/tauri.js"
 $verify = "$root/src-tauri/target/debug/examples/verify_update.exe"
 if ($env:TAURI_SIGNING_PRIVATE_KEY -or $env:TAURI_SIGNING_PRIVATE_KEY_PATH -or
-    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -or $env:AURA_WINDOWS_PFX_BASE64) {
+    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -or $env:SIGNPATH_API_TOKEN) {
     throw 'Use an environment without release secrets for the smoke test.'
 }
 if (!(Test-Path -LiteralPath $verify -PathType Leaf)) { throw 'Build the verify_update example first.' }

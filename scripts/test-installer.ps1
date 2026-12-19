@@ -135,7 +135,7 @@ try {
     }
     foreach ($marker in $markers) { Set-Content -LiteralPath "$dir/data/$marker" -Value '' }
     foreach ($name in $owned + $other) { [AuraTestCredential]::Add($name) }
-    & $Compiler /V2 "$dir/verify.nsi"
+    & $Compiler /V2 /WX "$dir/verify.nsi"
     if ($LASTEXITCODE) { throw 'NSIS test failed to compile.' }
     $p = Start-Process -FilePath "$dir/verify.exe" -WindowStyle Hidden -Wait -PassThru
     if ($p.ExitCode) { throw "Unexpected installer behavior, checkpoint $($p.ExitCode)." }

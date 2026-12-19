@@ -5,10 +5,36 @@
 param([ValidateSet('x64','arm64')][string]$Architecture = 'x64')
 $ErrorActionPreference = 'Stop'
 if ($env:TAURI_SIGNING_PRIVATE_KEY -or $env:TAURI_SIGNING_PRIVATE_KEY_PATH -or
-    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -or $env:AURA_WINDOWS_PFX_BASE64) {
+    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -or $env:SIGNPATH_API_TOKEN) {
     throw 'Use an environment without production signing secrets.'
 }
 . "$PSScriptRoot/windows-signing.ps1"
+# Fixture only. Production has no local signing callback.
+function New-AuraSigningConfig {
+    param(
+        [Parameter(Mandatory)][string]$Stage,
+        [Parameter(Mandatory)][ValidateSet('x64', 'arm64')][string]$Architecture,
+        [Parameter(Mandatory)][string]$Application,
+        [Parameter(Mandatory)][string]$Destination,
+        [Parameter(Mandatory)][string]$SignTool,
+        [Parameter(Mandatory)][string[]]$SignArguments
+    )
+    $plan = Join-Path $Stage "sign-$Architecture.json"
+    @{
+        signTool = $SignTool
+        arguments = $SignArguments
+        payload = $Application
+        sha256 = Get-AuraNsisPayloadHash $Application
+        destination = $Destination
+    } | ConvertTo-Json | Set-Content -LiteralPath $plan -Encoding utf8NoBOM
+    $bundleConfig = Join-Path $Stage "authenticode-$Architecture.json"
+    @{ bundle = @{ windows = @{ signCommand = @{
+        cmd = Join-Path $PSHOME 'pwsh.exe'
+        args = @('-NoProfile', '-NonInteractive', '-File', "$PSScriptRoot/sign-windows-file.ps1", '-Plan', $plan, '-Path', '%1')
+    } } } } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $bundleConfig -Encoding utf8NoBOM
+    return $bundleConfig
+}
+
 $root = Split-Path $PSScriptRoot
 $cli = "$root/node_modules/@tauri-apps/cli/tauri.js"
 $target = if ($Architecture -eq 'x64') { 'x86_64-pc-windows-msvc' } else { 'aarch64-pc-windows-msvc' }
@@ -21,14 +47,7 @@ $rsa = [Security.Cryptography.RSA]::Create(2048)
 $cert = $null
 try {
     # Package a separate copy. Keep the unsigned CI binary and installer untouched.
-    foreach ($file in @('package.json','package-lock.json','src-tauri/tauri.conf.json','src-tauri/Cargo.toml',
-            'src-tauri/Cargo.lock','src-tauri/build.rs','src-tauri/src/main.rs','src-tauri/src/lib.rs',
-            'src-tauri/examples/verify_update.rs','src-tauri/installer/hooks.nsh',"$relative/aura-translation.exe")) {
-        $dest = Join-Path $stage $file
-        New-Item -ItemType Directory -Path (Split-Path $dest) -Force | Out-Null
-        Copy-Item -LiteralPath (Join-Path $root $file) -Destination $dest
-    }
-    Copy-Item -LiteralPath "$root/src-tauri/icons" -Destination "$stage/src-tauri/icons" -Recurse
+    Copy-AuraBundleProject -Stage $stage -Target $target
     $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
         'CN=Aura local test only', $rsa, [Security.Cryptography.HashAlgorithmName]::SHA256,
         [Security.Cryptography.RSASignaturePadding]::Pkcs1)
