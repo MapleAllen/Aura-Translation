@@ -25,10 +25,19 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - name: Parse all PowerShell scripts
+        run: |
+          foreach ($script in Get-ChildItem scripts -Filter *.ps1 -File) {
+            $errors = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$null, [ref]$errors)
+            if ($errors) { throw ($errors -join "`n") }
+          }
       - run: node --test scripts/*.test.mjs
       - run: node scripts/version.mjs
       - if: startsWith(github.ref, 'refs/tags/')
-        run: node scripts/version.mjs --tag $env:GITHUB_REF_NAME
+        run: |
+          if ($env:GITHUB_REF_PROTECTED -ne 'true') { throw 'Refusing a release from an unprotected tag.' }
+          node scripts/version.mjs --tag $env:GITHUB_REF_NAME
       - run: npm ci
       - run: npm run check
       - run: npm test
@@ -85,33 +94,30 @@ jobs:
         env:
           AURA_DISPOSABLE_RUNNER: ${{ runner.environment }}
         run: ./scripts/test-published-upgrade.ps1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-verifier
-          path: src-tauri/target/debug/examples
-      - name: Inspect the installer, test signing and stage the prebuilt payload
+      - name: Stage only the raw application and the unsigned smoke installer
         run: |
           $release = "src-tauri/target/$env:TARGET/release"
           $arch = if ($env:TARGET -like 'x86_64*') { 'x64' } else { 'arm64' }
-          $dest = New-Item -ItemType Directory -Force -Path "artifacts/ci/$env:TARGET/release"
-          Copy-Item -LiteralPath "$release/aura-translation.exe" -Destination $dest.FullName
-          ./scripts/test-bundle-signing.ps1 -Architecture $arch
-      - if: startsWith(github.ref, 'refs/tags/')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          $version = node scripts/version.mjs
+          if ($LASTEXITCODE) { throw 'Version check failed.' }
+          $dest = "artifacts/ci/$env:TARGET/release"
+          New-Item -ItemType Directory -Path "$dest/bundle/nsis" | Out-Null
+          Copy-Item -LiteralPath "$release/aura-translation.exe" -Destination $dest
+          Copy-Item -LiteralPath "$release/bundle/nsis/Aura Translation_${version}_${arch}-setup.exe" -Destination "$dest/bundle/nsis"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: payload-${{ matrix.target }}
           path: artifacts/ci/
           if-no-files-found: error
           retention-days: 3
 
-  draft:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'MapleAllen/Aura-Translation'
+  prepare:
     needs: build
     runs-on: windows-2025
-    environment: windows-release
-    timeout-minutes: 30
-    permissions:
-      contents: write
+    timeout-minutes: 25
+    outputs:
+      apps-id: ${{ steps.apps.outputs.artifact-id }}
+      version: ${{ steps.batch.outputs.version }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -130,50 +136,208 @@ jobs:
         with:
           name: release-verifier
           path: src-tauri/target/debug/examples
-      - name: Generate release notes
+      - name: Extract and check both NSIS payloads
+        id: batch
+        run: |
+          . ./scripts/signpath.ps1
+          $version = Get-AuraWindowsVersion
+          New-AuraApplicationBatch "$PWD/artifacts/signpath" $version
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Archive both applications in one GitHub ZIP
+        id: apps
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-apps
+          path: artifacts/signpath/unsigned-apps/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Read the exact archived application batch back by ID
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.apps.outputs.artifact-id }}
+          merge-multiple: true
+          path: artifacts/signpath/readback
+      - name: Test the original disposable certificate callback on isolated copies
+        run: |
+          ./scripts/test-bundle-signing.ps1 -Architecture x64
+          ./scripts/test-bundle-signing.ps1 -Architecture arm64
+      - name: Rehearse both ZIP requests, RFC 3161 verification and version-bound updates offline
+        run: ./scripts/test-signpath-pipeline.ps1 -ApplicationBatch artifacts/signpath/readback
+
+  sign:
+    if: >-
+      github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/v') &&
+      github.ref_protected && github.repository == 'MapleAllen/Aura-Translation' && github.repository_id == '1493949644'
+    needs: prepare
+    runs-on: windows-2025
+    environment: windows-release
+    timeout-minutes: 225
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      apps-id: ${{ needs.prepare.outputs.apps-id }}
+      installers-id: ${{ steps.installers.outputs.artifact-id }}
+      signed-id: ${{ steps.signed.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: payload-*
+          path: src-tauri/target
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.apps-id }}
+          merge-multiple: true
+          path: artifacts/signpath/unsigned-apps
+      - name: Validate signing scope and pre-render both templates from unsigned copies
+        env:
+          SIGNPATH_EXPECTED_SUBJECT: ${{ vars.SIGNPATH_EXPECTED_SUBJECT }}
+          ORG_ID: ${{ vars.SIGNPATH_ORG_ID }}
+          PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          APPS: ${{ vars.SIGNPATH_APPS_CONFIG_SLUG }}
+          INSTALLERS: ${{ vars.SIGNPATH_INSTALLERS_CONFIG_SLUG }}
+          BATCH_VERSION: ${{ needs.prepare.outputs.version }}
+          BATCH_ID: ${{ needs.prepare.outputs.apps-id }}
+        run: |
+          . ./scripts/signpath.ps1
+          $version = Get-AuraWindowsVersion $env:GITHUB_REF_NAME
+          if ($env:BATCH_VERSION -cne $version -or $env:BATCH_ID -notmatch '^[1-9]\d*$' -or
+              !$env:ORG_ID -or !$env:PROJECT -or !$env:POLICY -or !$env:APPS -or !$env:INSTALLERS -or
+              $env:APPS -eq $env:INSTALLERS -or !$env:SIGNPATH_EXPECTED_SUBJECT) {
+            throw 'Incomplete or inconsistent SignPath environment and batch.'
+          }
+          $work = "$PWD/artifacts/signpath"
+          Assert-AuraFiles "$work/unsigned-apps" @('x64/aura-translation.exe', 'arm64/aura-translation.exe')
+          Initialize-AuraNsisProjects $work $version
+      - name: Request 1 of 2 — sign both NSS applications
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_APPS_CONFIG_SLUG }}
+          github-artifact-id: ${{ needs.prepare.outputs.apps-id }}
+          parameters: |
+            version: ${{ toJSON(needs.prepare.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 5400
+          output-artifact-directory: artifacts/signpath/signed/apps
+      - name: Verify both signed applications before compiling their installers
+        env:
+          SIGNPATH_EXPECTED_SUBJECT: ${{ vars.SIGNPATH_EXPECTED_SUBJECT }}
+        run: |
+          . ./scripts/signpath.ps1
+          $version = Get-AuraWindowsVersion $env:GITHUB_REF_NAME
+          $work = "$PWD/artifacts/signpath"
+          Assert-AuraSignedApplications $work $version
+          New-AuraInstallerBatch $work $version
+      - name: Archive both installers in one GitHub ZIP
+        id: installers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-installers
+          path: artifacts/signpath/unsigned-installers/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Request 2 of 2 — sign both outer installers
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLERS_CONFIG_SLUG }}
+          github-artifact-id: ${{ steps.installers.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(needs.prepare.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 5400
+          output-artifact-directory: artifacts/signpath/signed/installers
+      - name: Verify returned PE images and unpack the signed installers
+        env:
+          SIGNPATH_EXPECTED_SUBJECT: ${{ vars.SIGNPATH_EXPECTED_SUBJECT }}
+        run: |
+          . ./scripts/signpath.ps1
+          Assert-AuraSignedRelease "$PWD/artifacts/signpath" (Get-AuraWindowsVersion $env:GITHUB_REF_NAME)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: signed
+        with:
+          name: verified-authenticode
+          path: artifacts/signpath/signed/
+          if-no-files-found: error
+          retention-days: 1
+
+  draft:
+    if: >-
+      github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/v') &&
+      github.ref_protected && github.repository == 'MapleAllen/Aura-Translation' && github.repository_id == '1493949644'
+    needs: sign
+    runs-on: windows-2025
+    environment: windows-release
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.apps-id }}
+          merge-multiple: true
+          path: artifacts/signpath/unsigned-apps
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.installers-id }}
+          merge-multiple: true
+          path: artifacts/signpath/unsigned-installers
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.signed-id }}
+          merge-multiple: true
+          path: artifacts/signpath/signed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-verifier
+          path: src-tauri/target/debug/examples
+      - name: Generate release notes and link the tagged signing policy
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api -X POST "repos/$env:GITHUB_REPOSITORY/releases/generate-notes" -f tag_name=$env:GITHUB_REF_NAME --jq .body |
-            Set-Content -LiteralPath "$env:RUNNER_TEMP/notes.md" -Encoding utf8NoBOM
+          $notes = gh api -X POST "repos/$env:GITHUB_REPOSITORY/releases/generate-notes" -f tag_name=$env:GITHUB_REF_NAME --jq .body
           if ($LASTEXITCODE) { throw 'Release notes failed.' }
-      - name: Sign and verify both installers and the update feed
+          $policy = "https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_REF_NAME/CODE_SIGNING_POLICY.md"
+          @($notes; ''; "[Code signing policy]($policy)"; 'Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).') |
+            Set-Content -LiteralPath "$env:RUNNER_TEMP/notes.md" -Encoding utf8NoBOM
+      - name: Reverify the two requests and sign the exact installer bytes for the updater
         env:
-          AURA_WINDOWS_PFX_BASE64: ${{ secrets.AURA_WINDOWS_PFX_BASE64 }}
-          AURA_WINDOWS_PFX_PASSWORD: ${{ secrets.AURA_WINDOWS_PFX_PASSWORD }}
-          AURA_WINDOWS_CERT_THUMBPRINT: ${{ vars.AURA_WINDOWS_CERT_THUMBPRINT }}
-          AURA_TIMESTAMP_URL: ${{ vars.AURA_TIMESTAMP_URL }}
+          SIGNPATH_EXPECTED_SUBJECT: ${{ vars.SIGNPATH_EXPECTED_SUBJECT }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          if (!$env:AURA_WINDOWS_PFX_BASE64 -or !$env:AURA_WINDOWS_PFX_PASSWORD -or !$env:TAURI_SIGNING_PRIVATE_KEY) {
-            throw 'Missing protected release credentials.'
-          }
-          $pfx = Join-Path $env:RUNNER_TEMP 'aura-sign.pfx'
-          $certificates = @()
-          try {
-            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:AURA_WINDOWS_PFX_BASE64))
-            $password = ConvertTo-SecureString -String $env:AURA_WINDOWS_PFX_PASSWORD -AsPlainText -Force
-            $env:AURA_WINDOWS_PFX_BASE64 = $env:AURA_WINDOWS_PFX_PASSWORD = $null
-            $certificates = @(Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password)
-            Remove-Item -LiteralPath $pfx -Force
-            ./scripts/windows-release.ps1 -Tag $env:GITHUB_REF_NAME -NotesFile "$env:RUNNER_TEMP/notes.md"
-          } finally {
-            Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
-            foreach ($cert in $certificates) {
-              if ($cert.HasPrivateKey) { Remove-Item -LiteralPath $cert.PSPath -DeleteKey }
-            }
-          }
+        run: ./scripts/windows-release.ps1 -Tag $env:GITHUB_REF_NAME -NotesFile "$env:RUNNER_TEMP/notes.md"
       - name: Prepare package manager manifests
         if: ${{ !contains(github.ref_name, '-rc.') }}
         run: |
           $output = node scripts/distribution.mjs | ConvertFrom-Json
           if ($LASTEXITCODE -or !$output.winget -or !$output.scoop) { throw 'Manifest generation failed.' }
-          if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
-            winget validate --manifest $output.winget --disable-interactivity
-            if ($LASTEXITCODE) { throw 'WinGet validation failed.' }
-          }
-          if (!(Test-Json -LiteralPath $output.scoop)) { throw 'Invalid Scoop manifest.' }
+          ./scripts/validate-distribution.ps1 -WingetDirectory $output.winget -ScoopManifest $output.scoop
       - if: ${{ !contains(github.ref_name, '-rc.') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
