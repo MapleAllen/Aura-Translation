@@ -4,6 +4,12 @@
 
 Security fixes target the latest released version of Aura Translation.
 
+## Code signing policy
+
+Read the [Code signing policy](CODE_SIGNING_POLICY.md) for the proposed SignPath Foundation publisher, roles, privacy policy and release checks. No Foundation-signed version is available yet. The historical v0.4.0 installer has no Authenticode signature. Its legacy updater signature predates signed version binding. Only download it from the [original release](https://github.com/MapleAllen/Aura-Translation/releases/tag/v0.4.0) and compare its SHA-256 with that release's `SHA256SUMS.txt`. A test certificate, checksum or updater `.sig` cannot establish the Windows publisher.
+
+For future releases advertised as signed, verify the Windows trust chain, full publisher subject, timestamp and matching release checksum. Do not run a file with a missing or unexpected signature. Report suspected signing incidents privately with the release URL, filename and SHA-256. Never send the signing key, an API token or a credential export.
+
 ## Reporting a Vulnerability
 
 Please do not report suspected vulnerabilities through a public issue.

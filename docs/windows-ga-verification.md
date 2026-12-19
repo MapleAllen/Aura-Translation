@@ -66,11 +66,15 @@ cargo test --locked --lib --manifest-path src-tauri/Cargo.toml headless_chromium
 
 使用临时自签名发布者证书、回环地址上的测试 RFC 3161 服务和一次性更新密钥。没有将测试证书添加到系统信任库。两种架构分别检查主程序、5 个 NSIS 插件、卸载程序及最终安装包。两轮打包发现了以下问题。
 
-1. Tauri 完成打包后恢复原始 EXE。最初从构建目录取出的文件缺少签名。现在 `scripts/sign-windows-file.ps1` 在回调内保留签名副本。发布脚本解包，比较 NSIS 内主程序与 Scoop 副本的 SHA-256。
+1. Tauri 完成打包后恢复原始 EXE。最初从构建目录取出的文件缺少签名。预览阶段使用 `scripts/sign-windows-file.ps1` 在回调内保留签名副本。该回调现在仅用于本地临时证书回归。正式流程见[签名政策](../CODE_SIGNING_POLICY.md)。
 2. Tauri 还会恢复原始的未知安装类型标记。重新打包必须让 Tauri 写入 NSIS 标记。签名回调检查待签字节的哈希，CI 用未签名冒烟安装包的真实内置文件独立核对。
 3. 正式信任校验拒绝了临时证书。流程在生成更新签名和发布目录前中止。仅在隔离的测试脚本副本中使用指定测试证书检查后续步骤，得到 8 个预期文件和 7 条有效哈希。更新签名通过，替换版本或修改文件字节均被拒绝。WinGet 验证和 Scoop JSON Schema 校验通过。
 
-`scripts/test-bundle-signing.ps1` 可独立复验两种架构的签名、打包和解包过程。该自动化回归使用短期自签名证书，跳过时间戳服务。正式流程始终要求可信发布者、时间戳和更新验签。
+`scripts/test-bundle-signing.ps1` 可独立复验两种架构原有的回调签名、打包和解包过程。该回归使用短期自签名证书，跳过时间戳服务。
+
+### SignPath 双批次验收
+
+在 x64 和 ARM64 上，先签原始 `UNK` 文件再交给 Tauri 默认打包，解包后的 Windows 校验均返回 `HashMismatch`。现在先从冒烟包提取 `NSS` 主程序，再用 `makensis /WX` 直接封装第一批签回的字节。`scripts/test-signpath-pipeline.ps1` 使用一次性发布者、回环 RFC 3161 服务和临时更新密钥，验证两次 ZIP 往返、签名前后 PE 摘要、解包与独立文件哈希、版本绑定和篡改拒绝。正式信任检查必须拒绝临时证书。此测试不证明基金会已批准项目，也不代表已完成在线签发。
 
 ### 预览阶段后台采样
 

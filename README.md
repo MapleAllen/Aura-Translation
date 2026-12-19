@@ -2,9 +2,17 @@
 
 一款本地优先的桌面翻译工具。选中文字，在指针旁查看译文。需要修改原文或对照阅读时，切换到独立双语窗口。
 
-[下载 Windows 稳定版](https://github.com/MapleAllen/Aura-Translation/releases/latest) · [发布记录](https://github.com/MapleAllen/Aura-Translation/releases) · [反馈问题](https://github.com/MapleAllen/Aura-Translation/issues)
+[下载 Windows 稳定版](https://github.com/MapleAllen/Aura-Translation/releases/latest) · [发布记录](https://github.com/MapleAllen/Aura-Translation/releases) · [Code signing policy](CODE_SIGNING_POLICY.md) · [反馈问题](https://github.com/MapleAllen/Aura-Translation/issues)
 
 本分支正在验证 `1.0.0-rc.1`。公开稳定版以发布页为准。候选版需要单独安装，稳定版的检查更新不会推送 RC。未签名测试包仅供隔离验证。
+
+## Code signing policy
+
+Aura Translation is a local-first Windows translator for selected, copied or typed text. The [code signing policy](CODE_SIGNING_POLICY.md) describes the proposed free code signing service from [SignPath.io](https://signpath.io/) with a certificate held by [SignPath Foundation](https://signpath.org/). **No Foundation-signed release has been issued yet.**
+
+[下载 v0.4.0 x64 安装包](https://github.com/MapleAllen/Aura-Translation/releases/download/v0.4.0/Aura-Translation_0.4.0_x64-setup.exe) · [核对该版 SHA256SUMS.txt](https://github.com/MapleAllen/Aura-Translation/releases/download/v0.4.0/SHA256SUMS.txt)
+
+历史 v0.4.0 未提供 Windows Authenticode 签名。用 `Get-FileHash -Algorithm SHA256 -LiteralPath <安装包路径>` 与同版清单逐字核对。`.sig` 用于应用内更新验签，无法证明 Windows 发布者身份。获批后，请同时核实发布页的签名声明、文件属性中的发布者和时间戳。详见[签名与隐私政策](CODE_SIGNING_POLICY.md)。
 
 ## 开始使用
 
@@ -46,7 +54,7 @@ Windows x64 和 ARM64 安装版用户可以在「关于」手动检查，或开�
 
 发现新版时，「关于」旁会出现提示。可先查看更新说明。确认后才会下载，下载中可查看进度或取消，失败后可重试。安装前会校验仓库、架构、版本化下载地址和绑定版本的 Minisign 签名。验证失败会停止安装。安装时 Aura 会退出，请先保存工作。若使用早于 0.4.0 的版本，需要手动安装一次。
 
-历史 v0.4.0 安装包未提供 Windows Authenticode 发布者签名。本分支的正式发布脚本要求 Authenticode、时间戳和独立的更新签名全部验证通过。本地开发与 PR 冒烟包没有发布者签名。首次安装请核对发布页、数字签名和 SHA-256。通过 Scoop 管理的版本使用 `scoop update aura-translation`。
+本地开发与 PR 冒烟包没有正式发布者签名。正式发布脚本要求 Authenticode、时间戳和独立的更新签名全部验证通过。首次安装请按上方的签名政策核对文件。通过 Scoop 管理的版本使用 `scoop update aura-translation`。
 
 ## 从源码运行
 
