@@ -168,7 +168,7 @@ impl Host {
         use std::sync::atomic::Ordering::Relaxed;
         let id = self
             .next
-            .fetch_update(Relaxed, Relaxed, |v| v.checked_add(1))
+            .try_update(Relaxed, Relaxed, |v| v.checked_add(1))
             .map_err(|_| OFFLINE)?;
         let (sender, mut events) = mpsc::channel(64);
         {
@@ -427,6 +427,16 @@ mod tests {
             message("account")
         );
         worker.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn host_never_wraps_or_reuses_exhausted_request_ids() {
+        let (mut host, queue) = Host::new();
+        *host.next.get_mut() = u32::MAX;
+        assert_eq!(host.call(None, |_| {}).await.unwrap_err(), OFFLINE);
+        assert_eq!(*host.next.get_mut(), u32::MAX);
+        assert!(host.requests.get_mut().unwrap().is_empty());
+        assert!(queue.try_recv().is_err());
     }
 
     #[tokio::test]
