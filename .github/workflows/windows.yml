@@ -50,8 +50,9 @@ jobs:
           npm run build
           if ($LASTEXITCODE) { throw 'Optional frontend failed to build.' }
           node scripts/check-trial-bundle.mjs --enabled
-      - run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
-      - run: cargo clippy --locked --all-targets --all-features --manifest-path src-tauri/Cargo.toml -- -D warnings
+      - run: cargo fmt --all --check --manifest-path src-tauri/Cargo.toml
+      - run: cargo clippy --locked --workspace --all-targets --all-features --manifest-path src-tauri/Cargo.toml -- -D warnings
+      - run: cargo test --locked --lib -p aura-core --manifest-path src-tauri/Cargo.toml
       - run: cargo test --locked --lib --manifest-path src-tauri/Cargo.toml
       - run: cargo test --locked --lib --features guest-trial --manifest-path src-tauri/Cargo.toml guest_
       - run: cargo build --locked --example verify_update --manifest-path src-tauri/Cargo.toml

@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 function frontendBundle() {
-  const root = fileURLToPath(new URL('../build/', import.meta.url));
+  const option = process.argv.indexOf('--frontend');
+  const root = option === -1 ? fileURLToPath(new URL('../build/', import.meta.url)) : process.argv[option + 1];
   const files = readdirSync(root, { recursive: true }).filter(name => name.endsWith('.js'));
   if (!files.length) throw new Error('Missing frontend build');
   return files.map(file => readFileSync(join(root, file), 'utf8')).join('\n');

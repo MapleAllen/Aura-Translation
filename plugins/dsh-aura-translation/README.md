@@ -1,19 +1,23 @@
-# Aura 桌面翻译 · DeepSeek Harness 插件
+# Aura 桌面翻译 · DeepSeek Harness 未签名预览版
 
 在 Harness 中启用插件，直接在 Windows 应用里划词、按快捷键、复制或手动输入。插件内含 Aura 原生桌面组件，提供托盘、指针浮窗、双语编辑窗口、应用规则、翻译方案、词典、术语库和本地历史。用户无需另装 Aura、配置 API Key 或打开聊天会话。
 
-当前提供本机开发预览。开发包未签名，尚未上架公共索引。首次使用需要 Windows WebView2、匹配架构的插件包以及已登录的 DeepSeek Harness 桌面版。目标宿主版本为 0.3.0-rc.2。
+**Windows x64 / ARM64 未签名预览版。** 此插件包含两个未做 Authenticode 签名的原生程序，未使用 SignPath 证书。请先核对来源和提交。无法确认来源或组织策略要求签名时，请勿安装或绕过安全提示。使用前需要 Windows WebView2 和已登录的 DeepSeek Harness 桌面版。验证基线为 0.3.0-rc.2。
 
-## 在「发现」中预览
+## 在「发现」中安装
+
+此预览由项目维护者提供自定义索引，DSH 不会自动添加该源。按 [DSH 官方索引说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md) 添加以下地址。
+
+~~~text
+https://raw.githubusercontent.com/MapleAllen/Aura-Translation/dsh-index/index.json
+~~~
 
 1. 先退出正在运行的独立版 Aura。两个版本共用应用标识和单实例保护。仅关闭设置窗口可能仍会保留托盘进程。
-2. 开发者在仓库根目录按下方步骤生成插件，并启动只读本机预览。复制终端中显示的索引地址。
-3. 在 Harness 的「插件 → 实验性插件」打开「自定义插件索引」，再到「发现 → 添加索引源」粘贴地址。打开「Aura 桌面翻译」，核对本机来源和版本，确认安装并启用。按宿主提示重载或重启。
+2. 在 Harness 的「插件 → 实验性插件」打开「自定义插件索引」，再到「发现 → 添加索引源」粘贴地址。如果索引尚未发布或网络不可达，请稍后重试。
+3. 打开「Aura 桌面翻译（未签名预览版）」，核对来源为 https://github.com/MapleAllen/Aura-Translation 和[对应的完整 Git 提交](https://github.com/MapleAllen/Aura-Translation/tree/dsh-index)。确认后安装并启用，按宿主提示重载或重启。每个包的根目录均有 SHA256SUMS.txt 与 provenance.json，记录文件校验值、源码提交和构建记录。
 4. Aura 打开「服务连接」后，仔细阅读计费提示，选择「允许账号翻译」并确认。「测试连接」仅查询模型目录。「保存并试译示例」会实际调用模型，可跳过。
 5. 在「触发与显示」自行启用划词、复制或快捷键。托盘打开设置，双语窗口可直接输入。退出 Harness 或停用插件后，翻译停止。手动退出 Aura 后，可在 Harness 中重新启用插件。
-6. 安装完成后可以关闭预览并移除临时索引。预览进程只在本机提供该包、索引和 npm 元数据。它不参与翻译。
-
-已有开发包时，也可以在安装了 DSH 命令行的环境中执行 `dsh plugin --profile desktop add <本地插件包的绝对路径.tgz>`，重启 Harness。请保留原始开发包供后续重装。卸载通过 Harness 的插件管理完成，用户数据保留。
+6. 在 Harness 的插件管理中停用或卸载插件。卸载后保留本地用户数据。
 
 ## 账号、数据和权限
 
@@ -34,8 +38,10 @@ node scripts/dsh/market.mjs "<上一步输出的 local-... 目录>"
 
 默认构建本机架构，`-Architecture both` 可在已有两个 MSVC 目标的环境生成双架构包。只复制源码目录缺少原生程序，不能作为插件安装。构建脚本生成带 `-dev.0` 后缀的私有包，内含 `native/win32-<arch>/aura-dsh.exe`。使用单独的 `dsh-companion` Cargo 特性，普通桌面构建不提供此通道。开发脚本不制作安装器、不签名、不发布。
 
+开发包仅用于本机验证。在「发现」中将上一节的公开地址换成本机预览地址，安装完成后可关闭预览并移除临时索引。预览服务只在本机提供该包、索引和 npm 元数据，不参与翻译。
+
 ## 验证与公开分发
 
 - `node --test scripts/dsh/host.test.mjs` 覆盖私有协议、并发、取消和脱敏。
 - 在仓库根目录将 `ELECTRON_RUN_AS_NODE` 临时设为 `1`，使用已安装的 `DeepSeek Harness.exe --expose-internals scripts/dsh/check-runtime.mjs <local-... 目录> --install`。该检查使用宿主自带的市场校验器、Session、流组装器和模拟模型。可选的 `--install` 仅将市场目标安装到开发包旁新建的隔离 profile。完成后恢复原环境变量。
-- [DSH 市场规范](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md)使用索引源。公开分发前需单独审核和签名两个架构的插件专用组件，确认包内含两个原生文件，以正式版本发布完整 npm 组合包。用 `scripts/dsh/market.mjs` 导出的 `marketIndex(packageDir, manifest, 真实发布时间的Unix秒数)` 生成公开索引，托管到可信 HTTPS 地址，再按所选社区索引的要求提交。保留源码清单上的私有标志，避免误发缺少组件的源目录。开发预览地址仅当前机器可用。
+- 双架构公开包由项目的 [DSH 工作流](https://github.com/MapleAllen/Aura-Translation/actions/workflows/dsh.yml) 从主分支构建。未签名预览包固定到 Git 提交，独立于 Windows 安装包和更新通道。参见[发布手册](https://github.com/MapleAllen/Aura-Translation/blob/main/docs/dsh-distribution.md)。

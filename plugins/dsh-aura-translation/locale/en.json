@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Aura Translation",
-    "description": "Translate text in Windows apps using selections, the clipboard or shortcuts. Includes the desktop component. Uses the signed-in Harness account and its DeepSeek Flash balance."
+    "title": "Aura Translation (unsigned preview)",
+    "description": "Unsigned Windows x64 and ARM64 desktop companion. Translate selections, clipboard text or drafts. After consent, DeepSeek Flash uses your signed-in Harness account balance."
   }
 }

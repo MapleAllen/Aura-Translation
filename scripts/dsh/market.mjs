@@ -1,5 +1,5 @@
-// Development-only static preview for the DSH Discover page. This script
-// stays outside the installed plugin and never handles translation requests.
+// Generate the Discover index. Only the development preview opens a local
+// server. Neither mode ships this script or handles translation requests.
 import { createHash } from 'node:crypto'
 import { readFile, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -11,14 +11,22 @@ async function json(file) {
   return JSON.parse(await readFile(file, 'utf8'))
 }
 
-export async function marketIndex(directory, manifest, publishTimestamp, registry) {
+export const repository = 'https://github.com/MapleAllen/Aura-Translation'
+
+export async function marketIndex(directory, manifest, publishTimestamp, { registry, commit }) {
+  if (commit !== undefined) {
+    if (registry || !/^[a-f0-9]{40}$/.test(commit)) throw new Error('Expected a pinned Git package.')
+  } else if (!/^http:\/\/127\.0\.0\.1:\d+\/$/.test(registry)) {
+    throw new Error('Only the local preview may use an npm registry.')
+  }
   const texts = await Promise.all(['en', 'zh'].map(async lang =>
     (await json(join(directory, 'locale', lang + '.json'))).meta))
   const localize = key => ({ en: texts[0][key], zh: texts[1][key] })
   const icon = await readFile(join(directory, 'icon.svg'), 'base64')
   return {
     format: 1,
-    title: registry ? { en: 'Aura local preview', zh: 'Aura 本机预览' } : 'Aura Translation',
+    title: registry ? { en: 'Aura local preview', zh: 'Aura 本机预览' } :
+      { en: 'Aura Translation · unsigned preview', zh: 'Aura Translation · 未签名预览版' },
     plugins: [{
       name: manifest.name,
       title: localize('title'),
@@ -31,7 +39,7 @@ export async function marketIndex(directory, manifest, publishTimestamp, registr
       versions: [{
         version: manifest.version,
         publishTimestamp,
-        source: registry ? { type: 'npm', registry } : { type: 'npm' },
+        source: registry ? { type: 'npm', registry } : { type: 'git', url: repository, commit },
         engines: manifest.engines,
       }],
     }],
@@ -68,7 +76,7 @@ export async function preview(stage, port = 0) {
   await once(server, 'listening')
   try {
     const registry = 'http://127.0.0.1:' + server.address().port + '/'
-    const index = await marketIndex(directory, manifest, timestamp, registry)
+    const index = await marketIndex(directory, manifest, timestamp, { registry })
     const metadata = { ...manifest, dist: { tarball: registry + file, integrity } }
     const document = value => Buffer.from(JSON.stringify(value))
     files.set('/index.json', document(index))

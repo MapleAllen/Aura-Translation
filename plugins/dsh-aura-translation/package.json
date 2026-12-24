@@ -1,8 +1,8 @@
 {
   "name": "dsh-aura-translation",
   "private": true,
-  "version": "0.1.0",
-  "description": "Aura Translation for Windows. Translate selections, clipboard text and drafts with the signed-in Harness account.",
+  "version": "0.1.0-preview.1",
+  "description": "Unsigned Windows preview of Aura Translation for DeepSeek Harness. Includes x64 and ARM64 desktop components. Translation uses the signed-in account balance.",
   "author": "MapleAllen",
   "license": "MIT",
   "type": "module",
@@ -31,7 +31,9 @@
     "locale",
     "native",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "provenance.json",
+    "SHA256SUMS.txt"
   ],
   "os": [
     "win32"

@@ -8,7 +8,8 @@ import { once } from 'node:events'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdir, mkdtemp, readFile } from 'node:fs/promises'
-import { preview } from './market.mjs'
+import { preview, repository } from './market.mjs'
+import { inspectPreview } from './package.mjs'
 
 const stage = resolve(process.argv[2])
 const anchor = pathToFileURL(join(dirname(process.execPath), 'resources', 'app.asar', 'dsh', 'package.json'))
@@ -22,26 +23,41 @@ registerHooks({
   },
 })
 const { marketInstallTarget, parseMarketIndex } = await import('@deepseek-ai/dsh-plugin-market-index')
-const { createHarnessAdapter } = await import(pathToFileURL(join(stage, 'package/flash.js')))
-const { connect } = await import(pathToFileURL(join(stage, 'package/host.js')))
-const plugin = await import(pathToFileURL(join(stage, 'package/index.js')))
-assert.equal(plugin.name, 'aura-translation')
-const { server, url, registry } = await preview(stage)
+const publicAt = process.argv.indexOf('--public')
+const published = publicAt > 0
+const [expectedCommit, source, run] = published ? process.argv.slice(publicAt + 1) : []
+if (published) assert.match(expectedCommit, /^[a-f0-9]{40}$/)
+await mkdir(stage, { recursive: true })
+let directory = join(stage, 'package')
+const { server, url, registry } = published ? {
+  url: 'https://raw.githubusercontent.com/MapleAllen/Aura-Translation/dsh-index/index.json',
+} : await preview(stage)
 try {
-  const index = parseMarketIndex(await (await fetch(url)).json(), url)
+  const response = await fetch(url, { redirect: 'error' })
+  assert.equal(response.status, 200)
+  const index = parseMarketIndex(await response.json(), url)
   const entry = index.plugins[0]
-  const target = marketInstallTarget(entry.name, entry.versions[0])
-  assert.equal(target.registry, registry)
-  assert.equal(target.spec, entry.name + '@' + entry.versions[0].version)
-  const metadata = await (await fetch(registry + entry.name)).json()
-  const dist = metadata.versions[entry.versions[0].version].dist
-  const head = await fetch(dist.tarball, { method: 'HEAD' })
-  assert.equal(head.status, 200)
-  assert.ok(Number(head.headers.get('content-length')) > 0)
-  assert.equal((await fetch(registry + 'package.json')).status, 404)
-  assert.equal((await fetch(url, { method: 'POST' })).status, 404)
-  console.log('DSH market schema and local tarball route passed')
-  if (process.argv.includes('--install')) {
+  const latest = entry.versions[0]
+  const target = marketInstallTarget(entry.name, latest)
+  assert.equal(entry.name, 'dsh-aura-translation')
+  if (published) {
+    assert.equal(target.spec, 'git+' + repository + '.git#' + expectedCommit)
+    assert.match(latest.version, /-preview\.[1-9]\d*$/)
+    assert.equal(target.registry, undefined)
+    console.log('DSH accepted the public index and pinned Git target', target.spec)
+  } else {
+    assert.equal(target.registry, registry)
+    assert.equal(target.spec, entry.name + '@' + entry.versions[0].version)
+    const metadata = await (await fetch(registry + entry.name)).json()
+    const dist = metadata.versions[entry.versions[0].version].dist
+    const head = await fetch(dist.tarball, { method: 'HEAD' })
+    assert.equal(head.status, 200)
+    assert.ok(Number(head.headers.get('content-length')) > 0)
+    assert.equal((await fetch(registry + 'package.json')).status, 404)
+    assert.equal((await fetch(url, { method: 'POST' })).status, 404)
+    console.log('DSH market schema and local tarball route passed')
+  }
+  if (published || process.argv.includes('--install')) {
     // Keep all pnpm state and the newly-created test profile inside the stage.
     const home = await mkdtemp(join(stage, 'check-'))
     const env = {
@@ -49,25 +65,36 @@ try {
       USERPROFILE: home, HOME: home, APPDATA: join(home, 'roaming'), LOCALAPPDATA: join(home, 'local'),
       TEMP: home, TMP: home, CI: 'true', PATH: process.env.PATH,
       WINDIR: process.env.WINDIR, SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec,
-      npm_config_registry: registry, npm_config_userconfig: join(home, '.npmrc'),
+      GIT_TERMINAL_PROMPT: '0', npm_config_userconfig: join(home, '.npmrc'),
       npm_config_fetch_retries: '0', npm_config_store_dir: join(home, 'store'),
     }
+    if (registry) env.npm_config_registry = registry
     const profile = 'aura-check-' + home.split('check-').at(-1).toLowerCase()
     await mkdir(env.DSH_HOME)
     const cli = runtime.resolve('@deepseek-ai/dsh-desktop-host').replace(/index\.js$/, 'cli.js')
     await promisify(execFile)(process.execPath, ['--expose-internals', cli, 'plugin', '--profile', profile,
-      'add', target.spec, '--registry', registry], { env, cwd: home, windowsHide: true, timeout: 90_000 })
+      'add', target.spec, ...(registry ? ['--registry', registry] : [])], { env, cwd: home, windowsHide: true, timeout: 180_000 })
     const dir = join(env.DSH_HOME, 'profiles', profile)
     const installed = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'))
     assert.ok(installed.dsh.profile.bundles.includes(entry.name))
-    const installedEntry = join(dir, 'node_modules', entry.name, 'index.js')
-    assert.equal((await import(pathToFileURL(installedEntry))).name, 'aura-translation')
+    directory = join(dir, 'node_modules', entry.name)
+    if (published) {
+      const { manifest } = await inspectPreview(directory, { source, run })
+      assert.equal(manifest.version, latest.version)
+      console.log('Verified installed code, preview origin and checksums for both Windows architectures')
+    }
     console.log('Installed the Discover target into an isolated DSH profile')
   }
 } finally {
-  server.close()
-  await once(server, 'close')
+  if (server) {
+    server.close()
+    await once(server, 'close')
+  }
 }
+
+const { createHarnessAdapter } = await import(pathToFileURL(join(directory, 'flash.js')))
+const plugin = await import(pathToFileURL(join(directory, 'index.js')))
+assert.equal(plugin.name, 'aura-translation')
 
 const request = { type: 'translate', text: 'Cat 🐈', instruction: 'Translate into Chinese.\nUse this glossary:\nCat=猫' }
 const provider = 'deepseek-account'
@@ -136,31 +163,34 @@ assert.equal(watching, 0)
 assert.equal(calls, 2)
 console.log('DSH in-memory sessions, block assembly, Flash-only dispatch and failure boundaries passed')
 
-finish = 'stop'
-const child = spawn(join(stage, 'package/native/win32-' + process.arch + '/aura-dsh.exe'),
-  ['--aura-companion', '--check-host-pipes'], { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'], timeout: 25_000 })
-const exit = once(child, 'close')
-const types = []
-const warnings = []
-const close = connect(child, {
-  id: adapter.id,
-  probe(signal) {
-    types.push('probe')
-    return adapter.probe(signal)
-  },
-  translate(message, signal, emit) {
-    types.push('translate')
-    assert.equal(message.text, 'Hello, world!')
-    assert.match(message.instruction, /Chinese/)
-    request.text = message.text
-    request.instruction = message.instruction
-    return adapter.translate(message, signal, emit)
-  },
-}, code => warnings.push(code))
-const [exitCode] = await exit
-await close()
-assert.deepEqual(warnings, [])
-assert.equal(exitCode, 0)
-assert.deepEqual(types, ['probe', 'translate'])
-assert.equal(calls, 3)
-console.log('Bundled Windows child -> private pipes -> DSH test adapter -> native sample passed')
+if (!published) {
+  const { connect } = await import(pathToFileURL(join(directory, 'host.js')))
+  finish = 'stop'
+  const child = spawn(join(directory, 'native/win32-' + process.arch + '/aura-dsh.exe'),
+    ['--aura-companion', '--check-host-pipes'], { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'], timeout: 25_000 })
+  const exit = once(child, 'close')
+  const types = []
+  const warnings = []
+  const close = connect(child, {
+    id: adapter.id,
+    probe(signal) {
+      types.push('probe')
+      return adapter.probe(signal)
+    },
+    translate(message, signal, emit) {
+      types.push('translate')
+      assert.equal(message.text, 'Hello, world!')
+      assert.match(message.instruction, /Chinese/)
+      request.text = message.text
+      request.instruction = message.instruction
+      return adapter.translate(message, signal, emit)
+    },
+  }, code => warnings.push(code))
+  const [exitCode] = await exit
+  await close()
+  assert.deepEqual(warnings, [])
+  assert.equal(exitCode, 0)
+  assert.deepEqual(types, ['probe', 'translate'])
+  assert.equal(calls, 3)
+  console.log('Bundled Windows child -> private pipes -> DSH test adapter -> native sample passed')
+}
