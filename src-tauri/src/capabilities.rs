@@ -18,6 +18,15 @@ pub struct SystemCapabilities {
     pub scoop: bool,
 }
 
+/// The DSH build cannot start outside its parent plugin. Ordinary builds
+/// neither read inherited pipes nor offer the Harness account as a provider.
+pub(crate) fn harness_managed() -> bool {
+    #[cfg(feature = "dsh-companion")]
+    return crate::dsh::attached();
+    #[cfg(not(feature = "dsh-companion"))]
+    false
+}
+
 pub(crate) fn scoop_managed() -> bool {
     static SCOOP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *SCOOP.get_or_init(|| {
@@ -62,7 +71,8 @@ pub fn get_system_capabilities() -> SystemCapabilities {
         updater: cfg!(all(
             windows,
             any(target_arch = "x86_64", target_arch = "aarch64")
-        )) && !scoop_managed(),
+        )) && !scoop_managed()
+            && !harness_managed(),
         backup: cfg!(windows),
         scoop: scoop_managed(),
     }

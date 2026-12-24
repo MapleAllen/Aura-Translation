@@ -163,6 +163,20 @@ pub fn local(url: &url::Url) -> bool {
     }
 }
 pub fn validate(prefs: &Preferences, provider: &Provider, base: &str) -> Result<(), String> {
+    #[cfg(feature = "dsh-companion")]
+    if crate::dsh::attached() || provider == &Provider::Dsh {
+        if prefs.local_only {
+            return Err("仅在本机翻译已阻止此服务".into());
+        }
+        return if crate::dsh::attached()
+            && provider == &Provider::Dsh
+            && base == crate::dsh::ENDPOINT
+        {
+            Ok(())
+        } else {
+            Err("插件版仅支持 Harness 账号的 DeepSeek Flash 模型。".into())
+        };
+    }
     if provider == &Provider::Mcp && base.starts_with("stdio:") {
         if prefs.local_only {
             return Err("仅在本机翻译已阻止未经核实的工具".into());
@@ -286,6 +300,10 @@ pub fn validate_model(prefs: &Preferences, model: &str) -> Result<(), String> {
 
 pub fn validate_service(config: &AppConfig) -> Result<(), String> {
     validate(&config.desktop, &config.provider, &config.api_base_url)?;
+    #[cfg(feature = "dsh-companion")]
+    if config.provider == Provider::Dsh {
+        return crate::dsh::validate(config);
+    }
     if config.provider == Provider::Mcp
         && (config.recipe.approved != config.api_base_url
             || config
@@ -333,6 +351,11 @@ pub(crate) async fn discover(
     config.desktop.local_only |= saved.desktop.local_only;
     crate::secrets::check_destination(&config, saved)?;
     validate_service(&config)?;
+    #[cfg(feature = "dsh-companion")]
+    if config.provider == Provider::Dsh {
+        crate::dsh::probe().await?;
+        return Ok(config.provider.default_models());
+    }
     config.desktop.proxy.clone_from(&saved.desktop.proxy);
     let client = crate::network::Clients::default().for_service(&config)?;
     if config.provider == Provider::Mcp {

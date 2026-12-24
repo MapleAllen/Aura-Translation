@@ -2,6 +2,8 @@
 
 一款本地优先的桌面翻译工具。选中文字，在指针旁查看译文。需要修改原文或对照阅读时，切换到独立双语窗口。
 
+Windows 还提供[DeepSeek Harness 插件开发版](plugins/dsh-aura-translation/README.md)。插件自带 Aura 桌面组件，从 Harness 启动托盘、划词、快捷键、浮窗和双语窗口。用户授权后通过已登录账号调用 Flash，按账号计费。开发包支持本机「发现」预览，尚未公开上架。
+
 [下载 Windows 稳定版](https://github.com/MapleAllen/Aura-Translation/releases/latest) · [发布记录](https://github.com/MapleAllen/Aura-Translation/releases) · [Code signing policy](CODE_SIGNING_POLICY.md) · [反馈问题](https://github.com/MapleAllen/Aura-Translation/issues)
 
 本分支正在验证 `1.0.0-rc.1`。公开稳定版以发布页为准。候选版需要单独安装，稳定版的检查更新不会推送 RC。未签名测试包仅供隔离验证。

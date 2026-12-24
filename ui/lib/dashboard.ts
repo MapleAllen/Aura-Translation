@@ -50,6 +50,7 @@ export function isLocal(url: string) {
   }
 }
 export function validAddress(config: Pick<AppConfig, 'provider' | 'api_base_url'>) {
+  if (config.provider === 'dsh') return config.api_base_url === 'dsh://deepseek-account';
   const address = config.api_base_url.trim();
   if (config.provider === 'mcp' && address.startsWith('stdio:'))
     return !!address.slice(6).trim() && !/[\u0000-\u001f\u007f]/.test(address);
@@ -86,6 +87,7 @@ export function serviceSummary(config: Pick<Draft, 'provider' | 'api_base_url' |
   const name = {
     ollama: 'Ollama',
     deepseek: 'DeepSeek',
+    dsh: 'DeepSeek Harness',
     openrouter: 'OpenRouter',
     compatible: tr('兼容接口'),
     mcp: 'MCP',
@@ -98,6 +100,7 @@ export function serviceSummary(config: Pick<Draft, 'provider' | 'api_base_url' |
 }
 
 export function destination(url: string) {
+  if (url === 'dsh://deepseek-account') return 'DeepSeek Harness';
   if (url.startsWith('stdio:')) return url;
   try {
     const u = new URL(url);

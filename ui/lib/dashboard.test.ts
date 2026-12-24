@@ -3,6 +3,19 @@ import { asDraft, mergeDraft, termError, endpoint, serviceSummary, validAddress 
 import { createDefaultAppConfig } from './appConfig';
 
 describe('desktop drafts', () => {
+  it('accepts only the fixed Harness destination and respects local-only mode', () => {
+    const config = asDraft(createDefaultAppConfig());
+    config.provider = 'dsh';
+    config.api_base_url = 'dsh://deepseek-account';
+    config.model = 'deepseek-flash';
+    expect(validAddress(config)).toBe(true);
+    expect(serviceSummary(config).name).toBe('DeepSeek Harness');
+    config.desktop.local_only = true;
+    expect(serviceSummary(config).scope).toBe('仅本机策略已阻止');
+    for (const api_base_url of ['http://127.0.0.1:8000', 'dsh://other', 'dsh://deepseek-account?q=1']) {
+      expect(validAddress({ ...config, api_base_url })).toBe(false);
+    }
+  });
   it('keeps independent rule, recipe and global edits without mutating their snapshots', () => {
     const base = asDraft(createDefaultAppConfig()),
       draft = asDraft(base),

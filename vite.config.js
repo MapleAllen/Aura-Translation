@@ -14,7 +14,12 @@ export default defineConfig(async () => ({
     tailwindcss(),
     sveltekit({
       // Tauri serves a static SPA, with no server-side rendering at runtime.
-      adapter: adapter({ fallback: "index.html" }),
+      adapter: adapter({
+        fallback: "index.html",
+        ...(process.env.AURA_DSH_BUILD === "1"
+          ? { pages: "artifacts/dsh/web", assets: "artifacts/dsh/web" }
+          : {}),
+      }),
       preprocess: vitePreprocess(),
       files: { src: "ui" },
     }),

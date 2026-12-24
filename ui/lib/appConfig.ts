@@ -1,4 +1,4 @@
-export type Provider = 'deepseek' | 'openrouter' | 'ollama' | 'compatible' | 'mcp';
+export type Provider = 'deepseek' | 'openrouter' | 'ollama' | 'compatible' | 'mcp' | 'dsh';
 export type ApiKeyStorage = 'system' | 'plaintext_fallback' | 'legacy_plaintext';
 
 export type WindowPlacement = {

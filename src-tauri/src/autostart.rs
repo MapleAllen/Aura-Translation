@@ -16,6 +16,9 @@ fn failure(_: std::io::Error) -> String {
 
 #[tauri::command]
 pub(crate) fn get_autostart() -> Result<LoginItem, String> {
+    if crate::capabilities::harness_managed() {
+        return Ok(LoginItem::default());
+    }
     #[cfg(windows)]
     return platform::current().map_err(failure);
     #[cfg(not(windows))]
@@ -30,6 +33,9 @@ pub(crate) fn get_autostart() -> Result<LoginItem, String> {
 
 #[tauri::command]
 pub fn set_autostart(window: WebviewWindow, enabled: bool) -> Result<(), String> {
+    if crate::capabilities::harness_managed() {
+        return Err("请在 DeepSeek Harness 中管理 Aura 插件。".into());
+    }
     if crate::capabilities::scoop_managed() {
         return Err("请通过 Windows 启动文件夹管理 Scoop 快捷方式。".into());
     }

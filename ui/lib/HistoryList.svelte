@@ -109,6 +109,8 @@
     switch (provider) {
       case 'deepseek':
         return 'DeepSeek';
+      case 'dsh':
+        return 'DeepSeek Harness';
       case 'openrouter':
         return 'OpenRouter';
       case 'ollama':

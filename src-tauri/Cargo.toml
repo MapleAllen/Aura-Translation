@@ -17,6 +17,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 default = []
 guest-trial = []
+dsh-companion = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

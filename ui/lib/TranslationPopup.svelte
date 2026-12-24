@@ -70,6 +70,7 @@
 
   const guest = $derived(guestTrialEnabled && requestedGuest);
   const providerLabel: Record<Provider, string> = {
+    dsh: 'DeepSeek Harness',
     deepseek: 'DeepSeek', openrouter: 'OpenRouter', ollama: 'Ollama', compatible: tr('兼容接口'), mcp: 'MCP',
   };
   const language = (code: string) => languageLabel(code);

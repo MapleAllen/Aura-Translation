@@ -62,7 +62,12 @@ pub fn build_runtime_status(config: &AppConfig) -> RuntimeStatus {
         },
         RuntimeChecklistItem {
             code: "base_url".to_string(),
-            label: tr("API 地址已配置").to_string(),
+            label: tr(if crate::capabilities::harness_managed() {
+                "由 Harness 管理连接"
+            } else {
+                "API 地址已配置"
+            })
+            .to_string(),
             ok: has_base_url(config) && crate::desktop::validate_service(config).is_ok(),
         },
         RuntimeChecklistItem {
@@ -78,7 +83,9 @@ pub fn build_runtime_status(config: &AppConfig) -> RuntimeStatus {
         },
         RuntimeChecklistItem {
             code: "api_key".to_string(),
-            label: if requires_api_key(&config.provider) {
+            label: if crate::capabilities::harness_managed() {
+                tr("使用 Harness 登录状态").to_string()
+            } else if requires_api_key(&config.provider) {
                 tr("API Key 已保存").to_string()
             } else {
                 tr("API Key 可选").to_string()
@@ -126,6 +133,16 @@ pub fn build_runtime_status(config: &AppConfig) -> RuntimeStatus {
 pub async fn probe_provider(client: &Client, config: &AppConfig) -> ProviderProbeResult {
     if let Err(message) = crate::desktop::validate_service(config) {
         return ProviderProbeResult { ok: false, message };
+    }
+    #[cfg(feature = "dsh-companion")]
+    if config.provider == Provider::Dsh {
+        let result = crate::dsh::probe().await;
+        return ProviderProbeResult {
+            ok: result.is_ok(),
+            message: result
+                .err()
+                .unwrap_or_else(|| "账号可使用 DeepSeek Flash，未发送翻译请求。".into()),
+        };
     }
     if config.provider == Provider::Mcp {
         let result = crate::translate::translate_setup_sample(client, config).await;
@@ -319,6 +336,8 @@ fn provider_label(provider: &Provider) -> &'static str {
         Provider::Ollama => "Ollama",
         Provider::Compatible => "兼容服务",
         Provider::Mcp => "MCP",
+        #[cfg(feature = "dsh-companion")]
+        Provider::Dsh => "DeepSeek Harness",
     }
 }
 

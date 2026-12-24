@@ -138,7 +138,7 @@ export function shouldShowPlaintextApiKeyWarning(
   provider: Provider,
   storage: ApiKeyStorage,
 ) {
-  return provider !== 'ollama' && storage !== 'system';
+  return provider !== 'ollama' && provider !== 'dsh' && storage !== 'system';
 }
 
 export function usesSystemCredentialStorage(storage: ApiKeyStorage) {
