@@ -58,7 +58,17 @@ test('cancel, overload and shutdown stop work without delivering stale chunks', 
   assert.equal(signals[1].aborted, false)
   await dispose()
   assert.ok(signals.every(signal => signal.aborted))
-  assert.deepEqual(replies, [{ id: 5, type: 'error', code: 'busy' }])
+  assert.deepEqual(replies, [{ id: 5, type: 'error', code: 'busy' }, { type: 'shutdown' }])
+})
+
+test('disposal requests graceful shutdown once and missing WebView2 fails before requests', async () => {
+  const session = mockChild(assert.fail)
+  await Promise.all([session.dispose(), session.dispose()])
+  assert.deepEqual(session.replies, [{ type: 'shutdown' }])
+  const unavailable = mockChild(assert.fail, { type: 'unavailable', protocol: 2, host: 'fixture', code: 'webview' })
+  await unavailable.dispose()
+  assert.deepEqual(unavailable.warnings, ['webview'])
+  assert.deepEqual(unavailable.replies, [])
 })
 
 test('remote errors stay private and unsupported IPC closes the connection', async () => {

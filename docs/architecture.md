@@ -33,4 +33,4 @@ npm test -- ui/lib/translationCore.test.ts ui/lib/dashboard.test.ts
 4. 由宿主在启用插件时调用 `startCompanion(import.meta.url, adapter, warn)`，在停用时等待返回的清理函数。构建时把 SDK 复制进包内，通过 `#aura-host` 本地解析，并将对应程序放入 `native/win32-<arch>/aura-<id>.exe`。禁止运行时下载可执行文件。
 5. 增加契约测试、隔离安装验证和独立的发布入口。账号计费与隐私文案必须与实际服务一致。普通桌面版本默认无宿主管道。
 
-协议版本 2 使用子进程继承的标准输入输出，每行一个 UTF-8 JSON 对象。父进程发送 `hello`，子进程返回 `ready`，双方都核对版本和宿主标识。该握手只验证兼容性，信任边界仍是用户安装的插件和本机进程。请求只允许 `probe`、`translate` 和 `cancel`，响应仅含增量、用量或固定错误码。每帧上限 2 MiB，同时最多 4 个请求。管道关闭会清理未完成请求并退出子进程。
+协议版本 2 使用子进程继承的标准输入输出，每行一个 UTF-8 JSON 对象。父进程发送 `hello`，子进程返回 `ready`，双方都核对版本和宿主标识。该握手只验证兼容性，信任边界仍是用户安装的插件和本机进程。请求只允许 `probe`、`translate` 和 `cancel`，响应仅含增量、用量或固定错误码。每帧上限 2 MiB，同时最多 4 个请求。停用插件时父进程发送独立的 `shutdown` 控制消息，然后关闭输入端。父进程意外退出时由管道 EOF 触发同样的清理。若找不到 WebView2，子进程会在初始化前报告 `unavailable` 并退出。
