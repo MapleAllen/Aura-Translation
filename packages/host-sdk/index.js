@@ -65,7 +65,7 @@ export function connect(child, adapter, warn) {
     })
   })
 
-  function stop(reason) {
+  function stop(reason, graceful = false) {
     if (closed) return
     closed = true
     clearTimeout(startup)
@@ -73,7 +73,10 @@ export function connect(child, adapter, warn) {
     for (const call of active.values()) call.abort()
     active.clear()
     pending = Buffer.alloc(0)
-    if (!child.stdin.destroyed) child.stdin.end()
+    // Request exit explicitly. EOF still handles an unexpected host crash.
+    if (!child.stdin.destroyed) {
+      child.stdin.end(graceful && ready && child.stdin.writable ? '{"type":"shutdown"}\n' : undefined)
+    }
     if (child.pid && child.exitCode === null && !child.signalCode) {
       killTimer = setTimeout(() => child.kill(), 3000)
       killTimer.unref()
@@ -135,6 +138,8 @@ export function connect(child, adapter, warn) {
     let msg
     try { msg = JSON.parse(line.toString('utf8')) } catch { return stop('protocol') }
     if (!ready) {
+      if (msg?.type === 'unavailable' && msg.protocol === protocol && msg.host === adapter.id &&
+          msg.code === 'webview' && Object.keys(msg).length === 4) return stop('webview')
       if (msg?.type !== 'ready' || msg.protocol !== protocol || msg.host !== adapter.id || Object.keys(msg).length !== 3) return stop('protocol')
       clearTimeout(startup)
       ready = true
@@ -182,7 +187,7 @@ export function connect(child, adapter, warn) {
   })
   send({ type: 'hello', protocol, host: adapter.id })
   return async () => {
-    stop()
+    stop(undefined, true)
     await exited
   }
 }

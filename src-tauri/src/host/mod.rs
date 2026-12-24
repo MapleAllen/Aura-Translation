@@ -57,6 +57,7 @@ enum Event {
         protocol: u8,
         host: String,
     },
+    Shutdown {},
     Delta {
         id: u32,
         text: String,
@@ -150,7 +151,7 @@ impl Host {
             match &event {
                 Event::Delta { id, .. } => pending.get(id).cloned(),
                 Event::Done { id, .. } | Event::Error { id, .. } => pending.remove(id),
-                Event::Hello { .. } => return false,
+                Event::Hello { .. } | Event::Shutdown {} => return false,
             }
         };
         // Late frames from an abandoned window cannot reach another request.
@@ -215,10 +216,24 @@ fn accepts(event: Option<Event>) -> bool {
 }
 
 pub(crate) fn handshake() -> bool {
-    std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--aura-companion"))
-        && !io::stdin().is_terminal()
-        && !io::stdout().is_terminal()
-        && accepts(read_event(&mut io::stdin().lock()))
+    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("--aura-companion"))
+        || io::stdin().is_terminal()
+        || io::stdout().is_terminal()
+        || !accepts(read_event(&mut io::stdin().lock()))
+    {
+        return false;
+    }
+    // A missing runtime can open a blocking native dialog in production.
+    // Tell the parent before it receives ready or the app opens any data.
+    #[cfg(windows)]
+    if tauri::webview_version().is_err() {
+        let failure = serde_json::json!({
+            "type": "unavailable", "protocol": PROTOCOL, "host": PROFILE.id, "code": "webview"
+        });
+        let _ = writeln!(io::stdout(), "{failure}");
+        return false;
+    }
+    true
 }
 
 pub(crate) fn attach(disconnected: impl Fn() + Clone + Send + 'static) -> io::Result<()> {
@@ -229,8 +244,8 @@ pub(crate) fn attach(disconnected: impl Fn() + Clone + Send + 'static) -> io::Re
     std::thread::Builder::new()
         .name("aura-host-send".into())
         .spawn(move || {
-            let mut writer = io::stdout().lock();
             for line in output {
+                let mut writer = io::stdout().lock();
                 if writer
                     .write_all(&line)
                     .and_then(|_| writer.flush())
@@ -250,6 +265,7 @@ pub(crate) fn attach(disconnected: impl Fn() + Clone + Send + 'static) -> io::Re
                     break;
                 }
             }
+            drop(input);
             host.requests.lock().unwrap().clear();
             disconnected();
         })?;
@@ -346,6 +362,16 @@ mod tests {
         config.model = "deepseek-pro".into();
         assert!(validate(&config).is_err());
         assert!(crate::translate::provider_headers(&Provider::Host, "").is_err());
+    }
+
+    #[test]
+    fn host_shutdown_ends_the_reader_even_while_the_pipe_is_open() {
+        let (host, _) = Host::new();
+        let mut input = &b"{\"type\":\"shutdown\"}\n{\"type\":\"done\",\"id\":1}\n"[..];
+        let event = read_event(&mut input).unwrap();
+        assert!(matches!(event, Event::Shutdown {}));
+        assert!(!host.deliver(event));
+        assert!(!input.is_empty());
     }
 
     #[test]

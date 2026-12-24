@@ -11,8 +11,8 @@ Windows 独立版与 DSH 插件使用同一份[翻译与界面代码](architectu
 ## 从源码到可安装包
 
 1. 在 `plugins/dsh-aura-translation/package.json` 设置递增的 `X.Y.Z-preview.N`，保留 `private: true`。核对中英文未签名提示、计费说明与 DSH 版本范围。无需修改桌面版版本号。
-2. 通过 PR 审查并合并。插件的 `verify` 检查宿主协议、界面、原生适配和隔离的 Git 发布测试。PR 跳过预览包生产。独立版仍执行自己的 Windows 检查。
-3. 相关改动合入主分支后，[DSH plugin](https://github.com/MapleAllen/Aura-Translation/actions/workflows/dsh.yml) 在无签名密钥的 GitHub 托管 Windows 环境构建 x64 与 ARM64。原生组件须满足架构、产品版本、宿主标记、未签名和无游客试译要求。x64 在临时机器上启动并检查断开管道后正常退出。ARM64 交叉构建，另需真机体验验证。
+2. 通过 PR 审查并合并。插件的 `verify` 检查宿主协议、界面、原生适配和隔离的 Git 发布测试。PR 在临时 Windows 机器上使用真实 WebView2 运行 x64 调试组件，等设置页报告就绪后检查正常退出，跳过预览包生产。独立版仍执行自己的 Windows 检查。
+3. 相关改动合入主分支后，[DSH plugin](https://github.com/MapleAllen/Aura-Translation/actions/workflows/dsh.yml) 在无签名密钥的 GitHub 托管 Windows 环境构建 x64 与 ARM64。原生组件须满足架构、产品版本、宿主标记、未签名和无游客试译要求。x64 在临时机器上检查 WebView2，启动发布构建并验证设置页就绪、空闲时无模型请求和停用后正常退出。仅当临时机器缺少运行时时，工作流会验证并执行微软签名的 WebView2 引导程序。ARM64 交叉构建，另需真机体验验证。
 4. 组包作业将 SDK 放入插件根目录，写入 `provenance.json` 和 `SHA256SUMS.txt`。审核成功运行的 `dsh-unsigned-preview` 产物和源码提交。产物保留 14 天。若已过期，可从当前主分支手动运行同一构建工作流。
 5. 维护者在 [Publish unsigned DSH preview](https://github.com/MapleAllen/Aura-Translation/actions/workflows/dsh-publish.yml) 选择 `main` 并填写构建运行编号 `build_id`。默认 `check-only` 只检查来源。明确选择 `publish-unsigned-preview` 后，独立的发布作业才取得 `contents: write`，使用 GitHub 自动提供的工作流令牌，不需要 npm、SignPath 或 Windows 发布环境凭据。
 6. 发布作业核对仓库、工作流、分支、运行状态、当前源码提交、包内文件清单和校验值。在不运行产物代码的前提下，以一次原子 Git 推送追加包与索引。拒绝过期源码、重复或倒退版本、分支不一致和非快进更新。仅有 `dsh-packages`、`dsh-index` 两个发布目标。

@@ -2,7 +2,7 @@
 
 在 Harness 中启用插件，直接在 Windows 应用里划词、按快捷键、复制或手动输入。插件内含 Aura 原生桌面组件，提供托盘、指针浮窗、双语编辑窗口、应用规则、翻译方案、词典、术语库和本地历史。用户无需另装 Aura、配置 API Key 或打开聊天会话。
 
-**Windows x64 / ARM64 未签名预览版。** 此插件包含两个未做 Authenticode 签名的原生程序，未使用 SignPath 证书。请先核对来源和提交。无法确认来源或组织策略要求签名时，请勿安装或绕过安全提示。使用前需要 Windows WebView2 和已登录的 DeepSeek Harness 桌面版。验证基线为 0.3.0-rc.2。
+**Windows x64 / ARM64 未签名预览版。** 此插件包含两个未做 Authenticode 签名的原生程序，未使用 SignPath 证书。请先核对来源和提交。无法确认来源或组织策略要求签名时，请勿安装或绕过安全提示。使用前需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) 和已登录的 DeepSeek Harness 桌面版。缺少运行时时请从微软安装后重新启用插件。验证基线为 0.3.0-rc.2。
 
 ## 在「发现」中安装
 

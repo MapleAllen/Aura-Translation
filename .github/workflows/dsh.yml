@@ -44,6 +44,20 @@ jobs:
       - run: node --test scripts/dsh/*.test.mjs
       - run: npm test -- ui/lib/SettingsPanel.test.ts ui/lib/dashboard.test.ts -t "Harness|registered hosts"
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --features dsh-companion host::tests
+      - name: Exercise the debug companion and real WebView2 before merge
+        if: github.event_name == 'pull_request'
+        env:
+          AURA_DISPOSABLE_RUNNER: ${{ runner.environment }}
+          AURA_DSH_BUILD: '1'
+          VITE_AURA_GUEST_TRIAL: '0'
+          TAURI_CONFIG: '{"build":{"devUrl":null,"frontendDist":"../artifacts/dsh/web"}}'
+        run: |
+          ./scripts/dsh/ensure-webview2.ps1
+          node node_modules/vite/bin/vite.js build --mode development
+          if ($LASTEXITCODE) { throw "DSH assets failed to build." }
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --bin aura-translation --no-default-features --features dsh-companion,tauri/custom-protocol
+          if ($LASTEXITCODE) { throw "DSH debug companion failed to build." }
+          node scripts/dsh/smoke-child.mjs --debug
 
   build:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -73,7 +87,9 @@ jobs:
         if: matrix.arch == 'x64'
         env:
           AURA_DISPOSABLE_RUNNER: ${{ runner.environment }}
-        run: node scripts/dsh/smoke-child.mjs
+        run: |
+          ./scripts/dsh/ensure-webview2.ps1
+          node scripts/dsh/smoke-child.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: dsh-native-${{ matrix.arch }}
