@@ -1,3 +1,4 @@
+import { glossaryIssue } from '@aura/translation-core';
 import { tr } from './i18n.svelte';
 import {
   cloneAppConfig,
@@ -123,16 +124,9 @@ export function endpoint(config: AppConfig) {
 }
 
 export function termError(terms: string) {
-  const seen = new Map<string, string>();
-  for (const line of terms.split('\n')) {
-    if (!line.trim()) continue;
-    const i = line.includes('=') ? line.indexOf('=') : line.indexOf('→');
-    const key = line.slice(0, i).trim().toLowerCase();
-    const value = line.slice(i + 1).trim();
-    if (i < 1 || !key || !value) return tr('请按「原词 = 译词」逐行填写术语。');
-    if (seen.has(key) && seen.get(key) !== value) return tr('同一术语有多个译法，请保留一个。');
-    seen.set(key, value);
-  }
+  const issue = glossaryIssue(terms);
+  if (issue === 'format') return tr('请按「原词 = 译词」逐行填写术语。');
+  if (issue === 'conflict') return tr('同一术语有多个译法，请保留一个。');
   return '';
 }
 
