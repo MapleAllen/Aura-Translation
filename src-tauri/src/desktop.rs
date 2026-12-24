@@ -14,6 +14,7 @@ pub struct Rule {
 #[serde(default)]
 pub struct Preferences {
     pub version: u8,
+    pub language: String,
     pub mode: String,
     pub selection: String,
     pub modifier: String,
@@ -23,6 +24,7 @@ pub struct Preferences {
     pub face: String,
     pub dictionary: bool,
     pub local_only: bool,
+    pub proxy: crate::network::ProxySettings,
     pub history: String,
     pub days: u64,
     pub keep: usize,
@@ -39,6 +41,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             version: 1,
+            language: "zh-CN".into(),
             mode: "aura".into(),
             selection: "off".into(),
             modifier: "Alt".into(),
@@ -48,6 +51,7 @@ impl Default for Preferences {
             face: "system".into(),
             dictionary: false,
             local_only: false,
+            proxy: Default::default(),
             history: "manual".into(),
             days: 0,
             keep: 50,
@@ -184,19 +188,6 @@ pub fn validate(prefs: &Preferences, provider: &Provider, base: &str) -> Result<
         return Err("仅在本机翻译已阻止此服务".into());
     }
     Ok(())
-}
-pub fn client(prefs: &Preferences, recipe: &Recipe) -> Result<reqwest::Client, String> {
-    let mut b = reqwest::Client::builder()
-        .connect_timeout(crate::translate::CONNECT_TIMEOUT)
-        .retry(reqwest::retry::never())
-        .timeout(Duration::from_secs(timeout(recipe)))
-        .redirect(reqwest::redirect::Policy::none());
-    if prefs.local_only {
-        b = b
-            .no_proxy()
-            .resolve("localhost", "127.0.0.1:0".parse().unwrap())
-    }
-    b.build().map_err(|_| "无法初始化网络连接".into())
 }
 pub fn timeout(r: &Recipe) -> u64 {
     match r.timeout {
@@ -342,7 +333,8 @@ pub(crate) async fn discover(
     config.desktop.local_only |= saved.desktop.local_only;
     crate::secrets::check_destination(&config, saved)?;
     validate_service(&config)?;
-    let client = client(&config.desktop, &config.recipe)?;
+    config.desktop.proxy.clone_from(&saved.desktop.proxy);
+    let client = crate::network::Clients::default().for_service(&config)?;
     if config.provider == Provider::Mcp {
         return crate::mcp::discover(&client, &config).await;
     }
@@ -354,14 +346,19 @@ pub(crate) async fn discover(
     let mut response = req
         .send()
         .await
-        .map_err(|e| crate::translate::describe_transport_error(&e))?;
+        .map_err(|e| crate::translate::describe_transport_error(&e, Some(&config)))?;
     if !response.status().is_success() {
         return Err(crate::readiness::provider_http_error_message(
             response.status(),
         ));
     }
     let mut bytes = Vec::new();
-    while let Some(part) = response.chunk().await.map_err(|_| "模型列表读取中断")? {
+    while let Some(part) = response
+        .chunk()
+        .await
+        .inspect_err(|e| crate::diagnostics::service_failure(e, None))
+        .map_err(|_| "模型列表读取中断")?
+    {
         if bytes.len() + part.len() > 2 * 1024 * 1024 {
             return Err("模型列表超限".into());
         }
@@ -387,8 +384,10 @@ mod tests {
     use super::*;
     #[test]
     fn pause_masks_access_without_changing_an_application_override() {
-        let mut p = Preferences::default();
-        p.paused_until = u64::MAX;
+        let mut p = Preferences {
+            paused_until: u64::MAX,
+            ..Default::default()
+        };
         assert!(p.app_enabled("editor"));
         assert!(!p.allows("editor"));
         assert!(!p.app_enabled(""));

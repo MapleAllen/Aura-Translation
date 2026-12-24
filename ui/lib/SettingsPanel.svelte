@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { guestTrialEnabled, getGuestStatus } from './buildFeatures';
+  import { systemMessage, tr } from './i18n.svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
   import { tick, untrack } from 'svelte';
@@ -6,6 +8,7 @@
   import DashboardOverview from './DashboardOverview.svelte';
   import DashboardApps from './DashboardApps.svelte';
   import DashboardService from './DashboardService.svelte';
+  import ProxySettings from './ProxySettings.svelte';
   import {
     asDraft,
     blockedLocally,
@@ -29,7 +32,7 @@
   import './dashboard.css';
   import ProfileManager from './ProfileManager.svelte';
   import type { AppConfig, Provider } from './appConfig';
-  import { createDefaultAppConfig } from './appConfig';
+  import { createDefaultAppConfig, defaultDesktop } from './appConfig';
   import { LANGUAGES, sameLanguage } from './languages';
   import { formatTranslationError } from './notifications';
   import type { ProviderProbeResult, RuntimeStatus } from './runtimeStatus';
@@ -42,7 +45,9 @@
     models: string[];
   };
 
+  type RecoveryTarget = 'config' | 'profiles' | 'history';
   type SettingsSnapshot = {
+    recovery_files?: RecoveryTarget[];
     config: AppConfig;
     hotkey_registered: boolean;
     revision: number;
@@ -88,6 +93,20 @@
   let saveErrorMessage = $state('');
   let panelErrorMessage = $state('');
   let hotkeyInputMessage = $state('');
+  let diagnosticMessage = $state('');
+  async function diagnostics(action: 'copy' | 'logs' | 'data') {
+    diagnosticMessage = '';
+    try {
+      if (action === 'copy') {
+        await invoke('copy_diagnostics');
+        diagnosticMessage = tr('已复制脱敏诊断摘要。');
+      } else {
+        await invoke('open_local_folder', { folder: action });
+      }
+    } catch {
+      diagnosticMessage = action === 'copy' ? tr('无法复制诊断摘要，请重试。') : tr('无法打开目录。');
+    }
+  }
   let isCapturingHotkey = $state(false);
   let historyEntries = $state<TranslationHistoryEntry[]>([]);
   let historyLoaded = $state(false);
@@ -140,7 +159,7 @@
   );
   const d = $derived(live.desktop);
   const showGuestEntry = $derived(
-    !d.local_only && !activeSettings?.credential_warning && guestAvailable && runtimeStatus?.can_translate_now === false,
+    guestTrialEnabled && !d.local_only && !activeSettings?.credential_warning && guestAvailable && runtimeStatus?.can_translate_now === false,
   );
   const needsServiceSetup = $derived(
     !resumeDraft && !showGuestEntry && runtimeStatus?.can_translate_now === false,
@@ -163,15 +182,15 @@
   const approved = $derived(serviceApproved(config));
   const validation = $derived(
     termError(r.terms) ||
-      (sameLanguage(config.source_lang, config.target_lang) ? '原文语言和首选语言必须不同。' : '') ||
-      (r.second && sameLanguage(r.second, config.target_lang) ? '第二语言和首选语言必须不同。' : '') ||
+      (sameLanguage(config.source_lang, config.target_lang) ? tr('原文语言和首选语言必须不同。') : '') ||
+      (r.second && sameLanguage(r.second, config.target_lang) ? tr('第二语言和首选语言必须不同。') : '') ||
       (!changingProvider && !validAddress(config)
         ? config.provider === 'mcp' && config.api_base_url.startsWith('stdio:')
-          ? '请填写启动命令。'
-          : '请填写有效的 HTTP 或 HTTPS 地址，勿包含凭据、查询参数或片段。'
+          ? tr('请填写启动命令。')
+          : tr('请填写有效的 HTTP 或 HTTPS 地址，勿包含凭据、查询参数或片段。')
         : '') ||
       (!changingProvider && approved && !config.model.trim()
-        ? config.provider === 'mcp' ? '请选择翻译工具。' : '请填写模型 ID。'
+        ? config.provider === 'mcp' ? tr('请选择翻译工具。') : tr('请填写模型 ID。')
         : ''),
   );
   const providerCanTest = $derived(
@@ -189,9 +208,9 @@
   );
 
   const saveStatusLabel = $derived.by(() => {
-    if (saving) return '正在保存到本地配置...';
+    if (saving) return tr('正在保存到本地配置...');
     if (saveErrorMessage) return saveErrorMessage;
-    if (hasUnsavedChanges) return '有未保存的更改';
+    if (hasUnsavedChanges) return tr('有未保存的更改');
     return saveMessage;
   });
 
@@ -204,7 +223,7 @@
         clearProviderFeedback();
       }
       requestSettingsRefresh();
-    })
+    }, { target: { kind: 'WebviewWindow', label: 'settings' } })
       .then((stop) => {
         if (disposed) stop();
         else unlisten = stop;
@@ -287,7 +306,7 @@
       const [snapshot, nextCapabilities, guestStatus] = await Promise.all([
         invoke<SettingsSnapshot>('get_settings_snapshot'),
         invoke<SystemCapabilities>('get_system_capabilities'),
-        invoke<{ available: boolean }>('get_guest_trial_status').catch(() => null),
+        getGuestStatus(),
       ]);
       capabilities = nextCapabilities;
       applySettingsSnapshot(snapshot, { discardDraft: true });
@@ -301,7 +320,7 @@
       configLoaded = true;
       void synchronizeSettings();
     } catch (e) {
-      panelErrorMessage = '无法从桌面后端加载设置和配置方案。';
+      panelErrorMessage = tr('无法从桌面后端加载设置和配置方案。');
       console.error('Failed to load config:', { error: e });
     }
   }
@@ -451,7 +470,7 @@
       config.model = defaults.models.includes(previousModel) ? previousModel : (defaults.models[0] ?? '');
     } catch (e) {
       if (requestId === providerChangeId) {
-        panelErrorMessage = '无法加载服务商配置，请重新选择服务商。';
+        panelErrorMessage = tr('无法加载服务商配置，请重新选择服务商。');
         console.error('Failed to fetch provider defaults:', e);
       }
     } finally {
@@ -465,8 +484,8 @@
 
   function describeSaveError(error: unknown) {
     return String(error ?? '').startsWith('Hotkey save rejected:')
-      ? '无法保存设置，请修正快捷键后重试。'
-      : (credentialError(error) ?? '无法保存到本地 Aura 配置。');
+      ? tr('无法保存设置，请修正快捷键后重试。')
+      : (credentialError(error) ?? tr('无法保存到本地 Aura 配置。'));
   }
 
   function clearProviderFeedback() {
@@ -477,7 +496,7 @@
   }
 
   async function openTranslationEditor() {
-    const failureMessage = '无法打开翻译窗口。';
+    const failureMessage = tr('无法打开翻译窗口。');
     if (panelErrorMessage === failureMessage) panelErrorMessage = '';
     try {
       if (resumeDraft) {
@@ -529,28 +548,28 @@
   function copyHistoryResult(entryId: string) {
     return historyAction(
       () => invoke('copy_translation_history_entry', { entryId }),
-      '无法复制保存的译文。',
+      tr('无法复制保存的译文。'),
     );
   }
 
   function retryHistoryEntry(entryId: string, retryWithOriginal: boolean) {
     return historyAction(
       () => replayHistory(entryId, retryWithOriginal, live),
-      '无法重译，请检查原方案、启动参数和隐私设置。',
+      tr('无法重译，请检查原方案、启动参数和隐私设置。'),
     );
   }
 
   function deleteHistoryEntry(entryId: string) {
     return mutateHistory(
       () => invoke<TranslationHistoryEntry[]>('delete_translation_history_entry', { entryId }),
-      '无法删除选中的历史记录。',
+      tr('无法删除选中的历史记录。'),
     );
   }
 
   function clearHistoryEntries() {
     return mutateHistory(
       () => invoke<TranslationHistoryEntry[]>('clear_translation_history'),
-      '无法清空翻译历史。',
+      tr('无法清空翻译历史。'),
     );
   }
 
@@ -585,7 +604,7 @@
 
   async function createProfile() {
     if (!profileDraftName.trim()) {
-      panelErrorMessage = '请先输入配置方案名称，再保存新方案。';
+      panelErrorMessage = tr('请先输入配置方案名称，再保存新方案。');
       return;
     }
 
@@ -597,14 +616,14 @@
           name: profileDraftName.trim(),
           expectedRevision: activeSettings?.revision,
         }),
-      '无法创建翻译配置方案。',
+      tr('无法创建翻译配置方案。'),
       (snapshot) => applySettingsSnapshot(snapshot, { createdProfile: true }),
     );
   }
 
   async function renameActiveProfile(profileId: string) {
     if (!profileDraftName.trim()) {
-      panelErrorMessage = '请先输入配置方案名称，再重命名当前方案。';
+      panelErrorMessage = tr('请先输入配置方案名称，再重命名当前方案。');
       return;
     }
 
@@ -615,7 +634,7 @@
           profileId,
           name: profileDraftName.trim(),
         }),
-      '无法重命名当前翻译配置方案。',
+      tr('无法重命名当前翻译配置方案。'),
     );
   }
 
@@ -625,19 +644,19 @@
         invoke('activate_translation_profile', {
           profileId,
         }),
-      '无法切换翻译配置方案。未保存的更改仍在此处。',
+      tr('无法切换翻译配置方案。未保存的更改仍在此处。'),
     );
   }
 
   async function deleteProfile(profileId: string) {
     if (settingsConflict) return;
     if (Object.values(d.rules).some((rule) => rule.profile === profileId)) {
-      panelErrorMessage = '请先在应用管理中更换绑定方案。';
+      panelErrorMessage = tr('请先在应用管理中更换绑定方案。');
       return;
     }
     await applyProfileAction(
       () => invoke('delete_translation_profile', { profileId }),
-      '无法删除选中的翻译配置方案。',
+      tr('无法删除选中的翻译配置方案。'),
     );
   }
 
@@ -690,6 +709,11 @@
     }
   }
 
+  const shortcutCodes = new Set([
+    'Space', 'Comma', 'Period', 'Slash', 'Backslash', 'Semicolon', 'Quote', 'Backquote',
+    'BracketLeft', 'BracketRight', 'Minus', 'Equal',
+  ]);
+  let recording = $state('');
   function handleHotkeyKeydown(e: KeyboardEvent) {
     if (e.key === 'Tab' || e.isComposing) return;
     e.preventDefault();
@@ -704,22 +728,28 @@
       clearHotkey();
       return;
     }
-    if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
-
     const parts: string[] = [];
     if (e.ctrlKey) parts.push('Ctrl');
     if (e.metaKey) parts.push(/Mac/.test(navigator.platform) ? 'Cmd' : 'Meta');
     if (e.altKey) parts.push('Alt');
     if (e.shiftKey) parts.push('Shift');
+    if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) {
+      recording = parts.length ? parts.join(' + ') + ' + …' : '';
+      return;
+    }
+    recording = '';
 
     if (parts.length === 0) {
-      hotkeyInputMessage = '快捷键至少需要包含一个修饰键。';
+      hotkeyInputMessage = tr('快捷键至少需要包含一个修饰键。');
       return;
     }
 
-    const key = e.key.length === 1 && /^[a-z0-9]$/i.test(e.key) ? e.key.toUpperCase() : null;
+    const key = shortcutCodes.has(e.code) ? e.code
+      : /^F([1-9]|1[0-2])$/.test(e.key) ? e.key
+      : e.key === ' ' ? 'Space'
+      : /^[a-z0-9]$/i.test(e.key) ? e.key.toUpperCase() : null;
     if (!key) {
-      hotkeyInputMessage = '请使用字母或数字键，并至少搭配一个修饰键。';
+      hotkeyInputMessage = tr('请将修饰键与字母、数字、F1–F12、空格或常用符号键组合。');
       return;
     }
 
@@ -729,6 +759,7 @@
   }
 
   function clearHotkey() {
+    recording = '';
     hotkeyInputMessage = '';
     if (live.hotkey) void savePreference({ hotkey: '' });
   }
@@ -736,7 +767,7 @@
   async function recoverStaleSettings() {
     try {
       await reloadSettings();
-      if (!settingsConflict) saveMessage = '设置已更新，请再试一次。';
+      if (!settingsConflict) saveMessage = tr('设置已更新，请再试一次。');
     } catch (e) {
       settingsRefreshFailed = true;
       console.error('Failed to recover from a settings conflict:', { error: e });
@@ -761,7 +792,7 @@
       if (stillCurrent()) probeResult = result;
     } catch (e) {
       if (stillCurrent()) {
-        probeResult = { ok: false, message: credentialError(e) ?? '无法从桌面后端运行服务商测试。' };
+        probeResult = { ok: false, message: credentialError(e) ?? tr('无法从桌面后端运行服务商测试。') };
       }
       console.error('Failed to probe provider:', { error: e });
     } finally {
@@ -814,11 +845,11 @@
         result.config_changed ||
         (latest && !sameFields(nextConfig, latest.config, [...PROBE_FIELDS, ...LANGUAGE_FIELDS]))
       ) {
-        trialFeedback = { ok: false, message: '当前配置已切换，请用新配置重新试译。' };
+        trialFeedback = { ok: false, message: tr('当前配置已切换，请用新配置重新试译。') };
       } else if (result.ok && latest) {
         trialFeedback = {
           ok: true,
-          message: '示例试译成功',
+          message: tr('示例试译成功'),
         };
         onsaved?.(latest.config);
         trialRunning = false;
@@ -835,7 +866,7 @@
       } else if (saved) {
         trialFeedback = {
           ok: false,
-          message: credentialError(e) ?? '试译流程未完成。请重试。',
+          message: credentialError(e) ?? tr('试译流程未完成。请重试。'),
         };
       } else {
         if (String(e).startsWith('Hotkey save rejected:') && draftBaseline)
@@ -868,7 +899,7 @@
 
     try {
       const nextConfig = await persistDraft(revision);
-      saveMessage = '设置已保存';
+      saveMessage = tr('设置已保存');
       onsaved?.(nextConfig);
       hotkeyInputMessage = '';
     } catch (e) {
@@ -887,7 +918,8 @@
   let apps = $state<Application[]>([]),
     appLoading = $state(false),
     appFailed = $state(false);
-  let autoStart = $state<boolean | null>(null),
+  type LoginItem = { enabled: boolean; registered: boolean; stale: boolean; blocked: boolean };
+  let autoStart = $state<LoginItem | null>(null),
     autoBusy = $state(false),
     autoFailed = $state(false);
   let confirmDialog = $state<HTMLDialogElement>();
@@ -897,11 +929,99 @@
   >> & { desktop?: DesktopChange };
   type RangeKey = 'delay' | 'font' | 'opacity';
   let rangePreview = $state<{ key: RangeKey; value: number } | null>(null);
+  type ImportPreview = { ticket: number; profiles: number; rules: number; skipped: number };
+  type ConfirmationChange = DesktopChange | { repair: RecoveryTarget } | { install: string } | { transfer: 'reset' | 'export' } | { transfer: 'import'; preview: ImportPreview };
+  let transferMessage = $state('');
+  const transferBlocked = $derived(preferenceBusy || hasUnsavedChanges || settingsConflict || !activeSettings);
+  const recoveryFiles = $derived(activeSettings?.recovery_files ?? []);
+  let recoveryMessage = $state('');
+
+  function confirmRecovery(target: RecoveryTarget) {
+    if (transferBlocked) return;
+    const effect = target === 'config'
+      ? tr('重置应用设置，默认仅在本机翻译，暂停记录历史。保留可用的翻译方案。')
+      : target === 'profiles'
+        ? tr('仅根据当前配置重建一个翻译方案。其他方案需从备份手动恢复。')
+        : tr('清空当前历史列表，之后按已有偏好记录。');
+    confirmChange(tr('修复 {0}.json？', target),
+      tr('{0} 会先在数据目录保存原文件的 .bak 副本。备份可能包含密钥或原文等敏感信息，请妥善保管。', effect),
+      tr('备份并重置'), { repair: target });
+  }
+
+  async function recoverFile(target: RecoveryTarget, expectedRevision: number) {
+    if (transferBlocked || !recoveryFiles.includes(target)) return;
+    applyingProfile = true;
+    recoveryMessage = '';
+    panelErrorMessage = '';
+    try {
+      const backup = await invoke<string>('recover_data_file', { target, expectedRevision });
+      recoveryMessage = tr('已恢复，原文件已备份到数据目录中的 {0}。', backup);
+      await reloadSettings(true).catch(() => { settingsRefreshFailed = true; });
+      if (target === 'history' && activeSection === 'history') await refreshHistory();
+    } catch (error) {
+      if (error === 'settings_conflict') await recoverStaleSettings();
+      else panelErrorMessage = error === 'recovery_changed'
+        ? tr('文件已更改或应用设置不可用。请先检查原文件，再重新启动 Aura。')
+        : tr('未能修复文件。请检查数据目录的写入权限和可用空间后重试。');
+    } finally {
+      applyingProfile = false;
+      void synchronizeSettings();
+    }
+  }
+
+  async function transfer(action: 'export' | 'preview' | 'import', preview?: ImportPreview) {
+    if (!activeSettings || transferBlocked) return;
+    const expectedRevision = activeSettings.revision;
+    let selected: ImportPreview | null = null;
+    applyingProfile = true;
+    preferenceError = '';
+    transferMessage = '';
+    try {
+      if (action === 'export') {
+        if (await invoke<boolean>('export_backup', { expectedRevision })) transferMessage = tr('已导出脱敏备份。');
+      } else if (action === 'preview') {
+        selected = await invoke<ImportPreview | null>('preview_backup', { expectedRevision });
+      } else if (preview) {
+        await invoke('commit_backup', { ticket: preview.ticket });
+        transferMessage = tr('已导入 {0} 个方案。请检查服务地址、模型和凭据后再使用。', preview.profiles);
+        await reloadSettings().catch(() => { settingsRefreshFailed = true; });
+      }
+    } catch (error) {
+      if (error === 'settings_conflict') {
+        await recoverStaleSettings();
+        preferenceError = tr('设置已更改或预览已过期，请重新选择文件。');
+      } else {
+        preferenceError = typeof error === 'string' && /^(方案内容可能|备份格式|请选择 Aura|无法写入备份)/.test(error)
+          ? error
+          : tr('无法完成数据迁移。请检查文件和访问权限。');
+      }
+    } finally {
+      applyingProfile = false;
+      void synchronizeSettings();
+    }
+    if (selected) {
+      confirmChange(tr('导入备份？'),
+        tr('将新增 {0} 个方案和 {1} 条停用的应用规则，跳过 {2} 条无法唯一匹配或已有的规则。不会切换当前方案。请在使用前检查提示词，重新设置服务地址、密钥和 MCP 授权。',
+          selected.profiles, selected.rules, selected.skipped),
+        tr('确认导入'), { transfer: 'import', preview: selected });
+    }
+  }
+
+  async function resetPreferences() {
+    if (transferBlocked) return;
+    const { language, local_only, proxy, history, days, keep, limit, rules, default_on, paused_until } = live.desktop;
+    await savePreference({
+      desktop: { ...defaultDesktop(), language, local_only, proxy, history, days, keep, limit, rules, default_on, paused_until },
+      hotkey: '', aura_mode_enabled: false, aura_guard_enabled: true, window_pinned: false,
+    });
+    if (!preferenceError) transferMessage = tr('已重置偏好设置。');
+  }
+
   let confirmation = $state<{
     title: string;
     detail: string;
     action: string;
-    change: DesktopChange | { install: string };
+    change: ConfirmationChange;
     revision: number;
   } | null>(null);
   let now = $state(Date.now() / 1000);
@@ -913,7 +1033,7 @@
   $effect(() => {
     if (!configLoaded) return;
     if (selectionReady && ['overview', 'apps'].includes(activeSection)) untrack(() => void refreshApps());
-    if (activeSection === 'system') untrack(() => void autostart());
+    if (activeSection === 'system' && !capabilities.scoop) untrack(() => void autostart());
   });
   $effect(() => {
     if (!paused) return;
@@ -944,10 +1064,10 @@
     autoFailed = false;
     try {
       if (enabled !== undefined) await invoke('set_autostart', { enabled });
-      const value = await invoke<boolean>('get_autostart');
-      if (typeof value !== 'boolean') throw new Error();
+      const value = await invoke<LoginItem>('get_autostart');
+      if (typeof value?.enabled !== 'boolean') throw new Error();
       autoStart = value;
-      autoFailed = enabled !== undefined && value !== enabled;
+      autoFailed = enabled !== undefined && value.registered !== enabled;
     } catch {
       autoFailed = true;
     } finally {
@@ -977,13 +1097,14 @@
       if (retryHotkey && refreshingSettings) settingsRefreshPending = true;
       applySettingsSnapshot(snapshot);
       if (!retryHotkey && !sameEditableConfig(submitted, snapshot.config)) {
-        preferenceError = '设置未完全生效，已显示实际配置。';
+        preferenceError = tr('设置未完全生效，已显示实际配置。');
         return;
       }
+      if (desktop?.proxy !== undefined) clearProviderFeedback();
       if (desktop?.local_only !== undefined) {
         clearProviderFeedback();
-        if (!desktop.local_only) {
-          const status = await invoke<{ available: boolean }>('get_guest_trial_status').catch(() => null);
+        if (guestTrialEnabled && !desktop.local_only) {
+          const status = await getGuestStatus();
           guestAvailable = status?.available === true;
         }
       }
@@ -993,11 +1114,11 @@
     } catch (e) {
       if (e === 'settings_conflict') {
         await recoverStaleSettings();
-        preferenceError = '设置已变更，本次操作未保存。请核对后重试。';
+        preferenceError = tr('设置已变更，本次操作未保存。请核对后重试。');
       } else {
         preferenceError = String(e).startsWith('Hotkey save rejected:')
-          ? '快捷键未生效，请尝试其他组合。'
-          : '无法保存设置，已保留原值。';
+          ? tr('快捷键未生效，请尝试其他组合。')
+          : tr('无法保存设置，已保留原值。');
       }
     } finally {
       savingPreference = false;
@@ -1015,13 +1136,33 @@
     });
   }
   type UpdateState = {
-    phase: 'idle' | 'checking' | 'available' | 'current' | 'installing' | 'failed';
+    phase: 'idle' | 'checking' | 'available' | 'current' | 'downloading' | 'installing' | 'failed';
     version?: string;
+    notes?: string;
+    downloaded?: number;
+    total?: number;
+    transfer?: number;
+    retry?: boolean;
   };
   let update = $state<UpdateState>({ phase: 'idle' });
   let updateError = $state('');
   let requestingUpdate = $state(false);
-  const installing = $derived(update.phase === 'installing');
+  const installing = $derived(update.phase === 'installing' || update.phase === 'downloading');
+  const percent = $derived(update.total
+    ? Math.min(100, Math.floor((update.downloaded ?? 0) * 100 / update.total)) : undefined);
+  let canceling = $state(false);
+
+  async function cancelDownload() {
+    if (canceling || update.phase !== 'downloading') return;
+    canceling = true;
+    try {
+      await invoke('cancel_update', { transfer: update.transfer });
+    } catch {
+      updateError = tr('未能取消下载，请重试。');
+    } finally {
+      canceling = false;
+    }
+  }
   const canInstall = $derived(!preferenceBusy && !hasUnsavedChanges && !settingsConflict && !requestingUpdate);
   $effect(() => {
     if (!visible || !capabilities.updater) return;
@@ -1041,7 +1182,7 @@
       const initial = await invoke<UpdateState>('update_status');
       if (!stopped && sequence === 0) update = initial;
     })().catch(() => {
-      if (!stopped) updateError = '无法读取更新状态。';
+      if (!stopped) updateError = tr('无法读取更新状态。');
     });
     return () => {
       stopped = true;
@@ -1057,13 +1198,13 @@
       if (approvedVersion) await invoke('install_update', { version: approvedVersion });
       else await invoke('check_for_update');
     } catch {
-      updateError = approvedVersion ? '更新未安装，请重试或查看发布页。' : '无法检查更新，请稍后重试。';
+      updateError = approvedVersion ? tr('更新未安装，请重试或查看发布页。') : tr('无法检查更新，请稍后重试。');
     } finally {
       requestingUpdate = false;
     }
   }
 
-  function confirmChange(title: string, detail: string, action: string, change: DesktopChange | { install: string }) {
+  function confirmChange(title: string, detail: string, action: string, change: ConfirmationChange) {
     if (preferenceBusy || !activeSettings) return;
     confirmation = { title, detail, action, change, revision: activeSettings.revision };
     void tick().then(() => {
@@ -1073,6 +1214,9 @@
   // Native close events are queued. A previous close must not clear a dialog
   // that has already been reopened for another choice.
   function cancelConfirmation() {
+    const pending = confirmation?.change;
+    if (pending && 'transfer' in pending && pending.transfer === 'import')
+      void invoke('cancel_backup', { ticket: pending.preview.ticket }).catch(() => {});
     confirmation = null;
     if (confirmDialog?.open) confirmDialog.close();
   }
@@ -1083,6 +1227,20 @@
   async function acceptChange() {
     if (!confirmation || confirmation.revision !== activeSettings?.revision || preferenceBusy) return;
     const pending = confirmation;
+    if ('repair' in pending.change) {
+      cancelConfirmation();
+      await recoverFile(pending.change.repair, pending.revision);
+      return;
+    }
+    if ('transfer' in pending.change) {
+      const task = pending.change;
+      confirmation = null;
+      if (confirmDialog?.open) confirmDialog.close();
+      if (task.transfer === 'reset') await resetPreferences();
+      else if (task.transfer === 'import') await transfer('import', task.preview);
+      else await transfer('export');
+      return;
+    }
     if ('install' in pending.change) {
       cancelConfirmation();
       if (canInstall && update.phase === 'available' && update.version === pending.change.install)
@@ -1094,20 +1252,20 @@
   }
   function toggleLocalOnly() {
     if (d.local_only) {
-      confirmChange('允许联网翻译？', '已启用的自动翻译也可以使用联网服务。', '允许联网', { local_only: false });
+      confirmChange(tr('允许联网翻译？'), tr('已启用的自动翻译也可以使用联网服务。'), tr('允许联网'), { local_only: false });
     } else {
-      confirmChange('仅在本机翻译？', '回环服务也可能自行转发文本。请确认你信任所选的本机服务。', '确认启用', { local_only: true });
+      confirmChange(tr('仅在本机翻译？'), tr('回环服务也可能自行转发文本。请确认你信任所选的本机服务。'), tr('确认启用'), { local_only: true });
     }
   }
   function chooseSelection(value: string) {
     if (!selectionReady) return;
     if (value !== 'off' && !selectionOn) {
-      const action = value === 'instant' ? '松开鼠标后自动翻译，无需复制。'
-        : value === 'modifier' ? '松开鼠标时需按住 ' + d.modifier + '。' : '点击选区旁的图标后才发送。';
-      const permission = /Mac/.test(navigator.platform) ? '请允许 Aura 使用辅助功能。' : '';
-      confirmChange('启用「' + triggers[value] + '」？',
-        permission + action + 'Aura 会读取允许应用中的选区，发送到 ' + destination(live.api_base_url) + ' 或应用绑定的方案。',
-        '启用划词', { selection: value });
+      const action = value === 'instant' ? tr('松开鼠标后自动翻译，无需复制。')
+        : value === 'modifier' ? tr('松开鼠标时需按住 {0}。', d.modifier) : tr('点击选区旁的图标后才发送。');
+      const permission = /Mac/.test(navigator.platform) ? tr('请允许 Aura 使用辅助功能。') : '';
+      confirmChange(tr('启用「{0}」？', tr(triggers[value])),
+        permission + action + tr('Aura 会读取允许应用中的选区，发送到 ') + destination(live.api_base_url) + tr(' 或应用绑定的方案。'),
+        tr('启用划词'), { selection: value });
       return;
     }
     void saveDesktop({ selection: value });
@@ -1126,7 +1284,7 @@
       const cutoff = policy.days ? Date.now() - policy.days * 86400000 : 0;
       if (!historyLoaded || historyLoadFailed || historyEntries.length > policy.keep ||
           historyEntries.some((entry) => entry.created_at_ms < cutoff)) {
-        confirmChange('更改保留规则？', '超出新条数或期限的历史记录会被永久删除。', '确认更改', change);
+        confirmChange(tr('更改保留规则？'), tr('超出新条数或期限的历史记录会被永久删除。'), tr('确认更改'), change);
         return;
       }
     }
@@ -1140,7 +1298,7 @@
     try {
       await getCurrentWindow()[action]();
     } catch {
-      panelErrorMessage = '无法调整窗口。';
+      panelErrorMessage = tr('无法调整窗口。');
     }
   }
 </script>
@@ -1187,8 +1345,8 @@
 {/snippet}
 {#snippet history()}
   {#if historyLoadFailed}<div>
-      <p role="alert" class="danger">无法加载翻译历史。</p>
-      <button class="link" onclick={refreshHistory}>重新加载历史</button>
+      <p role="alert" class="danger">{tr('无法加载翻译历史。')}</p>
+      <button class="link" onclick={refreshHistory}>{tr('重新加载历史')}</button>
     </div>{/if}
   {#if historyLoaded}
     <HistoryList
@@ -1200,7 +1358,7 @@
       ondelete={deleteHistoryEntry}
       onclear={clearHistoryEntries}
     />
-  {:else if !historyLoadFailed}<p role="status">正在加载翻译历史…</p>{/if}
+  {:else if !historyLoadFailed}<p role="status">{tr('正在加载翻译历史…')}</p>{/if}
 {/snippet}
 {#if visible}
   <div class="dashboard" class:collapsed>
@@ -1209,12 +1367,12 @@
         <div class="form">
           <h2 id="preference-title">{confirmation.title}</h2>
           {#if !savingPreference && confirmation.revision !== activeSettings?.revision}
-            <p role="alert">设置已变更，请取消后重新选择。</p>
+            <p role="alert">{tr('设置已变更，请取消后重新选择。')}</p>
           {:else}
             <p>{confirmation.detail}</p>
           {/if}
           <div class="flex">
-            <button class="btn" disabled={savingPreference} onclick={cancelConfirmation}>取消</button>
+            <button class="btn" disabled={savingPreference} onclick={cancelConfirmation}>{tr('取消')}</button>
             <button
               class="primary"
               disabled={preferenceBusy || confirmation.revision !== activeSettings?.revision}
@@ -1229,9 +1387,9 @@
     </dialog>
     <aside class="rail">
       <div class="lights">
-        <button title="关闭设置" aria-label="关闭设置" onclick={onclose}></button>
-        <button title="最小化" aria-label="最小化" onclick={() => windowAction('minimize')}></button>
-        <button title="切换窗口大小" aria-label="切换窗口大小" onclick={() => windowAction('toggleMaximize')}
+        <button title={tr('关闭设置')} aria-label={tr('关闭设置')} onclick={onclose}></button>
+        <button title={tr('最小化')} aria-label={tr('最小化')} onclick={() => windowAction('minimize')}></button>
+        <button title={tr('切换窗口大小')} aria-label={tr('切换窗口大小')} onclick={() => windowAction('toggleMaximize')}
         ></button>
       </div>
       <div class="brand">
@@ -1241,7 +1399,7 @@
         </div>
         <button
           class="icon rail-toggle"
-          aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
+          aria-label={collapsed ? tr('展开侧栏') : tr('收起侧栏')}
           aria-expanded={!collapsed}
           aria-controls="settings-nav"
           onclick={() => (collapsed = !collapsed)}
@@ -1249,20 +1407,20 @@
           {@render icon('chevrons-left')}
         </button>
       </div>
-      <nav id="settings-nav" aria-label="设置类别" data-testid="settings-nav">
+      <nav id="settings-nav" aria-label={tr('设置类别')} data-testid="settings-nav">
         {#each pageList as page}
           {#if page === 'apps' || page === 'about'}<hr />{/if}
           <button
             data-testid={'settings-nav-' + page}
-            aria-label={pages[page][0]}
-            title={pages[page][0]}
+            aria-label={tr(pages[page][0])}
+            title={tr(pages[page][0])}
             aria-pressed={activeSection === page}
             class:selected={activeSection === page}
             disabled={trialRunning || applyingProfile || installing}
             onclick={() => selectSection(page)}
           >
-            {@render icon(pages[page][1])}<span>{pages[page][0]}</span>
-            {#if page === 'about' && update.phase === 'available'}<i class="update-dot" title="有新版本" aria-hidden="true"></i>{/if}
+            {@render icon(pages[page][1])}<span>{tr(pages[page][0])}</span>
+            {#if page === 'about' && update.phase === 'available'}<i class="update-dot" title={tr('有新版本')} aria-hidden="true"></i>{/if}
           </button>
         {/each}
       </nav>
@@ -1270,10 +1428,10 @@
     <div class="workspace">
       <main class="content" bind:this={scrollArea} data-testid="settings-workspace">
         <div class="pagehead">
-          <h1 class="grow" data-tauri-drag-region>{pages[activeSection][0]}</h1>
+          <h1 class="grow" data-tauri-drag-region>{tr(pages[activeSection][0])}</h1>
           {#if activeSection === 'overview' && needsServiceSetup}
             <button class="primary" onclick={() => selectSection('provider')}>
-              {@render icon('server')}配置翻译服务
+              {@render icon('server')}{tr('配置翻译服务')}
             </button>
           {:else if resumeDraft ||
             (activeSection === 'overview' && configLoaded) ||
@@ -1285,36 +1443,51 @@
               disabled={trialRunning || (resumeDraft && settingsMutation)}
             >
               {@render icon('arrow-up-right')}{resumeDraft
-                ? '返回翻译'
-                : showGuestEntry
-                  ? '返回在线试译'
-                  : '打开翻译'}
+                ? tr('返回翻译')
+                : guestTrialEnabled && showGuestEntry
+                  ? tr('返回在线试译')
+                  : tr('打开翻译')}
             </button>
           {/if}
         </div>
+        {#if configLoaded && recoveryFiles.length}
+          <div class="note" role="alert" data-testid="data-recovery">
+            <p>{tr('部分本地文件无法解析。可先备份，再单独重置损坏的文件。')}</p>
+            {#if hasUnsavedChanges}<p>{tr('修复前请先放弃未保存的更改。')}</p>{/if}
+            <div class="flex wrap">
+              {#each recoveryFiles as file (file)}
+                <button class="btn" disabled={transferBlocked || (file === 'profiles' && recoveryFiles.includes('config'))}
+                  onclick={() => confirmRecovery(file)}>
+                  {file === 'config' ? tr('修复应用设置') : file === 'profiles' ? tr('修复翻译方案') : tr('修复历史记录')}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+        {#if recoveryMessage}<p class="note" role="status">{recoveryMessage}</p>{/if}
         {#if activeSettings?.credential_warning && (!editingProfile || activeSettings.credential_warning !== saveErrorMessage)}
-          <p class="note danger" role="alert">{activeSettings.credential_warning}</p>
+          <p class="note danger" role="alert">{tr(activeSettings.credential_warning)}</p>
         {/if}
         {#if panelErrorMessage}<p class="note danger" role="alert" data-testid="settings-panel-error">
-            {panelErrorMessage}
+            {tr(panelErrorMessage)}
           </p>{/if}
         {#if hotkeyUnregistered && (activeSection === 'overview' || activeSection === 'general')}
           <p role="status" class="note danger">
-            快捷键 {live.hotkey} 已保存但未注册，可能与其他应用冲突。
+            {tr('快捷键')} {live.hotkey} {tr('已保存但未注册，可能与其他应用冲突。')}
             <button class="link" disabled={preferenceBusy} onclick={() => savePreference({ hotkey: live.hotkey })}>
-              重试注册
+              {tr('重试注册')}
             </button>
           </p>
         {/if}
         {#if !configLoaded}
-          {#if !panelErrorMessage}<p role="status">正在加载设置…</p>{:else}<button
+          {#if !panelErrorMessage}<p role="status">{tr('正在加载设置…')}</p>{:else}<button
               class="btn"
               onclick={loadConfig}
             >
-              重新加载
+              {tr('重新加载')}
             </button>{/if}
         {:else if activeSection === 'overview'}
-          {#if selectionMessage}<p class="note danger" role="status">{selectionMessage}</p>{/if}
+          {#if selectionMessage}<p class="note danger" role="status">{systemMessage(selectionMessage)}</p>{/if}
           <DashboardOverview
             {live}
             {profileStore}
@@ -1346,55 +1519,56 @@
                   onclick={() => saveDesktop({ mode })}
                 >
                   {@render icon(mode === 'aura' ? 'scan-text' : 'columns-2')}<b class="grow">
-                    {mode === 'aura' ? 'Aura 模式' : '普通模式'}
+                    {mode === 'aura' ? tr('Aura 模式') : tr('普通模式')}
                   </b>{@render icon(d.mode === mode ? 'circle-check' : 'circle')}
                 </button>
               {/each}
             </div>
             <section>
-              <h2>触发方式</h2>
+              <h2>{tr('触发方式')}</h2>
               <div class="panel">
                 <label class="row">
-                  <b>划词翻译</b><select
+                  <b>{tr('划词翻译')}</b><select
                     value={selectionReady ? d.selection : 'off'}
                     onchange={(e) => choosePreference(e.currentTarget, 'selection')}
                     disabled={!selectionReady}
                   >
-                    {#each Object.entries(triggers) as [id, label]}<option value={id}>{label}</option>{/each}
+                    {#each Object.entries(triggers) as [id, label]}<option value={id}>{tr(label)}</option>{/each}
                   </select>
                 </label>
                 {#if selectionOn}
                   {#if d.selection === 'modifier' || Object.values(d.rules).some((rule) => rule.trigger === 'modifier' && (rule.enabled ?? d.default_on))}
                     <label class="row">
-                      <b>划词时按住</b><select value={d.modifier} onchange={(e) => choosePreference(e.currentTarget, 'modifier')}>
+                      <b>{tr('划词时按住')}</b><select value={d.modifier} onchange={(e) => choosePreference(e.currentTarget, 'modifier')}>
                         {#each ['Alt', 'Ctrl', 'Shift'] as key}<option>{key}</option>{/each}
                       </select>
                     </label>
                   {/if}
-                  {@render range('划词后等待', 'delay', 30, 2000, 10, ' ms')}
+                  {@render range(tr('划词后等待'), 'delay', 30, 2000, 10, ' ms')}
                 {/if}
                 {@render toggle(
-                  '复制后翻译',
+                  tr('复制后翻译'),
                   copyOn,
                   () => void savePreference({ aura_mode_enabled: !copyOn }),
                   !copyReady,
                 )}
                 <div class="row">
-                  <b>全局翻译快捷键</b>
+                  <b>{tr('全局翻译快捷键')}</b>
                   <div class="flex hotkey">
                     <input
-                      aria-label="快捷键"
-                      value={live.hotkey}
+                      aria-label={tr('快捷键')}
+                      value={recording || live.hotkey}
                       readonly
                       disabled={!globalShortcutReady}
                       onfocus={() => (isCapturingHotkey = true)}
-                      onblur={() => (isCapturingHotkey = false)}
+                      onblur={() => { isCapturingHotkey = false; recording = ''; }}
+                      onkeyup={() => (recording = '')}
                       onkeydown={handleHotkeyKeydown}
-                      placeholder={isCapturingHotkey ? '按下组合键…' : '未设置'}
+                      placeholder={isCapturingHotkey ? tr('按下组合键…') : tr('未设置')}
                     />
                     {#if live.hotkey && globalShortcutReady}<button
                         class="icon"
-                        aria-label="移除快捷键"
+                        aria-label={tr('移除快捷键')}
                         onclick={clearHotkey}
                       >
                         {@render icon('x')}
@@ -1403,11 +1577,11 @@
                 </div>
               </div>
               {#if capabilities.aura_mode !== 'ready'}<p class="note" data-testid="aura-mode-platform-note">
-                  当前桌面会话不支持自动翻译，请使用翻译窗口。
+                  {tr('当前桌面会话不支持自动翻译，请使用翻译窗口。')}
                 </p>{:else if /Linux/.test(navigator.platform)}<p class="note">
-                  当前系统不支持划词，请使用复制翻译。
+                  {tr('当前系统不支持划词，请使用复制翻译。')}
                 </p>{:else if copyOn && /Mac/.test(navigator.platform)}<p class="note">
-                  macOS 无法确认剪贴板写入者。请同时允许划词，只有复制内容与前台应用选区一致时才自动翻译。也可打开翻译窗口手动粘贴。
+                  {tr('macOS 无法确认剪贴板写入者。请同时允许划词，只有复制内容与前台应用选区一致时才自动翻译。也可打开翻译窗口手动粘贴。')}
                 </p>{/if}
               {#if hotkeyInputMessage}<p role="status" class="note danger" data-testid="hotkey-input-message">
                   {hotkeyInputMessage}
@@ -1421,34 +1595,34 @@
                 </p>{/if}
               {#if (selectionOn || copyOn) && paused}
                 <p class="note" role="status">
-                  自动翻译已暂停。<button class="link" onclick={() => pause(0)}>恢复翻译</button>
+                  {tr('自动翻译已暂停。')}<button class="link" onclick={() => pause(0)}>{tr('恢复翻译')}</button>
                 </p>
               {:else if (selectionOn || copyOn) && !runtimeStatus?.can_translate_now}
                 <p class="note" role="status">
-                  当前方案不可用。<button class="link" onclick={() => selectSection('provider')}>配置翻译服务</button>
+                  {tr('当前方案不可用。')}<button class="link" onclick={() => selectSection('provider')}>{tr('配置翻译服务')}</button>
                 </p>
               {/if}
               {#if selectionReady}
                 <button class="link" onclick={() => selectSection('apps')}>
                   {@render icon('panels-top-left')}{!d.default_on && !Object.values(d.rules).some((rule) => rule.enabled)
-                    ? '尚未允许任何应用，前往设置' : '按应用设置'}
+                    ? tr('尚未允许任何应用，前往设置') : tr('按应用设置')}
                 </button>
               {/if}
             </section>
             <section>
-              <h2>译文显示</h2>
+              <h2>{tr('译文显示')}</h2>
               <div class="panel">
-                {@render toggle('显示单词释义和音标', d.dictionary, () => void saveDesktop({ dictionary: !d.dictionary }))}
-                {@render toggle('普通翻译窗口置顶', live.window_pinned, () => void savePreference({ window_pinned: !live.window_pinned }))}
-                {@render range('译文字号', 'font', 13, 26, 1, ' px')}
-                {@render range('Aura 浮窗不透明度', 'opacity', 70, 100, 1, '%')}
+                {@render toggle(tr('显示单词释义和音标'), d.dictionary, () => void saveDesktop({ dictionary: !d.dictionary }))}
+                {@render toggle(tr('普通翻译窗口置顶'), live.window_pinned, () => void savePreference({ window_pinned: !live.window_pinned }))}
+                {@render range(tr('译文字号'), 'font', 13, 26, 1, ' px')}
+                {@render range(tr('Aura 浮窗不透明度'), 'opacity', 70, 100, 1, '%')}
               </div>
             </section>
           </fieldset>
         {:else if activeSection === 'provider'}
           <fieldset disabled={trialRunning || applyingProfile}>
             {#if selectionMessage && (!live.setup_completed || !runtimeStatus?.can_translate_now)}
-              <p class="note danger" role="status">{selectionMessage}</p>
+              <p class="note danger" role="status">{systemMessage(selectionMessage)}</p>
             {/if}
             <DashboardService
               bind:config
@@ -1465,7 +1639,7 @@
                 role="status"
                 data-testid="provider-probe-message"
               >
-                {probeResult.message}
+                {systemMessage(probeResult.message)}
               </p>{/if}
             {#if trialFeedback}<p
                 class="note"
@@ -1473,7 +1647,7 @@
                 role="status"
                 data-testid={trialFeedback.ok ? 'onboarding-success' : 'onboarding-trial-message'}
               >
-                {trialFeedback.message}
+                {systemMessage(trialFeedback.message)}
               </p>{/if}
             <div class="flex wrap service-actions">
               <button
@@ -1482,14 +1656,14 @@
                 data-testid="probe-provider-button"
                 onclick={handleProviderProbe}
               >
-                {@render icon('activity')}{testingProvider ? '测试中…' : '测试连接'}
+                {@render icon('activity')}{testingProvider ? tr('测试中…') : tr('测试连接')}
               </button>
               {#if showSetupContinue}<button
                   class="primary"
                   bind:this={continueButton}
                   onclick={openTranslationEditor}
                 >
-                  开始翻译
+                  {tr('开始翻译')}
                 </button>
               {:else}<button
                   class="btn"
@@ -1497,7 +1671,7 @@
                   disabled={!providerCanTest || settingsMutation || testingProvider}
                   onclick={handleTrialTranslation}
                 >
-                  {@render icon('languages')}{trialRunning ? '试译中…' : '保存并试译示例'}
+                  {@render icon('languages')}{trialRunning ? tr('试译中…') : tr('保存并试译示例')}
                 </button>{/if}
             </div>
           </fieldset>
@@ -1514,43 +1688,43 @@
               onservice={() => selectSection('provider')}
             />
             <section>
-              <h2>语言与风格</h2>
+              <h2>{tr('语言与风格')}</h2>
               <div class="panel">
                 <label class="row">
-                  <b>首选语言</b><select bind:value={config.target_lang} onchange={clearProviderFeedback}>
-                    {#each LANGUAGES.slice(1) as lang}<option value={lang.code}>{lang.label}</option>{/each}
+                  <b>{tr('首选语言')}</b><select bind:value={config.target_lang} onchange={clearProviderFeedback}>
+                    {#each LANGUAGES.slice(1) as lang}<option value={lang.code}>{tr(lang.label)}</option>{/each}
                   </select>
                 </label>
-                {@render toggle('智能双向', !!r.second, () => {
+                {@render toggle(tr('智能双向'), !!r.second, () => {
                   r.second = r.second ? '' : config.target_lang === 'English' ? 'Chinese' : 'English';
                   config.source_lang = 'auto';
                   clearProviderFeedback();
                 })}
                 {#if r.second}
                   <label class="row">
-                    <b>第二语言</b><select bind:value={r.second} onchange={clearProviderFeedback}>
-                      {#each LANGUAGES.slice(1) as lang}<option value={lang.code}>{lang.label}</option>{/each}
+                    <b>{tr('第二语言')}</b><select bind:value={r.second} onchange={clearProviderFeedback}>
+                      {#each LANGUAGES.slice(1) as lang}<option value={lang.code}>{tr(lang.label)}</option>{/each}
                     </select>
                   </label>
                 {:else}
                   <label class="row">
-                    <b>原文语言</b><select bind:value={config.source_lang} onchange={clearProviderFeedback}>
-                      {#each LANGUAGES as lang}<option value={lang.code}>{lang.label}</option>{/each}
+                    <b>{tr('原文语言')}</b><select bind:value={config.source_lang} onchange={clearProviderFeedback}>
+                      {#each LANGUAGES as lang}<option value={lang.code}>{tr(lang.label)}</option>{/each}
                     </select>
                   </label>
                 {/if}
                 <div class="form">
                   <label class="field">
-                    自定义提示词<textarea
+                    {tr('自定义提示词')}<textarea
                       rows="3"
-                      placeholder="领域、风格与格式要求"
+                      placeholder={tr('领域、风格与格式要求')}
                       bind:value={r.prompt}
                       oninput={clearProviderFeedback}></textarea>
                   </label>
                   <label class="field">
-                    个人术语库<textarea
+                    {tr('个人术语库')}<textarea
                       rows="3"
-                      placeholder="每行一组，如 robust = 稳健的"
+                      placeholder={tr('每行一组，如 robust = 稳健的')}
                       bind:value={r.terms}
                       oninput={clearProviderFeedback}></textarea>
                   </label>
@@ -1559,24 +1733,24 @@
             </section>
           </fieldset>
         {:else if activeSection === 'history'}
-          <fieldset class="panel" disabled={preferenceBusy} aria-label="历史设置">
+          <fieldset class="panel" disabled={preferenceBusy} aria-label={tr('历史设置')}>
             <label class="row">
-              <b>保存范围</b><select value={d.history} onchange={(e) => choosePreference(e.currentTarget, 'history')}>
-                <option value="manual">仅手动翻译</option>
-                <option value="all">所有翻译</option>
-                <option value="none">不保存</option>
+              <b>{tr('保存范围')}</b><select value={d.history} onchange={(e) => choosePreference(e.currentTarget, 'history')}>
+                <option value="manual">{tr('仅手动翻译')}</option>
+                <option value="all">{tr('所有翻译')}</option>
+                <option value="none">{tr('不保存')}</option>
               </select>
             </label>
             {#if d.history !== 'none'}
               <label class="row">
-                <b>最多保留</b><select value={d.keep} onchange={(e) => choosePreference(e.currentTarget, 'keep')}>
-                  {#each [20, 50, 100] as n}<option value={n}>最近 {n} 条</option>{/each}
+                <b>{tr('最多保留')}</b><select value={d.keep} onchange={(e) => choosePreference(e.currentTarget, 'keep')}>
+                  {#each [20, 50, 100] as n}<option value={n}>{tr('最近')} {n} {tr('条')}</option>{/each}
                 </select>
               </label>
               <label class="row">
-                <b>保留时长</b><select value={d.days} onchange={(e) => choosePreference(e.currentTarget, 'days')}>
-                  {#each [7, 30, 90] as n}<option value={n}>{n} 天</option>{/each}
-                  <option value={0}>不限</option>
+                <b>{tr('保留时长')}</b><select value={d.days} onchange={(e) => choosePreference(e.currentTarget, 'days')}>
+                  {#each [7, 30, 90] as n}<option value={n}>{n} {tr('天')}</option>{/each}
+                  <option value={0}>{tr('不限')}</option>
                 </select>
               </label>
             {/if}
@@ -1598,36 +1772,42 @@
               />
             </fieldset>
           {:else}
-            <p class="note" role="status">当前系统不支持按应用识别和设置自动翻译。</p>
+            <p class="note" role="status">{tr('当前系统不支持按应用识别和设置自动翻译。')}</p>
           {/if}
         {:else if activeSection === 'privacy'}
           <fieldset class="panel" disabled={preferenceBusy}>
-            {@render toggle('仅在本机翻译', d.local_only, toggleLocalOnly)}
+            {@render toggle(tr('仅在本机翻译'), d.local_only, toggleLocalOnly)}
             {@render toggle(
-              '跳过疑似密码和密钥',
+              tr('跳过疑似密码和密钥'),
               live.aura_guard_enabled,
               () => void savePreference({ aura_guard_enabled: !live.aura_guard_enabled }),
             )}
             <label class="row">
-              <b>自动翻译长度上限</b><select value={d.limit} onchange={(e) => choosePreference(e.currentTarget, 'limit')}>
-                {#each [500, 2000, 5000] as n}<option value={n}>{n.toLocaleString()} 字符</option>{/each}
+              <b>{tr('自动翻译长度上限')}</b><select value={d.limit} onchange={(e) => choosePreference(e.currentTarget, 'limit')}>
+                {#each [500, 2000, 5000] as n}<option value={n}>{n.toLocaleString()} {tr('字符')}</option>{/each}
               </select>
             </label>
             {#if selectionReady}
               <div class="row">
-                <b>允许自动翻译的应用</b><button class="link" onclick={() => selectSection('apps')}>应用管理 ›</button>
+                <b>{tr('允许自动翻译的应用')}</b><button class="link" onclick={() => selectSection('apps')}>{tr('应用管理 ›')}</button>
               </div>
             {/if}
           </fieldset>
         {:else if activeSection === 'system'}
           <fieldset disabled={preferenceBusy}>
             <section>
-              <h2>外观</h2>
+              <h2>{tr('外观')}</h2>
               <div class="panel">
+                <label class="row">
+                  <b>{tr('界面语言')}</b>
+                  <select value={d.language} aria-label={tr('界面语言')} onchange={(e) => saveDesktop({ language: e.currentTarget.value === 'en' ? 'en' : 'zh-CN' })}>
+                    <option value="zh-CN">简体中文</option><option value="en">English</option>
+                  </select>
+                </label>
                 <div class="row">
-                  <b>主题</b>
+                  <b>{tr('主题')}</b>
                   <div class="seg">
-                    {#each [['light', '浅色', 'sun'], ['dark', '深色', 'moon'], ['system', '跟随系统', 'monitor']] as [id, name, symbol]}<button
+                    {#each [['light', tr('浅色'), 'sun'], ['dark', tr('深色'), 'moon'], ['system', tr('跟随系统'), 'monitor']] as [id, name, symbol]}<button
                         class:selected={d.theme === id}
                         aria-pressed={d.theme === id}
                         onclick={() => saveDesktop({ theme: id })}
@@ -1637,41 +1817,85 @@
                   </div>
                 </div>
                 <label class="row">
-                  <b>字体</b><select value={d.face} onchange={(e) => choosePreference(e.currentTarget, 'face')}>
-                    <option value="system">系统默认</option><option value="serif">宋体</option><option
+                  <b>{tr('字体')}</b><select value={d.face} onchange={(e) => choosePreference(e.currentTarget, 'face')}>
+                    <option value="system">{tr('系统默认')}</option><option value="serif">{tr('宋体')}</option><option
                       value="mono"
                     >
-                      等宽字体
+                      {tr('等宽字体')}
                     </option>
                   </select>
                 </label>
-                {@render toggle('减少动态效果', d.reduced, () => void saveDesktop({ reduced: !d.reduced }))}
+                {@render toggle(tr('减少动态效果'), d.reduced, () => void saveDesktop({ reduced: !d.reduced }))}
               </div>
             </section>
+            <ProxySettings current={d.proxy} busy={installing} save={(proxy) => saveDesktop({ proxy })} />
             <section>
-              <h2>运行偏好</h2>
+              <h2>{tr('运行偏好')}</h2>
               <div class="panel">
+                {#if capabilities.scoop}
+                  <p class="row">{tr('如需开机启动，请将 Scoop 的应用快捷方式添加到 Windows 启动文件夹。')}</p>
+                {:else}
                 {@render toggle(
-                  '开机启动',
-                  !!autoStart,
-                  () => void autostart(!autoStart),
-                  autoBusy || autoStart === null,
+                  tr('开机启动'),
+                  !!autoStart?.enabled,
+                  () => void autostart(!autoStart?.enabled),
+                  autoBusy || !autoStart || autoStart.stale || autoStart.blocked,
                 )}
+                {#if autoStart?.stale || autoStart?.blocked}
+                  <div class="row wrap">
+                    <div class="grow" role="status">
+                      {#if autoStart.stale}<small>{tr('启动项仍指向旧安装位置。')}</small>{/if}
+                      {#if autoStart.blocked}<small>{tr('Windows 已禁用或未确认此启动项。请在任务管理器的「启动应用」中检查。')}</small>{/if}
+                    </div>
+                    {#if autoStart.stale}<button class="btn" disabled={autoBusy} onclick={() => autostart(true)}>{tr('修复路径')}</button>{/if}
+                    {#if autoStart.registered}<button class="btn" disabled={autoBusy} onclick={() => autostart(false)}>{tr('移除启动项')}</button>{/if}
+                    <button class="link" disabled={autoBusy} onclick={() => autostart()}>{tr('刷新')}</button>
+                  </div>
+                {/if}
                 {#if autoFailed}<div class="row danger" role="alert">
-                    开机启动设置不可用<button class="link" onclick={() => autostart()}>重试</button>
+                    {tr('开机启动设置不可用')}<button class="link" onclick={() => autostart()}>{tr('重试')}</button>
                   </div>{/if}
+                {/if}
                 {@render toggle(
-                  '后台翻译通知',
+                  tr('后台翻译通知'),
                   live.notifications_enabled,
                   () => void savePreference({ notifications_enabled: !live.notifications_enabled }),
                   false,
                   'notifications-toggle',
                 )}
                 {@render toggle(
-                  '关闭仪表盘时隐藏到托盘',
+                  tr('关闭仪表盘时隐藏到托盘'),
                   d.hide_on_close,
                   () => void saveDesktop({ hide_on_close: !d.hide_on_close }),
                 )}
+              </div>
+            </section>
+            <section>
+              <h2>{tr('数据与重置')}</h2>
+              <div class="panel">
+                {#if capabilities.backup}
+                  <div class="row wrap">
+                    <div class="grow">
+                      <b>{tr('迁移翻译方案')}</b>
+                      <small>{tr('包含提示词、术语和应用规则。排除密钥、服务地址、MCP 命令、应用路径和历史记录。')}</small>
+                    </div>
+                    <button class="btn" disabled={transferBlocked} onclick={() => confirmChange(tr('导出备份？'),
+                      tr('备份是明文 JSON，包含方案名、模型、提示词、术语和程序文件名。请先检查其中的私人信息，妥善保管备份。'),
+                      tr('选择保存位置'), { transfer: 'export' })}>{tr('导出备份')}</button>
+                    <button class="btn" disabled={transferBlocked} onclick={() => transfer('preview')}>{tr('导入备份')}</button>
+                  </div>
+                {/if}
+                <div class="row wrap">
+                  <div class="grow">
+                    <b>{tr('恢复默认偏好')}</b>
+                    <small>{tr('保留翻译方案、凭据、历史、应用规则、隐私与网络设置。')}</small>
+                  </div>
+                  <button class="btn" disabled={transferBlocked} onclick={() => confirmChange(tr('重置偏好设置？'),
+                    tr('将恢复默认外观与窗口行为，关闭全局快捷键、复制翻译和划词翻译，启用敏感内容拦截。保留方案、凭据、历史、应用规则、代理、隐私、通知和开机启动设置。'),
+                    tr('确认重置'), { transfer: 'reset' })}>{tr('重置偏好设置')}</button>
+                </div>
+                {#if hasUnsavedChanges || settingsConflict}<p class="row" role="status">{tr('请先保存或放弃未完成的编辑。')}</p>
+                {:else if transferMessage}<p class="row" role="status">{transferMessage}</p>{/if}
               </div>
             </section>
           </fieldset>
@@ -1682,61 +1906,91 @@
             <p>v{version}</p>
           </div>
           <section>
-            <h2>应用信息</h2>
+            <h2>{tr('应用信息')}</h2>
             <div class="panel">
-              {#if capabilities.updater}
+              {#if capabilities.scoop}
+                <p class="row">{tr('退出 Aura 后，运行')} <code>scoop update aura-translation</code> {tr('更新。')}</p>
+              {:else if capabilities.updater}
                 <div class="row">
                   <div class="grow">
-                    <b>自动检查更新</b>
-                    <small>启动时及此后每 24 小时连接 GitHub，确认后才下载安装。</small>
+                    <b>{tr('自动检查更新')}</b>
+                    <small>{tr('启动时及此后每 24 小时连接 GitHub，确认后才下载安装。')}</small>
                   </div>
-                  <button class="switch" role="switch" aria-label="自动检查更新"
+                  <button class="switch" role="switch" aria-label={tr('自动检查更新')}
                     aria-checked={d.check_updates} disabled={preferenceBusy || installing}
                     onclick={() => saveDesktop({ check_updates: !d.check_updates })}></button>
                 </div>
                 <div class="row wrap">
                   <div class="grow" role="status">
-                    <b>{update.version ? '新版本 v' + update.version : '版本更新'}</b>
+                    <b>{update.version ? tr('新版本 v') + update.version : tr('版本更新')}</b>
                     {#if updateError}<small class="danger">{updateError}</small>
-                    {:else if installing}<small>正在下载和验证，请留意退出提示。</small>
-                    {:else if update.phase === 'failed'}<small>无法检查更新，请稍后重试。</small>
-                    {:else if update.phase === 'current'}<small>已是最新版本</small>
-                    {:else if update.phase === 'available' && hasUnsavedChanges}<small>请先保存服务或方案更改。</small>
+                    {:else if update.phase === 'downloading'}
+                      <small>{tr('正在下载')} {percent === undefined ? ((update.downloaded ?? 0) / 1048576).toFixed(1) + ' MB' : percent + '%'}</small>
+                      <progress class="download" aria-label={tr('安装包下载进度')} max="100" value={percent}></progress>
+                    {:else if installing}<small>{tr('签名已验证，请留意退出提示。')}</small>
+                    {:else if update.retry}<small>{tr('更新未安装，请重试或查看发布页。')}</small>
+                    {:else if update.phase === 'failed'}<small>{tr('无法检查更新，请稍后重试。')}</small>
+                    {:else if update.phase === 'current'}<small>{tr('已是最新版本')}</small>
+                    {:else if update.phase === 'available' && hasUnsavedChanges}<small>{tr('请先保存服务或方案更改。')}</small>
                     {/if}
                   </div>
-                  {#if update.phase === 'available' && update.version}
+                  {#if update.phase === 'downloading'}
+                    <button class="btn" disabled={canceling} onclick={cancelDownload}>{tr('取消下载')}</button>
+                  {:else if update.phase === 'available' && update.version}
                     {@const offered = update.version}
                     <button class="primary" disabled={!canInstall} onclick={() => confirmChange(
-                      '安装 Aura v' + offered + '？', '将从 GitHub 下载并验证安装包。安装时 Aura 会退出，请先保存工作。',
-                      '确认安装', { install: offered })}>下载并安装</button>
+                      tr('安装 Aura v{0}？', offered), tr('将从 GitHub 下载并验证安装包。安装时 Aura 会退出，请先保存工作。'),
+                      tr('确认安装'), { install: offered })}>{update.retry ? tr('重试下载') : tr('下载并安装')}</button>
                   {:else}
                     <button class="btn" disabled={requestingUpdate || installing || update.phase === 'checking'}
-                      onclick={() => requestUpdate()}>{installing ? '正在更新…' : update.phase === 'checking' ? '正在检查…' : '检查更新'}</button>
+                      onclick={() => requestUpdate()}>{installing ? tr('正在更新…') : update.phase === 'checking' ? tr('正在检查…') : tr('检查更新')}</button>
                   {/if}
                 </div>
+                {#if update.notes && (update.phase === 'available' || installing)}
+                  <div class="row"><p class="release-notes">{update.notes}</p></div>
+                {/if}
               {/if}
               <div class="row">
-                <b>{capabilities.updater ? '更新日志' : '版本更新'}</b><a
+                <b>{capabilities.updater ? tr('更新日志') : tr('版本更新')}</b><a
                   class="btn"
                   href="https://github.com/MapleAllen/Aura-Translation/releases"
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  查看发布版本 ↗
+                  {tr('查看发布版本 ↗')}
                 </a>
               </div>
               <details class="licenses">
-                <summary>开源许可 · MIT / Lucide</summary>
+                <summary>{tr('开源许可 · MIT / Lucide')}</summary>
                 <pre>{license}{'\n'}{lucide}</pre>
               </details>
+            </div>
+          </section>
+          <section>
+            <h2>{tr('本机诊断')}</h2>
+            <div class="panel">
+              <div class="row wrap">
+                <div class="grow">
+                  <b>{tr('诊断摘要')}</b>
+                  <small>{tr('仅包含应用、系统和 WebView 版本、缩放比例与最近错误码。不会自动上传。')}</small>
+                </div>
+                <button class="btn" onclick={() => diagnostics('copy')}>{tr('复制脱敏诊断摘要')}</button>
+              </div>
+              {#if /Win/.test(navigator.platform)}
+                <div class="row wrap">
+                  <button class="btn" onclick={() => diagnostics('logs')}>{tr('打开日志目录')}</button>
+                  <button class="btn" onclick={() => diagnostics('data')}>{tr('打开数据目录')}</button>
+                </div>
+              {/if}
+              {#if diagnosticMessage}<p class="row" role="status">{diagnosticMessage}</p>{/if}
             </div>
           </section>
         {/if}
       </main>
       {#if preferenceError}
-        <p class="settings-footer danger" role="alert">{preferenceError}</p>
+        <p class="settings-footer danger" role="alert">{tr(preferenceError)}</p>
       {:else if savingPreference}
-        <p class="sr-only" role="status">正在保存设置…</p>
+        <p class="sr-only" role="status">{tr('正在保存设置…')}</p>
       {/if}
       {#if settingsRefreshFailed || (editingProfile && (settingsConflict || saveStatusLabel || activeSection === 'provider' || validation))}
         <footer class="settings-footer" class:has-conflict={settingsConflict}>
@@ -1744,11 +1998,11 @@
             <div class="settings-conflict" data-testid="settings-profile-conflict">
               <p class="save-status" role="status">
                 {#if settingsRefreshFailed}
-                  无法刷新当前设置。未保存的更改仍在此处。
+                  {tr('无法刷新当前设置。未保存的更改仍在此处。')}
                 {:else if differentProfile}
-                  当前使用「{activeProfileName}」。此处保留「{draftProfileName}」的未保存更改。
+                  {tr('当前使用「')}{activeProfileName}{tr('」。此处保留「')}{draftProfileName}{tr('」的未保存更改。')}
                 {:else}
-                  当前设置已更新。此处保留你的未保存更改。
+                  {tr('当前设置已更新。此处保留你的未保存更改。')}
                 {/if}
               </p>
               <div class="conflict-actions">
@@ -1759,7 +2013,7 @@
                     disabled={settingsMutation}
                     onclick={() => loadCurrentSettings()}
                   >
-                    重新加载
+                    {tr('重新加载')}
                   </button>
                 {:else}
                   {#if differentProfile && draftProfileExists}
@@ -1770,7 +2024,7 @@
                       disabled={settingsMutation}
                       onclick={() => activateProfile(draftBaseline!.active_profile_id)}
                     >
-                      切回并继续编辑
+                      {tr('切回并继续编辑')}
                     </button>
                   {:else if !differentProfile}
                     <button
@@ -1779,7 +2033,7 @@
                       disabled={settingsMutation}
                       onclick={keepConflictingChanges}
                     >
-                      保留我的更改
+                      {tr('保留我的更改')}
                     </button>
                   {/if}
                   <button
@@ -1789,7 +2043,7 @@
                     disabled={settingsMutation}
                     onclick={() => loadCurrentSettings(true)}
                   >
-                    放弃更改并加载当前方案
+                    {tr('放弃更改并加载当前方案')}
                   </button>
                 {/if}
               </div>
@@ -1803,12 +2057,12 @@
               role="status"
             >
               {validation ||
-                (blockedForSave ? '请先选择本机服务' : !approved ? '请先初始化 MCP 服务' : saveStatusLabel)}
+                (blockedForSave ? tr('请先选择本机服务') : !approved ? tr('请先初始化 MCP 服务') : tr(saveStatusLabel))}
             </p>
           {/if}
           <button
             class="btn primary"
-            aria-label="保存设置"
+            aria-label={tr('保存设置')}
             type="button"
             disabled={!configLoaded ||
               changingProvider ||
@@ -1819,7 +2073,7 @@
               !!validation}
             onclick={saveConfig}
           >
-            {saving ? '正在保存…' : activeSection === 'provider' ? '应用到当前方案' : '保存设置'}
+            {saving ? tr('正在保存…') : activeSection === 'provider' ? tr('应用到当前方案') : tr('保存设置')}
           </button>
         </footer>{/if}
     </div>

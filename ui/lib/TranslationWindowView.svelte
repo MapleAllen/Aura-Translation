@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { guestTrialEnabled } from './buildFeatures';
+  import { systemMessage, tr } from './i18n.svelte';
   import { listen, type EventCallback } from '@tauri-apps/api/event';
   import { applyAppearance } from './theme';
 
@@ -84,7 +86,7 @@
   let pendingPinChange = Promise.resolve();
   let popupElement = $state<HTMLDivElement | null>(null);
   type GuestTrialStatus = { available: boolean; max_characters: number };
-  const guestTrialExample = 'Could you send me the updated draft before tomorrow’s meeting?';
+  const guestTrialExample = guestTrialEnabled ? 'Could you send me the updated draft before tomorrow’s meeting?' : '';
 
   type TranslationChunkPayload = {
     request_id: number;
@@ -150,17 +152,17 @@
     draftSourceText.trim() === translatedTextTriggerText && !languages ? lastRequestConfig : null);
   const errorMessage = $derived.by(() => {
     if (!requestError) return '';
-    if (requestError.unconfirmedProfile) return '无法确认选中的翻译方案，请重新选择或检查服务设置。';
+    if (requestError.unconfirmedProfile) return tr('无法确认选中的翻译方案，请重新选择或检查服务设置。');
     if (!originalRetry || (originalRetry.active_profile_id === draftConfig.active_profile_id &&
         originalRetry.provider === draftConfig.provider && originalRetry.api_base_url === draftConfig.api_base_url)) {
-      return requestError.message;
+      return systemMessage(requestError.message);
     }
-    const name = profileStore?.profiles.find(p => p.id === originalRetry.active_profile_id)?.name ?? '原方案';
+    const name = profileStore?.profiles.find(p => p.id === originalRetry.active_profile_id)?.name ?? tr('原方案');
     const address = originalRetry.api_base_url;
-    let origin = '地址无效';
-    if (address.startsWith('stdio:')) origin = 'MCP 外部程序';
+    let origin = tr('地址无效');
+    if (address.startsWith('stdio:')) origin = tr('MCP 外部程序');
     else if (URL.canParse(address)) origin = new URL(address).origin;
-    return `重试将使用「${name}」 · ${origin}。${requestError.message}`;
+    return tr('重试将使用「{0}」 · {1}。{2}', name, origin, systemMessage(requestError.message));
   });
   const hasDraftChanges = $derived(draftSourceText.trim() !== previousSourceText.trim());
   const hasUnsubmittedDraft = $derived(hasDraftChanges && (!guestMode || draftSourceText !== guestTrialExample));
@@ -200,7 +202,7 @@
       if (notifyOnFailure) {
         pushNotification(createDaemonErrorNotification({
           code: 'config-load-failed',
-          message: '无法从桌面后端加载本地 Aura 配置。',
+          message: tr('无法从桌面后端加载本地 Aura 配置。'),
           recoverable: true,
         }));
       }
@@ -216,7 +218,7 @@
       pushNotification(
         createDaemonErrorNotification({
           code: 'profiles-load-failed',
-          message: '无法加载翻译配置方案。',
+          message: tr('无法加载翻译配置方案。'),
           recoverable: true,
         }),
       );
@@ -240,7 +242,7 @@
       const entries = await invoke<TranslationHistoryEntry[]>('get_translation_history');
       if (request === recentRequest) recentEntries = entries.slice(0, 5);
     } catch {
-      if (request === recentRequest) recentError = '无法加载近期翻译记录。';
+      if (request === recentRequest) recentError = tr('无法加载近期翻译记录。');
     } finally {
       if (request === recentRequest) recentLoading = false;
     }
@@ -275,7 +277,7 @@
           requestError.unconfirmedProfile = profileId;
           return;
         }
-        throw new Error('无法确认选中的翻译方案。');
+        throw new Error(tr('无法确认选中的翻译方案。'));
       }
       acceptProfile(selected);
     } catch (e) {
@@ -283,7 +285,7 @@
       pushNotification(
         createDaemonErrorNotification({
           code: 'profile-activate-failed',
-          message: '无法切换翻译配置方案，请在设置中重试。',
+          message: tr('无法切换翻译配置方案，请在设置中重试。'),
           recoverable: true,
         }),
       );
@@ -300,7 +302,7 @@
       pushNotification(
         createDaemonErrorNotification({
           code: 'clipboard-copy-failed',
-          message: '无法将译文复制到剪贴板。',
+          message: tr('无法将译文复制到剪贴板。'),
           recoverable: true,
         }),
       );
@@ -315,7 +317,7 @@
       pushNotification(
         createDaemonErrorNotification({
           code: 'history-retry-failed',
-          message: '无法按原方案重译，请检查方案、启动参数和隐私设置。',
+          message: tr('无法按原方案重译，请检查方案、启动参数和隐私设置。'),
           recoverable: true,
         }),
       );
@@ -354,15 +356,15 @@
   function guestError(error: unknown) {
     const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : null;
     switch (code) {
-      case 'too_long': return `试译最多支持 ${guestMaxCharacters} 个字符，请缩短原文。`;
-      case 'invalid_input': return '请输入一段有效的原文。';
-      case 'rate_limited': return '试译过于频繁，请稍后重试。';
-      case 'budget_exhausted': return '今日试译额度已用完。你也可以使用自己的翻译服务。';
-      case 'unavailable': return '试译服务暂不可用。你也可以使用自己的翻译服务。';
-      case 'busy': return '试译服务繁忙，请稍后重试。';
-      case 'timeout': return '试译超时，原文已保留。请重试。';
-      case 'network': return '无法连接试译服务，请检查网络后重试。';
-      default: return '试译暂未成功，原文已保留。请重试。';
+      case 'too_long': return tr('试译最多支持 {0} 个字符，请缩短原文。', guestMaxCharacters);
+      case 'invalid_input': return tr('请输入一段有效的原文。');
+      case 'rate_limited': return tr('试译过于频繁，请稍后重试。');
+      case 'budget_exhausted': return tr('今日试译额度已用完。你也可以使用自己的翻译服务。');
+      case 'unavailable': return tr('试译服务暂不可用。你也可以使用自己的翻译服务。');
+      case 'busy': return tr('试译服务繁忙，请稍后重试。');
+      case 'timeout': return tr('试译超时，原文已保留。请重试。');
+      case 'network': return tr('无法连接试译服务，请检查网络后重试。');
+      default: return tr('试译暂未成功，原文已保留。请重试。');
     }
   }
 
@@ -439,7 +441,7 @@
 
   function allowReplace() {
     if (!hasUnsubmittedDraft) return true;
-    return window.confirm('放弃未提交的草稿？');
+    return window.confirm(tr('放弃未提交的草稿？'));
   }
 
   async function openFreshEditor(asGuest = false, confirmed = false) {
@@ -448,10 +450,10 @@
     taskConfig = null;
     void cancelCurrentTranslation();
     currentRequestId += 1;
-    guestMode = asGuest;
+    guestMode = guestTrialEnabled && asGuest;
 
     translatedTextTriggerText = '';
-    draftSourceText = asGuest ? guestTrialExample : '';
+    draftSourceText = guestTrialEnabled && asGuest ? guestTrialExample : '';
     translatedText = '';
     translatedTargetLang = undefined;
     previousTranslation = null;
@@ -475,7 +477,7 @@
       confirmedDraft = undefined;
       pushNotification(createDaemonErrorNotification({
         code: 'new-translation-failed',
-        message: '无法打开新的翻译编辑区。请重试，或检查翻译服务设置。',
+        message: tr('无法打开新的翻译编辑区。请重试，或检查翻译服务设置。'),
         recoverable: true,
       }));
     } finally {
@@ -507,7 +509,7 @@
     } catch {
       pushNotification(createDaemonErrorNotification({
         code: 'settings-open-failed',
-        message: '暂时无法打开翻译服务设置。',
+        message: tr('暂时无法打开翻译服务设置。'),
         recoverable: true,
       }));
     }
@@ -564,7 +566,7 @@
     automaticToken?: number,
   ) {
     lastRequestConfig = cloneAppConfig(requestConfig);
-    if (['deepseek', 'openrouter'].includes(requestConfig.provider) && !requestConfig.api_key) {
+    if (['deepseek', 'openrouter'].includes(requestConfig.provider) && !requestConfig.credential_ref && !requestConfig.api_key) {
       if (dispatchId !== undefined) void releaseReservation(dispatchId);
       showTranslationFailure('No API key configured.');
       return;
@@ -593,7 +595,7 @@
   async function submitTranslation(intent: 'draft' | 'retry') {
     const text = draftSourceText.trim();
     if (!text) return;
-    if (guestMode) {
+    if (guestTrialEnabled && guestMode) {
       await submitGuestTrial();
       return;
     }
@@ -614,7 +616,7 @@
     if (!isCurrentRequest(requestId)) return;
     if (!requestConfig) {
       editing = true;
-      showTranslationFailure('无法加载本次翻译的配置。');
+      showTranslationFailure(tr('无法加载本次翻译的配置。'));
       return;
     }
     const submitted = refreshTask ? refreshAutomaticTask(requestConfig) : requestConfig;
@@ -634,7 +636,7 @@
       const text = await invoke<string | null>('read_translation_clipboard');
       if (!input.isConnected || input.readOnly) return;
       if (!text) {
-        throw new Error('剪贴板里没有可粘贴的文字。');
+        throw new Error(tr('剪贴板里没有可粘贴的文字。'));
       }
       input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
       draftSourceText = input.value;
@@ -663,7 +665,7 @@
         pushNotification(
           createDaemonErrorNotification({
             code: 'window-pin-save-failed',
-            message: '无法更新窗口行为，请在设置中重试。',
+            message: tr('无法更新窗口行为，请在设置中重试。'),
             recoverable: true,
           }),
         );
@@ -690,7 +692,7 @@
       pushNotification(
         createDaemonErrorNotification({
           code: 'clipboard-copy-failed',
-          message: '无法将译文复制到剪贴板。',
+          message: tr('无法将译文复制到剪贴板。'),
           recoverable: true,
         }),
       );
@@ -708,7 +710,7 @@
     } catch {
       pushNotification(createDaemonErrorNotification({
         code: 'exit-failed',
-        message: '无法确认退出，请重试。草稿仍保留在窗口中。',
+        message: tr('无法确认退出，请重试。草稿仍保留在窗口中。'),
         recoverable: true,
       }));
     }
@@ -838,7 +840,7 @@
         showWindow();
         pushNotification(createDaemonErrorNotification({
           code: 'history-replay-blocked',
-          message: '重译已停止，请从历史记录中重新确认发送目的地。',
+          message: tr('重译已停止，请从历史记录中重新确认发送目的地。'),
           recoverable: true,
         }));
         return;
@@ -860,7 +862,7 @@
       void releaseReservation(dispatchId);
       if (isCurrentRequest(requestId)) {
         editing = true;
-        showTranslationFailure('无法加载本次翻译的配置。');
+        showTranslationFailure(tr('无法加载本次翻译的配置。'));
       }
       return;
     }
@@ -894,7 +896,7 @@
     if (appState === 'loading' || appState === 'streaming') {
       flushPendingStreamText();
       if (translatedText.trim()) showCompletedTranslation();
-      else showTranslationFailure('翻译服务未返回译文。请重试。');
+      else showTranslationFailure(tr('翻译服务未返回译文。请重试。'));
     }
   }
 
@@ -950,7 +952,7 @@
       // Subscribe before reading the initial snapshot so saves during startup
       // cannot fall between get_config and the first update listener.
       unlisteners.push(
-        await listen<AppConfig>('config-updated', (event) => {
+        await listenEditor<AppConfig>('config-updated', (event) => {
           if (disposed) return;
           config = cloneAppConfig(event.payload);
           if (requestError?.unconfirmedProfile === config.active_profile_id) acceptProfile(config);
@@ -983,7 +985,7 @@
         }),
       );
 
-      unlisteners.push(
+      if (guestTrialEnabled) unlisteners.push(
         await listenEditor<GuestTrialStatus | undefined>('show-guest-trial', async (event) => {
           if (event.payload) {
             guestAvailable = event.payload.available;
@@ -1184,10 +1186,10 @@
   aria-labelledby="exit-title"
   oncancel={(event) => { event.preventDefault(); void finishExit('cancel'); }}
 >
-  <h2 id="exit-title" class="font-semibold">有未提交的原文，确定退出？</h2>
-  <p class="mt-2 text-sm text-aura-text-dim">退出后无法恢复这份草稿。</p>
+  <h2 id="exit-title" class="font-semibold">{tr('有未提交的原文，确定退出？')}</h2>
+  <p class="mt-2 text-sm text-aura-text-dim">{tr('退出后无法恢复这份草稿。')}</p>
   <div class="mt-5 flex flex-wrap justify-end gap-2 text-sm">
-    <button class="rounded-lg bg-aura-action px-3 py-2 text-white hover:bg-aura-action-hover" onclick={() => finishExit('cancel')}>取消退出</button>
-    <button class="rounded-lg border border-aura-border px-3 py-2 text-aura-error hover:bg-aura-danger-surface" onclick={() => finishExit('exit')}>放弃草稿并退出</button>
+    <button class="rounded-lg bg-aura-action px-3 py-2 text-white hover:bg-aura-action-hover" onclick={() => finishExit('cancel')}>{tr('取消退出')}</button>
+    <button class="rounded-lg border border-aura-border px-3 py-2 text-aura-error hover:bg-aura-danger-surface" onclick={() => finishExit('exit')}>{tr('放弃草稿并退出')}</button>
   </div>
 </dialog>

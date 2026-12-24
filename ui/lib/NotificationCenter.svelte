@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { systemMessage, tr } from './i18n.svelte';
   import type { AppNotification } from './notifications';
 
   type Props = {
@@ -44,16 +45,16 @@
             </div>
             <div class="min-w-0 flex-1">
               <p class="text-xs font-display font-semibold tracking-[0.08em]">
-                {notification.title}
+                {tr(notification.title)}
               </p>
               <p class="mt-0.5 break-words text-xs leading-relaxed text-aura-text-dim">
-                {notification.message}
+                {systemMessage(notification.message)}
               </p>
             </div>
             <button
               class="flex h-6 w-6 shrink-0 items-center justify-center text-aura-text-muted transition-colors hover:text-aura-text"
               type="button"
-              aria-label={`关闭通知：${notification.title}`}
+              aria-label={tr('关闭通知：{0}', notification.title)}
               data-testid={`dismiss-${notification.id}`}
               onclick={() => ondismiss(notification.id)}
             >

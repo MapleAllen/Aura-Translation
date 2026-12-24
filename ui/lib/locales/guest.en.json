@@ -1,0 +1,22 @@
+{
+  "返回在线试译": "Back to online trial",
+  "Aura 在线试译": "Aura online trial",
+  "试译一段文字": "Try a translation",
+  "提交试译后，这段原文会发送到 Aura 在线试译服务。": "Submitting this sample sends the source text to Aura's online trial service.",
+  "试译": "Try it",
+  "试译最多支持 {0} 个字符，请缩短原文。": "The trial supports up to {0} characters. Shorten the text.",
+  "试译过于频繁，请稍后重试。": "Too many trials. Try again later.",
+  "今日试译额度已用完。你也可以使用自己的翻译服务。": "Today's trial quota is used up. You can still use your own service.",
+  "试译服务暂不可用。你也可以使用自己的翻译服务。": "Trial unavailable. You can still use your own service.",
+  "试译服务繁忙，请稍后重试。": "The trial service is busy. Try again later.",
+  "试译超时，原文已保留。请重试。": "Trial timed out. Your text is still here. Try again.",
+  "无法连接试译服务，请检查网络后重试。": "Couldn't reach the trial service. Check your network and try again.",
+  "试译暂未成功，原文已保留。请重试。": "Trial failed. Your text is still here. Try again.",
+  "无法连接游客试译服务，请检查网络后再试。": "Couldn't reach the trial service. Check your network.",
+  "游客试译暂时不可用，可在设置中配置自己的翻译服务。": "The trial is unavailable. Set up your own service in Settings.",
+  "内容超过游客试译的字数上限，请缩短后再试。": "The text exceeds the trial limit. Shorten it and try again.",
+  "游客试译响应超时，请稍后重试。": "Trial request timed out. Try again later.",
+  "游客试译服务响应异常，请稍后重试。": "The trial service returned an unexpected response. Try again later.",
+  "今天的游客试译额度已用完，请稍后再来。": "Today's trial quota is used up. Try again later.",
+  "游客试译服务正忙，请稍后再试。": "The trial service is busy. Try again later."
+}

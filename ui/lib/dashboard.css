@@ -930,6 +930,21 @@
 }
 
 .dashboard .rail nav button { position: relative; }
+.dashboard .download {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  height: 7px;
+  accent-color: var(--a);
+}
+.dashboard .release-notes {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 12em;
+  overflow: auto;
+  line-height: 1.65;
+  font-size: 13px;
+}
 .dashboard .update-dot {
   position: absolute;
   top: 7px;

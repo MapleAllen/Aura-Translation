@@ -1,3 +1,4 @@
+import { tr } from './i18n.svelte';
 import {
   cloneAppConfig,
   defaultDesktop,
@@ -86,14 +87,14 @@ export function serviceSummary(config: Pick<Draft, 'provider' | 'api_base_url' |
     ollama: 'Ollama',
     deepseek: 'DeepSeek',
     openrouter: 'OpenRouter',
-    compatible: '兼容接口',
+    compatible: tr('兼容接口'),
     mcp: 'MCP',
   }[provider];
   if (config.desktop.local_only && blockedLocally(provider, api_base_url, model))
-    return { name, scope: '仅本机策略已阻止' };
-  if (provider === 'mcp' && api_base_url.startsWith('stdio:')) return { name, scope: '外部程序' };
-  if (!validAddress(config)) return { name, scope: '待配置' };
-  return { name, scope: isLocal(api_base_url) ? '本机接口' : '联网接口' };
+    return { name, scope: tr('仅本机策略已阻止') };
+  if (provider === 'mcp' && api_base_url.startsWith('stdio:')) return { name, scope: tr('外部程序') };
+  if (!validAddress(config)) return { name, scope: tr('待配置') };
+  return { name, scope: isLocal(api_base_url) ? tr('本机接口') : tr('联网接口') };
 }
 
 export function destination(url: string) {
@@ -102,7 +103,7 @@ export function destination(url: string) {
     const u = new URL(url);
     return u.origin + u.pathname;
   } catch {
-    return '地址无效';
+    return tr('地址无效');
   }
 }
 export function endpoint(config: AppConfig) {
@@ -125,8 +126,8 @@ export function termError(terms: string) {
     const i = line.includes('=') ? line.indexOf('=') : line.indexOf('→');
     const key = line.slice(0, i).trim().toLowerCase();
     const value = line.slice(i + 1).trim();
-    if (i < 1 || !key || !value) return '请按「原词 = 译词」逐行填写术语。';
-    if (seen.has(key) && seen.get(key) !== value) return '同一术语有多个译法，请保留一个。';
+    if (i < 1 || !key || !value) return tr('请按「原词 = 译词」逐行填写术语。');
+    if (seen.has(key) && seen.get(key) !== value) return tr('同一术语有多个译法，请保留一个。');
     seen.set(key, value);
   }
   return '';

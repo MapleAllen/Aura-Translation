@@ -111,6 +111,12 @@ impl TranslationHistoryStore {
         )
     }
 
+    pub(crate) fn recovered(&mut self, p: &crate::desktop::Preferences) -> Result<(), String> {
+        self.entries.clear();
+        self.load_error = None;
+        self.set_policy(p).map(|_| ())
+    }
+
     pub fn set_policy(&mut self, p: &crate::desktop::Preferences) -> Result<bool, String> {
         if let Some(error) = &self.load_error {
             return Err(error.clone());
@@ -188,37 +194,6 @@ impl TranslationHistoryStore {
         .map_err(|_| WRITE_WARNING)
     }
 
-    #[cfg(test)]
-    pub fn record_error(
-        &mut self,
-        source_text: &str,
-        error_message: &str,
-        source_lang: &str,
-        target_lang: &str,
-        provider: &Provider,
-        model: &str,
-        api_base_url: &str,
-        profile_id: Option<&str>,
-        usage: Option<TranslationUsage>,
-    ) -> Result<(), String> {
-        self.insert_entry(TranslationHistoryEntry {
-            id: next_history_id(),
-            source_text: source_text.to_string(),
-            translated_text: String::new(),
-            error_message: Some(error_message.to_string()),
-            source_lang: source_lang.to_string(),
-            target_lang: target_lang.to_string(),
-            provider: provider.clone(),
-            model: model.to_string(),
-            api_base_url: api_base_url.to_string(),
-            profile_id: profile_id.map(str::to_string),
-            stdio_binding: None,
-            usage,
-            status: TranslationHistoryStatus::Error,
-            created_at_ms: current_timestamp_ms(),
-        })
-    }
-
     pub fn find(&self, entry_id: &str) -> Option<TranslationHistoryEntry> {
         self.retained(self.keep, self.days)
             .find(|entry| entry.id == entry_id)
@@ -264,15 +239,15 @@ impl TranslationHistoryStore {
         if let Some(error) = &self.load_error {
             return Err(error.clone());
         }
+        // A file can also become unreadable after startup. Leave it intact
+        // for the explicit backup and recovery flow on the next launch.
+        read_json::<Vec<TranslationHistoryEntry>>(&self.path)?;
         write_json(&self.path, &entries)
     }
 }
 
-fn history_path() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("aura-translation")
-        .join("history.json")
+pub(crate) fn history_path() -> PathBuf {
+    crate::config::settings_dir().join("history.json")
 }
 
 fn current_timestamp_ms() -> u64 {
@@ -643,17 +618,22 @@ mod tests {
         let fixture = HistoryFixture::new();
         let mut store = fixture.load();
         store
-            .record_error(
-                "hello",
-                "Translation failed.",
-                "English",
-                "Chinese",
-                &Provider::OpenRouter,
-                "mistral",
-                "https://openrouter.ai/api",
-                Some("openrouter"),
-                None,
-            )
+            .insert_entry(TranslationHistoryEntry {
+                id: next_history_id(),
+                source_text: "hello".into(),
+                translated_text: String::new(),
+                error_message: Some("Translation failed.".into()),
+                source_lang: "English".into(),
+                target_lang: "Chinese".into(),
+                provider: Provider::OpenRouter,
+                model: "mistral".into(),
+                api_base_url: "https://openrouter.ai/api".into(),
+                profile_id: Some("openrouter".into()),
+                stdio_binding: None,
+                usage: None,
+                status: TranslationHistoryStatus::Error,
+                created_at_ms: current_timestamp_ms(),
+            })
             .expect("history record should succeed");
         let entry_id = store.list().first().unwrap().id.clone();
 
@@ -679,6 +659,21 @@ mod tests {
         assert_eq!(store.list()[0].usage.as_ref().unwrap().total_tokens, 16);
         assert!(store.clear().expect("clear should succeed").is_empty());
         assert!(fixture.load().list().is_empty());
+    }
+
+    #[test]
+    fn history_damaged_during_use_is_not_overwritten_before_recovery() {
+        let fixture = HistoryFixture::new();
+        let mut store = fixture.load();
+        record_sample(&mut store, 1).unwrap();
+        let id = store.list()[0].id.clone();
+        let broken = b"[{\"source\":\"private-value\",";
+        fs::write(&fixture.path, broken).unwrap();
+        assert!(record_sample(&mut store, 2).is_err());
+        assert!(store.delete(&id).is_err());
+        assert!(store.clear().is_err());
+        assert_eq!(store.list()[0].id, id);
+        assert_eq!(fs::read(&fixture.path).unwrap(), broken);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { setInterfaceLanguage } from './i18n.svelte';
 import { defaultDesktop, type AppConfig } from './appConfig';
 /**
  * Appearance tokens for the Aura shell.
@@ -147,6 +148,7 @@ export function applyAppearance(config: AppConfig): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
   const prefs = config.desktop;
+  setInterfaceLanguage(prefs?.language);
   const family = selectedFont(prefs?.face);
   for (const token of ['--font-body', '--font-display', '--font-mono']) {
     if (family) root.style.setProperty(token, family);

@@ -8,6 +8,10 @@ thread_local! {
     static FAIL_RESTORE: Cell<bool> = const { Cell::new(false) };
 }
 
+pub(super) fn fail_next_replace(file: &'static str) {
+    FAIL_REPLACE.set(Some(file));
+}
+
 pub(super) fn before_replace(path: &Path) -> std::io::Result<()> {
     if FAIL_REPLACE.get().is_some_and(|name| path.ends_with(name)) {
         FAIL_REPLACE.set(None);
@@ -111,6 +115,101 @@ fn profile_failure_keeps_previous_credential() {
 #[test]
 fn failed_clear_keeps_previous_credential() {
     failed_save("profiles.json", "");
+}
+
+impl Settings {
+    fn with_two_profiles() -> (Self, String) {
+        let mut settings = Self::default();
+        settings.save(A, FIRST).unwrap();
+        let old = settings.state.read().unwrap().clone();
+        let mut next = old.clone();
+        let mut profiles = settings.profiles.read().unwrap().snapshot();
+        let draft = AppConfig {
+            api_base_url: B.into(),
+            api_key: SECOND.into(),
+            ..old.clone()
+        };
+        profiles
+            .create_and_activate("second", &draft, &mut next)
+            .unwrap();
+        persist_profile_config(
+            &settings.state,
+            &settings.profiles,
+            Some(&old),
+            &mut next,
+            &mut settings.revision,
+            Some(profiles),
+        )
+        .unwrap();
+        (settings, next.active_profile_id)
+    }
+
+    fn delete(&mut self, id: &str) -> Result<(), String> {
+        let old = self.state.read().unwrap().clone();
+        let mut next = old.clone();
+        let mut profiles = self.profiles.read().unwrap().snapshot();
+        profiles.delete(id, &mut next)?;
+        secrets::hydrate_api_key(&mut next)?;
+        persist_profile_config(
+            &self.state,
+            &self.profiles,
+            Some(&old),
+            &mut next,
+            &mut self.revision,
+            Some(profiles),
+        )
+        .map(|warning| assert!(warning.is_none()))
+    }
+}
+
+fn compatible_key(id: &str) -> String {
+    secrets::load_provider_api_key(&Provider::Compatible, Some(id)).unwrap()
+}
+
+#[test]
+fn deleting_an_inactive_profile_forgets_its_credentials_only() {
+    let (mut settings, id) = Settings::with_two_profiles();
+    assert_eq!(compatible_key("default"), FIRST);
+    settings.delete("default").unwrap();
+    assert!(compatible_key("default").is_empty());
+    assert_eq!(compatible_key(&id), SECOND);
+    restart(B, SECOND);
+}
+
+#[test]
+fn deleting_an_active_profile_rolls_back_all_provider_keys_until_both_files_commit() {
+    let (mut settings, id) = Settings::with_two_profiles();
+    let current = settings.state.read().unwrap().clone();
+    let mut previous_provider = AppConfig {
+        active_profile_id: id.clone(),
+        api_key: "synthetic-older-provider".into(),
+        ..Default::default()
+    };
+    assert!(secrets::stage_api_key(&mut previous_provider, &current)
+        .unwrap()
+        .unwrap()
+        .commit()
+        .is_none());
+    let previous = || secrets::load_provider_api_key(&Provider::DeepSeek, Some(&id)).unwrap();
+    // The earlier provider has already been staged when deletion of the
+    // current provider fails. Both must still be available after rollback.
+    secrets::FAIL_KEY_DELETE.set(Some(Provider::Compatible.profile_secret_account_name(&id)));
+    assert!(settings.delete(&id).is_err());
+    assert_eq!(previous(), previous_provider.api_key);
+    assert_eq!(compatible_key(&id), SECOND);
+    assert_eq!(settings.revision, 2);
+    for filename in ["config.json", "profiles.json"] {
+        FAIL_REPLACE.set(Some(filename));
+        assert!(settings.delete(&id).is_err());
+        assert_eq!(previous(), previous_provider.api_key);
+        assert_eq!(compatible_key(&id), SECOND);
+        assert_eq!(settings.revision, 2);
+        assert_eq!(settings.state.read().unwrap().active_profile_id, id);
+    }
+    settings.delete(&id).unwrap();
+    assert!(previous().is_empty());
+    assert!(compatible_key(&id).is_empty());
+    restart(A, FIRST);
 }
 
 #[test]

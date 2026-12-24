@@ -1647,7 +1647,7 @@ describe('translation window empty entry', () => {
     await vi.waitFor(() => expect(requests()).toHaveLength(2));
     expect(requests()[1]).toMatchObject({
       text: 'Retry locally.', profileId: 'work', apiBaseUrl: 'http://127.0.0.1:8787/v1',
-      provider: 'compatible', model: 'local', apiKey: '', targetLang: 'English',
+      provider: 'compatible', model: 'local', credentialRef: '', targetLang: 'English',
     });
   });
 
@@ -1838,7 +1838,7 @@ describe('translation window empty entry', () => {
     expect(invokeMock.mock.calls.filter(([cmd]) => cmd === 'translate_text')).toHaveLength(1);
   });
 
-  it('keeps the local profile selected when activation of a cloud profile is denied', async () => {
+  it('keeps the local profile selected when activation of a cloud profile is denied', async ({ onTestFinished }) => {
     activeConfig = {
       ...activeConfig, provider: 'compatible', api_base_url: 'http://localhost:8787/v1',
       api_key: '', desktop: { ...defaultDesktop(), local_only: true },
@@ -1856,8 +1856,11 @@ describe('translation window empty entry', () => {
     emit('translation-error', { request_id: requests()[0][1].requestId, message: 'Timeout' });
     const retry = await screen.findByRole('button', { name: '重试' });
     const selector = screen.getByLabelText('翻译方案');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
     await fireEvent.change(selector, { target: { value: 'work' } });
     await vi.waitFor(() => expect(selector).toBeEnabled());
+    expect(log.mock.calls).toEqual([['Failed to activate translation profile:', new Error('local only')]]);
     expect(selector).toHaveValue('default');
     expect(requests()).toHaveLength(1);
     await fireEvent.click(retry);

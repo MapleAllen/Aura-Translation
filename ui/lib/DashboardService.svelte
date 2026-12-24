@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tr } from './i18n.svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { icons } from './dashboardArt';
   import { destination, endpoint, isLocal, validAddress, type Draft } from './dashboard';
@@ -145,24 +146,24 @@
       config.available_models = [...new Set(list)];
       if (mcp && !list.includes(config.model)) config.model = '';
       message = list.length
-        ? '已发现 ' + list.length + (mcp ? ' 个工具' : ' 个模型')
+        ? tr(mcp ? '已发现 {0} 个工具' : '已发现 {0} 个模型', list.length)
         : mcp
-          ? '未发现翻译工具'
-          : '未发现模型，可手动填写';
+          ? tr('未发现翻译工具')
+          : tr('未发现模型，可手动填写');
     } catch (e) {
       if (id !== revision || sent !== JSON.stringify(config)) return;
       const error = String(e);
-      if (/认证失败|账号权限/.test(error)) message = '认证失败，请检查 API Key 和访问权限。';
-      else if (/超时|timed out/.test(error)) message = '服务请求超时。';
-      else if (/无法连接|无法启动/.test(error)) message = '无法连接服务，请检查地址或启动命令。';
-      else if (/握手失败|协议版本/.test(error)) message = 'MCP 握手失败，请检查协议和工具能力。';
+      if (/认证失败|账号权限/.test(error)) message = tr('认证失败，请检查 API Key 和访问权限。');
+      else if (/超时|timed out/.test(error)) message = tr('服务请求超时。');
+      else if (/无法连接|无法启动/.test(error)) message = tr('无法连接服务，请检查地址或启动命令。');
+      else if (/握手失败|协议版本/.test(error)) message = tr('MCP 握手失败，请检查协议和工具能力。');
       else if (/重新确认 MCP/.test(error)) {
         invalidateDestination();
-        message = '请核对启动参数和凭据来源，再次初始化并确认授权。';
-      } else if (/重新配置对应的凭据/.test(error)) message = '服务或环境变量名已更改，请为新目标配置不同的凭据。';
-      else if (/环境变量/.test(error)) message = '请检查环境变量名和凭据。';
-      else if (/参数兼容/.test(error)) message = '未发现兼容的翻译工具，请检查语言、text 和必填字段。';
-      else message = mcp ? '工具发现失败，请检查服务和授权。' : '获取模型失败，可手动填写。';
+        message = tr('请核对启动参数和凭据来源，再次初始化并确认授权。');
+      } else if (/重新配置对应的凭据/.test(error)) message = tr('服务或环境变量名已更改，请为新目标配置不同的凭据。');
+      else if (/环境变量/.test(error)) message = tr('请检查环境变量名和凭据。');
+      else if (/参数兼容/.test(error)) message = tr('未发现兼容的翻译工具，请检查语言、text 和必填字段。');
+      else message = mcp ? tr('工具发现失败，请检查服务和授权。') : tr('获取模型失败，可手动填写。');
     } finally {
       if (id === revision) discovering = false;
     }
@@ -177,32 +178,32 @@
       onclick={() => group !== i && select(presets.find((p) => p.group === i)!.id)}
       disabled={changing}
     >
-      <svg class="ico" aria-hidden="true" viewBox="0 0 24 24">{@html icons[icon]}</svg>{label}
+      <svg class="ico" aria-hidden="true" viewBox="0 0 24 24">{@html icons[icon]}</svg>{tr(label)}
     </button>
   {/each}
 </div>
 <section class="panel form">
   <div class="flex space">
-    <h2>{groups[group][0]}配置</h2>
-    {#if blocked}<span class="danger">仅在本机翻译已阻止此服务</span>{:else if !mcp && addressReady}<span class="tag">
-        {isLocal(config.api_base_url) ? '本机' : '联网'}
+    <h2>{tr(groups[group][0])}{tr('配置')}</h2>
+    {#if blocked}<span class="danger">{tr('仅在本机翻译已阻止此服务')}</span>{:else if !mcp && addressReady}<span class="tag">
+        {isLocal(config.api_base_url) ? tr('本机') : tr('联网')}
       </span>{/if}
   </div>
   <label class="field">
-    {mcp ? '传输方式' : '服务类型'}
+    {mcp ? tr('传输方式') : tr('服务类型')}
     <select
-      aria-label="服务商"
+      aria-label={tr('服务商')}
       value={preset}
       disabled={changing}
       onchange={(e) => select(e.currentTarget.value)}
     >
-      {#each presets.filter((p) => p.group === group) as p}<option value={p.id}>{p.label}</option>{/each}
+      {#each presets.filter((p) => p.group === group) as p}<option value={p.id}>{tr(p.label)}</option>{/each}
     </select>
   </label>
   <label class="field">
-    {stdio ? '启动命令' : mcp ? 'MCP 服务地址' : '服务地址'}
+    {stdio ? tr('启动命令') : mcp ? tr('MCP 服务地址') : tr('服务地址')}
     <input
-      aria-label={stdio ? '启动命令' : 'API 地址'}
+      aria-label={stdio ? tr('启动命令') : tr('API 地址')}
       disabled={changing}
       autocomplete="off"
       spellcheck="false"
@@ -213,9 +214,9 @@
   {#if stdio}
     <div class="two">
       <label class="field">
-        参数<textarea
+        {tr('参数')}<textarea
           rows="2"
-          placeholder="每行一个参数"
+          placeholder={tr('每行一个参数')}
           value={r.args.join('\n')}
           oninput={(e) => {
             invalidateDestination();
@@ -223,7 +224,7 @@
           }}></textarea>
       </label>
       <label class="field">
-        环境变量名<input
+        {tr('环境变量名')}<input
           placeholder="TOKEN"
           value={r.env_name}
           oninput={(e) => {
@@ -251,23 +252,23 @@
         />
         <button
           class="link"
-          aria-label={revealed ? '隐藏 API Key' : '显示 API Key'}
+          aria-label={revealed ? tr('隐藏 API Key') : tr('显示 API Key')}
           onclick={() => (revealed = !revealed)}
         >
-          {revealed ? '隐藏' : '显示'}
+          {revealed ? tr('隐藏') : tr('显示')}
         </button>
       </div>
     </div>
   {/if}
   {#if stdio && r.env_name && !approved && !useApiKey}
-    <p class="note">如需传递密钥，请重新输入 API Key。留空时将读取指定的系统环境变量。</p>
+    <p class="note">{tr('如需传递密钥，请重新输入 API Key。留空时将读取指定的系统环境变量。')}</p>
   {/if}
   <div class="flex wrap aligned">
     {#if mcp}
       <label class="field grow">
-        翻译工具<select bind:value={config.model} onchange={clear}>
+        {tr('翻译工具')}<select bind:value={config.model} onchange={clear}>
           <option value="">
-            选择工具
+            {tr('选择工具')}
           </option>{#each [...new Set([...config.available_models, config.model].filter(Boolean))] as item}<option>
               {item}
             </option>{/each}
@@ -275,8 +276,8 @@
       </label>
     {:else}
       <label class="field grow">
-        模型 ID<input
-          aria-label="模型"
+        {tr('模型 ID')}<input
+          aria-label={tr('模型')}
           list="provider-models"
           autocomplete="off"
           spellcheck="false"
@@ -299,36 +300,36 @@
       onclick={requestDiscovery}
     >
       <svg class="ico" aria-hidden="true" viewBox="0 0 24 24">{@html icons[mcp ? 'plug' : 'refresh-cw']}</svg>
-      {discovering ? '正在获取…' : mcp ? '初始化并发现工具' : '获取模型'}
+      {discovering ? tr('正在获取…') : mcp ? tr('初始化并发现工具') : tr('获取模型')}
     </button>
   </div>
   {#if message}<p role="status" class="note">{message}</p>{/if}
   {#if !mcp && addressReady}
     <details>
-      <summary>最终请求地址</summary>
+      <summary>{tr('最终请求地址')}</summary>
       <p class="sub endpoint">{endpoint(config)}</p>
     </details>
   {/if}
   <details>
-    <summary>高级设置</summary>
+    <summary>{tr('高级设置')}</summary>
 
     <div class="two">
       {#if !mcp}<label class="field">
-          输出方式<select bind:value={r.stream} onchange={clear}>
-            <option value="">自动选择</option><option value="sse">流式</option><option value="json">
-              非流式
+          {tr('输出方式')}<select bind:value={r.stream} onchange={clear}>
+            <option value="">{tr('自动选择')}</option><option value="sse">{tr('流式')}</option><option value="json">
+              {tr('非流式')}
             </option>
           </select>
         </label>{/if}
       <label class="field">
-        请求超时<select bind:value={r.timeout} onchange={clear}>
-          <option value={0}>默认</option>{#each [45, 90, 180] as n}<option value={n}>{n} 秒</option>{/each}
+        {tr('请求超时')}<select bind:value={r.timeout} onchange={clear}>
+          <option value={0}>{tr('默认')}</option>{#each [45, 90, 180] as n}<option value={n}>{n} {tr('秒')}</option>{/each}
         </select>
       </label>
       {#if (!stdio || r.env_name) && config.provider !== 'ollama'}<label class="field">
-          API Key 存储<select bind:value={config.api_key_storage}>
-            <option value="system">系统凭据库（推荐）</option><option value="plaintext_fallback">
-              本机配置文件（明文）
+          {tr('API Key 存储')}<select bind:value={config.api_key_storage}>
+            <option value="system">{tr('系统凭据库（推荐）')}</option><option value="plaintext_fallback">
+              {tr('本机配置文件（明文）')}
             </option>
           </select>
         </label>{/if}
@@ -338,26 +339,26 @@
       class="note danger"
       data-testid="plaintext-api-key-warning"
     >
-      明文模式会把 API Key 写入本机 Aura 配置。请使用低权限密钥。
+      {tr('明文模式会把 API Key 写入本机 Aura 配置。请使用低权限密钥。')}
     </p>{/if}
 </section>
-<dialog bind:this={confirmDialog} aria-label="确认 MCP 授权">
+<dialog bind:this={confirmDialog} aria-label={tr('确认 MCP 授权')}>
   <div class="form">
-    <h2>{stdio ? '允许运行此程序？' : '允许连接此 MCP 服务？'}</h2>
+    <h2>{stdio ? tr('允许运行此程序？') : tr('允许连接此 MCP 服务？')}</h2>
     <p>{destination(addressToConfirm)}</p>
-    {#if stdio}<p>参数 {JSON.stringify(r.args)}</p>
-      <p>环境变量名 {r.env_name || '无'}</p>
+    {#if stdio}<p>{tr('参数')} {JSON.stringify(r.args)}</p>
+      <p>{tr('环境变量名')} {r.env_name || tr('无')}</p>
       {#if r.env_name}
-        <p>{useApiKey ? '将向此程序传递输入的 API Key。' : '将读取指定的系统环境变量并传递给此程序。'}</p>
+        <p>{useApiKey ? tr('将向此程序传递输入的 API Key。') : tr('将读取指定的系统环境变量并传递给此程序。')}</p>
       {/if}
     {/if}
     <div class="flex">
-      <button class="btn" onclick={() => confirmDialog.close()}>取消</button><button
+      <button class="btn" onclick={() => confirmDialog.close()}>{tr('取消')}</button><button
         class="primary"
         disabled={blocked || approval !== fingerprint}
         onclick={approve}
       >
-        确认并初始化
+        {tr('确认并初始化')}
       </button>
     </div>
   </div>

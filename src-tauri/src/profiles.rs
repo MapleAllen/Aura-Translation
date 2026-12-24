@@ -8,10 +8,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const DEFAULT_PROFILE_ID: &str = "default";
 const DEFAULT_PROFILE_NAME: &str = "Default";
 
+pub(crate) fn deserialize_profile_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let id = String::deserialize(deserializer)?;
+    if id.trim().is_empty() || id.contains('\0') {
+        return Err(serde::de::Error::custom("无效的翻译方案标识"));
+    }
+    Ok(id)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TranslationProfile {
     #[serde(default)]
     pub recipe: crate::desktop::Recipe,
+    #[serde(deserialize_with = "deserialize_profile_id")]
     pub id: String,
     pub name: String,
     pub api_key: String,
@@ -73,7 +84,21 @@ impl TranslationProfile {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TranslationProfilesStore {
     pub active_profile_id: String,
+    #[serde(deserialize_with = "unique_profiles")]
     pub profiles: Vec<TranslationProfile>,
+}
+
+fn unique_profiles<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<TranslationProfile>, D::Error> {
+    let profiles = Vec::<TranslationProfile>::deserialize(deserializer)?;
+    // Generated IDs are ASCII. A case-only alias must never share a Windows
+    // credential target with another profile or be deleted along with it.
+    let mut ids = std::collections::HashSet::with_capacity(profiles.len());
+    if profiles.iter().any(|p| !ids.insert(p.id.to_lowercase())) {
+        return Err(serde::de::Error::custom("翻译方案标识重复"));
+    }
+    Ok(profiles)
 }
 
 impl Default for TranslationProfilesStore {
@@ -113,6 +138,13 @@ impl TranslationProfilesStore {
         self.clone()
     }
 
+    pub(crate) fn for_editor(mut self) -> Self {
+        for profile in &mut self.profiles {
+            profile.api_key.clear();
+        }
+        self
+    }
+
     pub fn find(&self, profile_id: &str) -> Option<TranslationProfile> {
         self.profiles
             .iter()
@@ -120,17 +152,21 @@ impl TranslationProfilesStore {
             .cloned()
     }
 
+    pub(crate) fn seeded(config: &AppConfig) -> Self {
+        let profile = TranslationProfile::from_config(
+            config.active_profile_id.clone(),
+            DEFAULT_PROFILE_NAME,
+            config,
+        );
+        Self {
+            active_profile_id: profile.id.clone(),
+            profiles: vec![profile],
+        }
+    }
+
     pub fn ensure_seeded_from_config(&mut self, config: &mut AppConfig) -> Result<(), String> {
         if self.profiles.is_empty() {
-            let profile = TranslationProfile::from_config(
-                config.active_profile_id.clone(),
-                DEFAULT_PROFILE_NAME,
-                config,
-            );
-            let seeded = Self {
-                active_profile_id: profile.id.clone(),
-                profiles: vec![profile],
-            };
+            let seeded = Self::seeded(config);
             seeded.save()?;
             *self = seeded;
             return Ok(());
@@ -246,11 +282,11 @@ impl TranslationProfilesStore {
     }
 }
 
-fn profiles_path() -> PathBuf {
+pub(crate) fn profiles_path() -> PathBuf {
     crate::config::settings_dir().join("profiles.json")
 }
 
-fn next_profile_id() -> String {
+pub(crate) fn next_profile_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
     let timestamp = SystemTime::now()

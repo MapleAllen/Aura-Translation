@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { setInterfaceLanguage, tr } from './i18n.svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
   import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -36,6 +37,10 @@
       else off.push(stop);
     }
     void Promise.all([
+      listen<string>('ui-language', ({ payload }) => setInterfaceLanguage(payload), { target }).then(stop => {
+        if (disposed) stop();
+        else off.push(stop);
+      }),
       subscribe('automatic-invalidated', hide),
       subscribe('confirm-selection', current => {
         if (token === current) accept();
@@ -58,7 +63,7 @@
 </script>
 
 {#if token !== null}
-  <button aria-label="翻译选区" onclick={accept}>
+  <button aria-label={tr('翻译选区')} onclick={accept}>
     <img draggable="false" src="/aura-mark.png" alt="" />
   </button>
 {/if}

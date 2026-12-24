@@ -13,6 +13,7 @@ export type AppConfig = {
   desktop?: DesktopPreferences;
   recipe?: Recipe;
   api_key: string;
+  credential_ref?: string;
   api_key_storage: ApiKeyStorage;
   active_profile_id: string;
   model: string;
@@ -60,12 +61,15 @@ export function cloneAppConfig(config: AppConfig): AppConfig {
 }
 
 export type ApplicationRule = { name: string; enabled: boolean | null; trigger: string; profile: string };
+export type ProxyPreference = { mode: 'system' | 'direct' } | { mode: 'custom'; url: string };
 export function defaultDesktop() {
   return {
+    language: 'zh-CN' as 'zh-CN' | 'en',
     version: 1, mode: 'aura', selection: 'off', modifier: 'Alt', delay: 300, font: 17, opacity: 96,
     face: 'system', dictionary: false, local_only: false, history: 'manual', days: 0, keep: 50,
     limit: 2000, default_on: true, rules: {} as Record<string, ApplicationRule>, theme: 'system',
     reduced: false, hide_on_close: true, check_updates: false, paused_until: 0,
+    proxy: { mode: 'system' } as ProxyPreference,
   };
 }
 export type DesktopPreferences = ReturnType<typeof defaultDesktop>;

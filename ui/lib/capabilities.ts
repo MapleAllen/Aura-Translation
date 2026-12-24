@@ -5,4 +5,6 @@ export interface SystemCapabilities {
   global_shortcut: FeatureCapability;
   manual_translation_in_settings: boolean;
   updater?: boolean;
+  backup?: boolean;
+  scoop?: boolean;
 }

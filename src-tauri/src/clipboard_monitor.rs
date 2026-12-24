@@ -167,9 +167,22 @@ pub fn spawn(app: &AppHandle) {
         let mut previous_source = None;
         let state = app_handle.state::<crate::selection::SelectionState>();
         let access_now = || CopyAccess::current(&app_handle);
+        #[cfg(windows)]
+        let events = app_handle.state::<crate::windows_events::Events>();
+        #[cfg(windows)]
+        let mut changes = events.changes();
+        config_changed.notify_one();
 
         loop {
             wait_for_tick(&app_handle, &config_changed).await;
+            #[cfg(windows)]
+            let baseline_only = {
+                let before = changes;
+                changes = events.changes();
+                events.active() && changes == before
+            };
+            #[cfg(not(windows))]
+            let baseline_only = false;
 
             let generation = state.generation.load(Ordering::SeqCst);
             let Some((access, source, sequence)) = begin_tick(
@@ -191,7 +204,7 @@ pub fn spawn(app: &AppHandle) {
                 previous_source = Some(source.clone());
             }
 
-            let baseline = resume.tick(true) == ClipboardRunState::ResumeBaseline;
+            let baseline = resume.tick(true) == ClipboardRunState::ResumeBaseline || baseline_only;
             if let Some(counter) = sequence {
                 let mut runtime = runtime_state.lock().await;
                 if !baseline && runtime.clipboard.last_sequence == sequence {
@@ -327,12 +340,29 @@ pub fn spawn(app: &AppHandle) {
     });
 }
 
-/// Sleeps until the next tick, or until the configuration changes.
-///
-/// A slower cadence while automatic translation is disabled keeps the idle loop cheap without ever
-/// reading the clipboard; the `config_changed` notification makes a toggle feel immediate.
+/// Windows waits for a native change, foreground switch, preference update or
+/// timed resume. Only platforms without a working listener use the fallback timer.
 async fn wait_for_tick(app: &AppHandle, config_changed: &tokio::sync::Notify) {
     let updated = config_changed.notified();
+    #[cfg(windows)]
+    if app.state::<crate::windows_events::Events>().active() {
+        let until = app
+            .state::<ConfigState>()
+            .read()
+            .unwrap()
+            .desktop
+            .paused_until;
+        let seconds = until.saturating_sub(crate::desktop::now());
+        if seconds > 0 && until < crate::PAUSE_INDEFINITELY {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(seconds.min(86_400))) => {}
+                _ = updated => {}
+            }
+        } else {
+            updated.await;
+        }
+        return;
+    }
     let period = if app
         .state::<ConfigState>()
         .read()

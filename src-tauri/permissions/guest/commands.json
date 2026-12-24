@@ -1,0 +1,14 @@
+{
+  "permission": [
+    {
+      "identifier": "guest-status",
+      "description": "Query the optional guest service from Settings.",
+      "commands": { "allow": ["get_guest_trial_status"] }
+    },
+    {
+      "identifier": "guest-translate",
+      "description": "Submit an explicit trial from the editor.",
+      "commands": { "allow": ["guest_trial_translate"] }
+    }
+  ]
+}

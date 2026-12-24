@@ -12,7 +12,7 @@ export function translateText(config: WindowTranslationConfig, text: string, req
     text,
     sourceLang: config.source_lang,
     targetLang: config.target_lang,
-    apiKey: config.api_key,
+    credentialRef: config.credential_ref ?? '',
     model: config.model,
     requestId,
     apiBaseUrl: config.api_base_url,

@@ -12,8 +12,10 @@ enum Session<'a> {
         session: Option<String>,
     },
     Pipe {
-        child: Child,
+        child: Box<Child>,
         out: BufReader<ChildStdout>,
+        #[cfg(windows)]
+        _job: std::os::windows::io::OwnedHandle,
     },
 }
 const CALL_ID: u32 = 100;
@@ -70,8 +72,6 @@ impl<'a> Session<'a> {
                     command.env(name, value);
                 }
             }
-            #[cfg(windows)]
-            command.creation_flags(0x08000000);
             if !c.recipe.env_name.is_empty() {
                 if !c
                     .recipe
@@ -95,16 +95,23 @@ impl<'a> Session<'a> {
                     return Err("未找到已指定的环境变量".into());
                 }
             }
-            let mut child = command
+            command
                 .args(&c.recipe.args)
                 .kill_on_drop(true)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .map_err(|_| "无法启动已确认的 MCP 程序")?;
+                .stderr(std::process::Stdio::null());
+            #[cfg(windows)]
+            let (mut child, _job) = crate::mcp_job::spawn(&mut command)?;
+            #[cfg(not(windows))]
+            let mut child = command.spawn().map_err(|_| "无法启动已确认的 MCP 程序")?;
             let out = BufReader::new(child.stdout.take().ok_or("MCP 输出不可用")?);
-            Self::Pipe { child, out }
+            Self::Pipe {
+                child: Box::new(child),
+                out,
+                #[cfg(windows)]
+                _job,
+            }
         } else {
             Self::Http {
                 client,
@@ -145,7 +152,7 @@ impl<'a> Session<'a> {
             msg["id"] = key.clone()
         }
         match self {
-            Self::Pipe { child, out } => {
+            Self::Pipe { child, out, .. } => {
                 let mut line = msg.to_string();
                 line.push('\n');
                 child
@@ -198,7 +205,7 @@ impl<'a> Session<'a> {
                 let mut res = req
                     .send()
                     .await
-                    .map_err(|e| crate::translate::describe_transport_error(&e))?;
+                    .map_err(|e| crate::translate::describe_transport_error(&e, Some(config)))?;
                 if !res.status().is_success() {
                     return Err(format!(
                         "MCP {method} · {}",
@@ -231,7 +238,12 @@ impl<'a> Session<'a> {
                 let mut data = Vec::new();
                 let mut event = Vec::new();
                 let mut total = 0;
-                while let Some(part) = res.chunk().await.map_err(|_| "MCP 响应中断")? {
+                while let Some(part) = res
+                    .chunk()
+                    .await
+                    .inspect_err(|e| crate::diagnostics::service_failure(e, None))
+                    .map_err(|_| "MCP 响应中断")?
+                {
                     total += part.len();
                     if total > MAX {
                         return Err("MCP 响应超限".into());
@@ -790,6 +802,51 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
             crate::desktop::discover(from_env, &c).await.unwrap(),
             [env!("CARGO_PKG_NAME")]
         );
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn closing_stdio_session_terminates_wrapper_descendants() {
+        use windows::Win32::{
+            Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT},
+            System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+        };
+        let dir = crate::config::TestDirectory::new();
+        let marker = dir.0.join("child.txt");
+        let mut c = config("stdio:node".into());
+        c.recipe.args = vec!["-e".into(), r#"
+            const child = require('node:child_process').spawn(process.execPath,
+                ['-e', 'console.log(process.pid);setTimeout(()=>{}, 8000)'],
+                {detached:true, stdio:['ignore','pipe','ignore'], windowsHide:true});
+            const ready = new Promise(resolve => child.stdout.once('data', line => {
+                require('node:fs').writeFileSync(process.argv[1], String(line).trim());
+                resolve();
+            }));
+            require('node:readline').createInterface({input:process.stdin}).on('line', async line => {
+                await ready;
+                const {method,id,params} = JSON.parse(line);
+                if (method === 'initialize') console.log(JSON.stringify({jsonrpc:'2.0',id,
+                    result:{protocolVersion:params.protocolVersion, capabilities:{tools:{}}}}));
+            });
+        "#.into(), marker.to_string_lossy().into()];
+        let http = client();
+        let session =
+            tokio::time::timeout(std::time::Duration::from_secs(8), Session::open(&http, &c))
+                .await
+                .unwrap()
+                .unwrap();
+        let pid = std::fs::read_to_string(marker).unwrap().parse().unwrap();
+        unsafe {
+            let process = OpenProcess(PROCESS_SYNCHRONIZE, false, pid).unwrap();
+            assert_eq!(WaitForSingleObject(process, 0), WAIT_TIMEOUT);
+            drop(session);
+            let exited = WaitForSingleObject(process, 2000);
+            let _ = CloseHandle(process);
+            assert_eq!(
+                exited, WAIT_OBJECT_0,
+                "MCP grandchild survived session drop"
+            );
+        }
     }
 
     #[tokio::test]

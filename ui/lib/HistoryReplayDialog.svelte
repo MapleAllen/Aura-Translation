@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tr } from './i18n.svelte';
   import type { AppConfig } from './appConfig';
   import { destination } from './dashboard';
   import {
@@ -59,15 +60,15 @@
 >
   {#if replay}
     <div class="form">
-      <h2>确认重译目的地</h2>
-      <p>原方案 · {destination(replay.address)} · {replay.model}</p>
-      <p>当前方案 · {destination(replay.target.api_base_url)} · {replay.target.model}</p>
-      {#if replay.launch}<p>同一命令可运行不同脚本，请确认所选方案的启动参数。</p>{/if}
-      {#if !canReplay(replay)}<p role="alert">记录或配置已变更，请取消后重试。</p>{/if}
+      <h2>{tr('确认重译目的地')}</h2>
+      <p>{tr('原方案 ·')} {destination(replay.address)} · {replay.model}</p>
+      <p>{tr('当前方案 ·')} {destination(replay.target.api_base_url)} · {replay.target.model}</p>
+      {#if replay.launch}<p>{tr('同一命令可运行不同脚本，请确认所选方案的启动参数。')}</p>{/if}
+      {#if !canReplay(replay)}<p role="alert">{tr('记录或配置已变更，请取消后重试。')}</p>{/if}
       <div class="flex">
-        <button class="btn" onclick={() => finish(false)}>取消</button>
+        <button class="btn" onclick={() => finish(false)}>{tr('取消')}</button>
         <button class="primary" disabled={!canReplay(replay)} onclick={() => finish(true)}>
-          确认发送到{replay.original ? '原方案' : '当前方案'}
+          {tr('确认发送到')}{replay.original ? tr('原方案') : tr('当前方案')}
         </button>
       </div>
     </div>

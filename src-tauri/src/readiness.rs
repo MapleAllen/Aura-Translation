@@ -47,34 +47,41 @@ pub fn should_prompt_for_setup(config: &AppConfig) -> bool {
 }
 
 pub fn build_runtime_status(config: &AppConfig) -> RuntimeStatus {
+    let language = &config.desktop.language;
+    let tr = |s: &'static str| crate::i18n::text(language, s);
+    let provider = tr(provider_label(&config.provider));
     let checklist = vec![
         RuntimeChecklistItem {
             code: "provider".to_string(),
-            label: format!("服务商：{}", provider_label(&config.provider)),
+            label: if language == "en" {
+                format!("Provider · {provider}")
+            } else {
+                format!("服务商：{provider}")
+            },
             ok: true,
         },
         RuntimeChecklistItem {
             code: "base_url".to_string(),
-            label: "API 地址已配置".to_string(),
+            label: tr("API 地址已配置").to_string(),
             ok: has_base_url(config) && crate::desktop::validate_service(config).is_ok(),
         },
         RuntimeChecklistItem {
             code: "model".to_string(),
-            label: "默认模型已选择".to_string(),
+            label: tr("默认模型已选择").to_string(),
             ok: has_model(config)
                 && crate::desktop::validate_model(&config.desktop, &config.model).is_ok(),
         },
         RuntimeChecklistItem {
             code: "language_pair".to_string(),
-            label: "翻译方案的语言方向有效".to_string(),
+            label: tr("翻译方案的语言方向有效").to_string(),
             ok: crate::desktop::validate_profile_languages(config).is_ok(),
         },
         RuntimeChecklistItem {
             code: "api_key".to_string(),
             label: if requires_api_key(&config.provider) {
-                "API Key 已保存".to_string()
+                tr("API Key 已保存").to_string()
             } else {
-                "API Key 可选".to_string()
+                tr("API Key 可选").to_string()
             },
             ok: has_required_api_key(config),
         },
@@ -83,25 +90,33 @@ pub fn build_runtime_status(config: &AppConfig) -> RuntimeStatus {
     if is_translation_ready(config) {
         RuntimeStatus {
             level: RuntimeStatusLevel::Ready,
-            summary: format!(
-                "Aura 已准备好使用 {} 和模型 {} 翻译。",
-                provider_label(&config.provider),
-                config.model
-            ),
+            summary: if language == "en" {
+                format!("Ready to translate with {provider} and {}.", config.model)
+            } else {
+                format!(
+                    "Aura 已准备好使用 {provider} 和模型 {} 翻译。",
+                    config.model
+                )
+            },
             can_translate_now: true,
             checklist,
         }
     } else {
         RuntimeStatus {
             level: RuntimeStatusLevel::NeedsSetup,
-            summary: if has_base_url(config) {
-                crate::desktop::validate_service(config)
-                    .and_then(|_| crate::desktop::validate_model(&config.desktop, &config.model))
-                    .err()
-                    .unwrap_or_else(|| missing_setup_message(config))
-            } else {
-                missing_setup_message(config)
-            },
+            summary: crate::i18n::message(
+                language,
+                &if has_base_url(config) {
+                    crate::desktop::validate_service(config)
+                        .and_then(|_| {
+                            crate::desktop::validate_model(&config.desktop, &config.model)
+                        })
+                        .err()
+                        .unwrap_or_else(|| missing_setup_message(config))
+                } else {
+                    missing_setup_message(config)
+                },
+            ),
             can_translate_now: false,
             checklist,
         }
@@ -164,13 +179,16 @@ pub async fn probe_provider(client: &Client, config: &AppConfig) -> ProviderProb
         Err(err) => {
             return ProviderProbeResult {
                 ok: false,
-                message: crate::translate::describe_transport_error(&err),
+                message: crate::translate::describe_transport_error(&err, Some(config)),
             };
         }
     };
 
     if response.status().is_success() {
-        return match has_probe_completion(response).await {
+        return match has_probe_completion(response)
+            .await
+            .inspect_err(|e| crate::diagnostics::service_failure(e, None))
+        {
             Ok(true) => ProviderProbeResult {
                 ok: true,
                 message: format!(
@@ -201,6 +219,7 @@ pub async fn probe_provider(client: &Client, config: &AppConfig) -> ProviderProb
 }
 
 pub(super) fn provider_http_error_message(status: StatusCode) -> String {
+    crate::diagnostics::http_status(status);
     match status {
         StatusCode::UNAUTHORIZED => "认证失败。请检查当前服务商的 API Key。".to_owned(),
         StatusCode::FORBIDDEN => "服务商拒绝了本次请求。请检查账号权限和模型访问权限。".to_owned(),
@@ -378,21 +397,22 @@ mod tests {
         assert_eq!(status.level, RuntimeStatusLevel::NeedsSetup);
         assert!(!status.can_translate_now);
         assert!(should_prompt_for_setup(&config));
-        assert_eq!(
-            status
+        assert!(
+            !status
                 .checklist
                 .iter()
                 .find(|item| item.code == "api_key")
                 .unwrap()
-                .ok,
-            false
+                .ok
         );
     }
 
     #[test]
     fn local_only_status_never_offers_an_unusable_destination() {
-        let mut c = AppConfig::default();
-        c.api_key = "synthetic".to_owned();
+        let mut c = AppConfig {
+            api_key: "synthetic".into(),
+            ..Default::default()
+        };
         c.desktop.local_only = true;
         assert!(!build_runtime_status(&c).can_translate_now);
         c.provider = Provider::Ollama;

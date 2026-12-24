@@ -240,9 +240,10 @@ mod tests {
     use crate::config::{AppConfig, Provider};
 
     fn ready_config() -> AppConfig {
-        let mut config = AppConfig::default();
-        config.api_key = "sk-test".to_string();
-        config
+        AppConfig {
+            api_key: "sk-test".into(),
+            ..Default::default()
+        }
     }
 
     fn context(
@@ -531,9 +532,11 @@ mod tests {
         assert!(is_ready(&config));
 
         // Ollama needs no credential, so it is ready without an API key.
-        let mut ollama = AppConfig::default();
-        ollama.provider = Provider::Ollama;
-        ollama.model = "mistral".to_string();
+        let ollama = AppConfig {
+            provider: Provider::Ollama,
+            model: "mistral".into(),
+            ..Default::default()
+        };
         assert!(is_ready(&ollama));
     }
 }

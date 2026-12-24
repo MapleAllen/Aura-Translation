@@ -1,11 +1,13 @@
 <script lang="ts">
+  import { guestTrialEnabled } from './buildFeatures';
+  import { systemMessage, tr } from './i18n.svelte';
   import { onDestroy } from 'svelte';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { invoke } from '@tauri-apps/api/core';
   import type { AppConfig, Provider } from './appConfig';
   import { replayBlocked, unverifiedStdio, type TranslationHistoryEntry, type TranslationUsage } from './translationHistory';
   import type { TranslationProfile } from './translationProfiles';
-  import { languageTag, LANGUAGES, sameLanguage } from './languages';
+  import { languageTag, sameLanguage, languageLabel } from './languages';
   import LanguageSelector from './LanguageSelector.svelte';
   import Icon from './TranslationIcon.svelte';
   import { shouldDismissOnEscape } from './windowBehavior';
@@ -58,7 +60,7 @@
   let {
     viewState, sourceText, draftSourceText, sourceLang, targetLang, changedDirection, resultConfig,
     modelLabel, retryAttempt, translatedText, previousTranslatedText, errorMessage, hasDraftChanges, usage,
-    windowPinned, guest, maxCharacters, canSubmit, ondraftsourcechange, onlanguages,
+    windowPinned, guest: requestedGuest, maxCharacters, canSubmit, ondraftsourcechange, onlanguages,
     switchingProfile,
     onescape,
     onpastesource, ontranslatedraft, onresetdraft, onstartnew, onopensettings, onTogglePinned,
@@ -66,10 +68,11 @@
     recentError, onprofilechange, recent = $bindable(false), oncopyrecent, onretryrecent,
   }: Props = $props();
 
+  const guest = $derived(guestTrialEnabled && requestedGuest);
   const providerLabel: Record<Provider, string> = {
-    deepseek: 'DeepSeek', openrouter: 'OpenRouter', ollama: 'Ollama', compatible: '兼容接口', mcp: 'MCP',
+    deepseek: 'DeepSeek', openrouter: 'OpenRouter', ollama: 'Ollama', compatible: tr('兼容接口'), mcp: 'MCP',
   };
-  const language = (code: string) => LANGUAGES.find(item => item.code === code)?.label ?? code;
+  const language = (code: string) => languageLabel(code);
   let details = $state(false);
   let copied = $state('');
   let sourceFeedback = $state('');
@@ -82,7 +85,7 @@
     (!guest || count <= maxCharacters));
   const result = $derived(previousTranslatedText || translatedText);
   const previous = $derived(!!previousTranslatedText || (!!result && !busy && (hasDraftChanges || changedDirection)));
-  const copyLabel = $derived(copied && copied === result ? '已复制' : previous ? '复制上次译文' : '复制译文');
+  const copyLabel = $derived(copied && copied === result ? tr('已复制') : previous ? tr('复制上次译文') : tr('复制译文'));
   const profile = $derived(profiles.find(item => item.id === activeProfileId));
   const profileLabel = $derived([profile?.name, modelLabel].filter(Boolean).join(' · '));
 
@@ -103,9 +106,9 @@
   async function copySource() {
     try {
       await invoke('copy_result_to_clipboard', { text: draftSourceText });
-      sourceFeedback = '已复制';
+      sourceFeedback = tr('已复制');
     } catch {
-      sourceFeedback = '复制失败';
+      sourceFeedback = tr('复制失败');
     }
     clearTimeout(sourceTimer);
     sourceTimer = setTimeout(() => sourceFeedback = '', 1800);
@@ -137,42 +140,42 @@
   else onescape?.();
 }} />
 
-<main aria-label={guest ? 'Aura 在线试译' : 'Aura 翻译'}>
+<main aria-label={guestTrialEnabled && guest ? tr('Aura 在线试译') : tr('Aura 翻译')}>
   <header data-testid="popup-status-bar" data-tauri-drag-region>
     <div class="lights">
-      <button aria-label="关闭翻译窗" title="关闭翻译窗" onclick={ondismiss}>×</button>
-      <button aria-label="最小化" title="最小化" onclick={() => getCurrentWindow().minimize()}>−</button>
-      <button aria-label="切换最大化" title="切换最大化" onclick={() => getCurrentWindow().toggleMaximize()}>+</button>
+      <button aria-label={tr('关闭翻译窗')} title={tr('关闭翻译窗')} onclick={ondismiss}>×</button>
+      <button aria-label={tr('最小化')} title={tr('最小化')} onclick={() => getCurrentWindow().minimize()}>−</button>
+      <button aria-label={tr('切换最大化')} title={tr('切换最大化')} onclick={() => getCurrentWindow().toggleMaximize()}>+</button>
     </div>
-    <h1 data-tauri-drag-region data-testid={guest ? 'guest-trial-title' : 'window-drag-handle'}>
-      {guest ? '试译一段文字' : 'Aura Translation'}
+    <h1 data-tauri-drag-region data-testid={guestTrialEnabled && guest ? 'guest-trial-title' : 'window-drag-handle'}>
+      {guestTrialEnabled && guest ? tr('试译一段文字') : 'Aura Translation'}
     </h1>
     {#if !guest}
-      <button data-testid="recent-toggle-button" aria-label="近期翻译" title="近期翻译" aria-expanded={recent}
+      <button data-testid="recent-toggle-button" aria-label={tr('近期翻译')} title={tr('近期翻译')} aria-expanded={recent}
         onclick={() => recent = !recent}><Icon name="history" /></button>
     {/if}
-    <button aria-label={windowPinned ? '取消固定' : '固定'} aria-pressed={windowPinned}
-      title={windowPinned ? '取消固定' : '固定'} onclick={() => onTogglePinned(!windowPinned)}><Icon name="pin" /></button>
-    <button aria-label="打开仪表盘" title="打开仪表盘" onclick={onopensettings ?? (() => invoke('open_translation_settings'))}><Icon name="dashboard" /></button>
+    <button aria-label={windowPinned ? tr('取消固定') : tr('固定')} aria-pressed={windowPinned}
+      title={windowPinned ? tr('取消固定') : tr('固定')} onclick={() => onTogglePinned(!windowPinned)}><Icon name="pin" /></button>
+    <button aria-label={tr('打开仪表盘')} title={tr('打开仪表盘')} onclick={onopensettings ?? (() => invoke('open_translation_settings'))}><Icon name="dashboard" /></button>
   </header>
 
   {#if recent}
     <aside data-testid="recent-translation-list">
-      {#if recentLoading}加载中…
+      {#if recentLoading}{tr('加载中…')}
       {:else if recentError}{recentError}
       {:else}
         {#each recentEntries as entry (entry.id)}
           <article>
-            <div><strong>{entry.source_text}</strong><p>{entry.translated_text || entry.error_message}</p></div>
+            <div><strong>{entry.source_text}</strong><p>{entry.translated_text || systemMessage(entry.error_message ?? '')}</p></div>
             {#if entry.translated_text}
-              <button data-testid={'recent-copy-' + entry.id} aria-label="复制历史译文"
+              <button data-testid={'recent-copy-' + entry.id} aria-label={tr('复制历史译文')}
                 onclick={() => oncopyrecent(entry.id)}><Icon name="copy" /></button>
             {/if}
-            {#if unverifiedStdio(entry)}<span>无法核实原程序</span>{/if}
-            <button disabled={replayBlocked(recentConfig, entry)} data-testid={'recent-retry-' + entry.id} aria-label="按原方案重译"
+            {#if unverifiedStdio(entry)}<span>{tr('无法核实原程序')}</span>{/if}
+            <button disabled={replayBlocked(recentConfig, entry)} data-testid={'recent-retry-' + entry.id} aria-label={tr('按原方案重译')}
               onclick={() => onretryrecent(entry.id)}><Icon name="retry" /></button>
           </article>
-        {:else}暂无记录{/each}
+        {:else}{tr('暂无记录')}{/each}
       {/if}
     </aside>
   {/if}
@@ -182,25 +185,25 @@
 
   <div class="panes" data-testid="popup-main-surface">
     <div class="pane">
-      <textarea aria-label="原文" data-testid="translation-source-input" dir="auto" lang={languageTag(sourceLang)}
-        aria-describedby={guest ? 'guest-trial-notice' : undefined} spellcheck="false" autocomplete="off"
-        value={draftSourceText} readonly={busy} placeholder="输入或粘贴原文…"
+      <textarea aria-label={tr('原文')} data-testid="translation-source-input" dir="auto" lang={languageTag(sourceLang)}
+        aria-describedby={guestTrialEnabled && guest ? 'guest-trial-notice' : undefined} spellcheck="false" autocomplete="off"
+        value={draftSourceText} readonly={busy} placeholder={tr('输入或粘贴原文…')}
         oninput={event => ondraftsourcechange(event.currentTarget.value)} onkeydown={shortcuts}></textarea>
       <div class="actions">
-        <small class:warning={guest && count > maxCharacters}>{count}{guest ? ' / ' + maxCharacters : ' 字符'}</small>
-        {#if onpastesource}<button disabled={busy} onclick={onpastesource}>粘贴原文</button>{/if}
-        {#if sourceText && hasDraftChanges && !busy}<button onclick={onresetdraft}>还原</button>{/if}
+        <small class:warning={guest && count > maxCharacters}>{count}{guest ? ' / ' + maxCharacters : tr(' 字符')}</small>
+        {#if onpastesource}<button disabled={busy} onclick={onpastesource}>{tr('粘贴原文')}</button>{/if}
+        {#if sourceText && hasDraftChanges && !busy}<button onclick={onresetdraft}>{tr('还原')}</button>{/if}
         {#if !guest}
-          <button aria-label="新翻译" title="新翻译" disabled={!onstartnew} onclick={onstartnew}><Icon name="clear" /></button>
+          <button aria-label={tr('新翻译')} title={tr('新翻译')} disabled={!onstartnew} onclick={onstartnew}><Icon name="clear" /></button>
         {/if}
-        <button aria-label="复制原文" title="复制原文" disabled={!draftSourceText} onclick={copySource}>
+        <button aria-label={tr('复制原文')} title={tr('复制原文')} disabled={!draftSourceText} onclick={copySource}>
           {#if sourceFeedback}{sourceFeedback}{:else}<Icon name="copy" />{/if}
         </button>
       </div>
     </div>
-    <section class="pane result" aria-label={previous ? '上次译文' : '译文'}>
+    <section class="pane result" aria-label={previous ? tr('上次译文') : tr('译文')}>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard users scroll long results here) -->
-      <div class="output" aria-live="polite" aria-label="译文内容" role="region" tabindex="0">
+      <div class="output" aria-live="polite" aria-label={tr('译文内容')} role="region" tabindex="0">
         {#if result}
           <p class="translation-output" dir="auto" lang={guest ? 'zh-Hans' : languageTag(resultConfig.target_lang)}
             data-testid={previousTranslatedText ? 'previous-translation-output' : 'translation-output'}>{result}</p>
@@ -214,18 +217,18 @@
       </div>
       <div class="actions">
         <small>
-          {#if previous}上次译文 {/if}
-          {#if busy}<span data-testid="popup-loading-state">{retryAttempt ? '重试 ' + retryAttempt + '…' : '翻译中…'}</span>{/if}
+          {#if previous}{tr('上次译文')} {/if}
+          {#if busy}<span data-testid="popup-loading-state">{retryAttempt ? tr('重试 ') + retryAttempt + '…' : tr('翻译中…')}</span>{/if}
         </small>
         {#if result && !guest && !busy}
-          <button data-testid="details-toggle-button" aria-label="翻译详情" aria-expanded={details} onclick={() => details = !details}><Icon name="info" /></button>
+          <button data-testid="details-toggle-button" aria-label={tr('翻译详情')} aria-expanded={details} onclick={() => details = !details}><Icon name="info" /></button>
         {/if}
         {#if !guest}
-          <button aria-label="重新翻译" title="重新翻译" disabled={!canTranslate} onclick={ontranslatedraft}><Icon name="retry" /></button>
+          <button aria-label={tr('重新翻译')} title={tr('重新翻译')} disabled={!canTranslate} onclick={ontranslatedraft}><Icon name="retry" /></button>
         {/if}
         {#if result && viewState !== 'streaming'}
           <button aria-label={copyLabel} title={copyLabel} data-testid="copy-translation" onclick={copy}>
-            {#if copyLabel === '已复制'}已复制{:else}<Icon name="copy" />{/if}
+            {#if copyLabel === tr('已复制')}{tr('已复制')}{:else}<Icon name="copy" />{/if}
           </button>
         {/if}
       </div>
@@ -233,24 +236,24 @@
   </div>
 
   {#if languageConflict}
-    <div class="error" role="alert">源语言和目标语言必须不同。</div>
+    <div class="error" role="alert">{tr('源语言和目标语言必须不同。')}</div>
   {:else if viewState === 'error'}
-    <div class="error" role="alert" data-testid={guest ? 'guest-trial-error' : undefined}>
-      <span>{errorMessage}</span>
-      {#if !guest && !onopensettings}<button disabled={!canTranslate} onclick={onretry}>重试</button>{/if}
-      {#if onopensettings && !guest}<button onclick={onopensettings}>服务设置</button>{/if}
+    <div class="error" role="alert" data-testid={guestTrialEnabled && guest ? 'guest-trial-error' : undefined}>
+      <span>{systemMessage(errorMessage)}</span>
+      {#if !guest && !onopensettings}<button disabled={!canTranslate} onclick={onretry}>{tr('重试')}</button>{/if}
+      {#if onopensettings && !guest}<button onclick={onopensettings}>{tr('服务设置')}</button>{/if}
     </div>
   {/if}
   <footer>
-    {#if guest}
-      <small id="guest-trial-notice">提交试译后，这段原文会发送到 Aura 在线试译服务。</small>
-      <button onclick={onopensettings}>服务设置</button>
+    {#if guestTrialEnabled && guest}
+      <small id="guest-trial-notice">{tr('提交试译后，这段原文会发送到 Aura 在线试译服务。')}</small>
+      <button onclick={onopensettings}>{tr('服务设置')}</button>
     {:else}
       <label class="profile" title={profileLabel}>
         <span>{profileLabel}</span>
         {#if profiles.length > 1}
           <span aria-hidden="true">⌄</span>
-          <select aria-label="翻译方案" data-testid="quick-profile-select" disabled={busy || switchingProfile} value={activeProfileId}
+          <select aria-label={tr('翻译方案')} data-testid="quick-profile-select" disabled={busy || switchingProfile} value={activeProfileId}
             onchange={event => {
               const selected = event.currentTarget.value;
               event.currentTarget.value = activeProfileId;
@@ -262,10 +265,10 @@
       </label>
     {/if}
     {#if busy && !guest}
-      <button class="primary" data-translation-cancel onclick={oncancel}><Icon name="stop" />取消翻译</button>
+      <button class="primary" data-translation-cancel onclick={oncancel}><Icon name="stop" />{tr('取消翻译')}</button>
     {:else}
-      <button class="primary" data-testid={guest ? 'guest-trial-submit' : 'translate-submit'}
-        disabled={!canTranslate} onclick={ontranslatedraft}><Icon name="submit" />{guest ? '试译' : '翻译'}</button>
+      <button class="primary" data-testid={guestTrialEnabled && guest ? 'guest-trial-submit' : 'translate-submit'}
+        disabled={!canTranslate} onclick={ontranslatedraft}><Icon name="submit" />{guestTrialEnabled && guest ? tr('试译') : tr('翻译')}</button>
     {/if}
   </footer>
 </main>

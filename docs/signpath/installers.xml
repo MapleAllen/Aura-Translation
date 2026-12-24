@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="Aura-Translation_${version}_x64-setup.exe" product-name="Aura Translation" product-version="${version}" file-version="${version}">
+      <authenticode-sign hash-algorithm="sha256" />
+    </pe-file>
+    <pe-file path="Aura-Translation_${version}_arm64-setup.exe" product-name="Aura Translation" product-version="${version}" file-version="${version}">
+      <authenticode-sign hash-algorithm="sha256" />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

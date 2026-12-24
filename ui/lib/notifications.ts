@@ -1,3 +1,4 @@
+import { tr } from './i18n.svelte';
 import type { ApiKeyStorage, Provider } from './appConfig';
 
 export type NotificationKind = 'error' | 'warning' | 'info';
@@ -45,8 +46,8 @@ export function createDaemonErrorNotification(
       id: nextNotificationId('history'),
       requestId: payload.request_id,
       kind: 'warning',
-      title: '翻译已完成',
-      message: '本次历史未保存。请先复制译文。',
+      title: tr('翻译已完成'),
+      message: tr('本次历史未保存。请先复制译文。'),
       scope: 'global',
     };
   }
@@ -54,7 +55,7 @@ export function createDaemonErrorNotification(
     return {
       id: nextNotificationId('selection'),
       kind: 'info',
-      title: '划词翻译',
+      title: tr('划词翻译'),
       message: payload.message,
       scope: 'global',
       transientSelection: true,
@@ -63,7 +64,7 @@ export function createDaemonErrorNotification(
   return {
     id: nextNotificationId('daemon'),
     kind: 'error',
-    title: payload.recoverable ? '后台提醒' : '后台错误',
+    title: payload.recoverable ? tr('后台提醒') : tr('后台错误'),
     message: payload.message,
     scope: 'global',
   };
@@ -75,8 +76,8 @@ export function createHotkeyConflictNotification(
   return {
     id: nextNotificationId('hotkey'),
     kind: 'warning',
-    title: '快捷键冲突',
-    message: `无法注册 "${payload.hotkey}"：${payload.error}`,
+    title: tr('快捷键冲突'),
+    message: tr('无法注册 "{0}"：{1}', payload.hotkey, payload.error),
     scope: 'settings',
   };
 }
@@ -85,49 +86,49 @@ export function createAuraGuardNotification(reason: string): AppNotification {
   return {
     id: nextNotificationId('aura-guard'),
     kind: 'warning',
-    title: '已跳过敏感剪贴板内容',
+    title: tr('已跳过敏感剪贴板内容'),
     message: reason,
     scope: 'global',
   };
 }
 
 export function formatTranslationError(input: unknown): string {
-  const message = String(input ?? '翻译失败。');
+  const message = String(input ?? tr('翻译失败。'));
 
   if (message.startsWith('No API key configured')) {
-    return '尚未配置 API Key。请为当前服务商保存密钥。';
+    return tr('尚未配置 API Key。请为当前服务商保存密钥。');
   }
 
   if (message.startsWith('Provider request timed out')) {
-    return '服务商请求超时。请重试，或切换服务商或模型。';
+    return tr('服务商请求超时。请重试，或切换服务商或模型。');
   }
 
   if (message.startsWith('API error (401')) {
-    return '认证失败。请检查当前服务商的 API Key。';
+    return tr('认证失败。请检查当前服务商的 API Key。');
   }
 
   if (message.startsWith('API error (403')) {
-    return '服务商拒绝了本次请求。请检查账号权限和模型访问权限。';
+    return tr('服务商拒绝了本次请求。请检查账号权限和模型访问权限。');
   }
 
   if (message.startsWith('API error (429')) {
-    return '服务商触发了限流。请稍等后重试。';
+    return tr('服务商触发了限流。请稍等后重试。');
   }
 
   if (message.startsWith('Network error:')) {
-    return '无法连接服务商。请检查网络连接和 API 地址。';
+    return tr('无法连接服务商。请检查网络连接和 API 地址。');
   }
 
   if (message.startsWith('Malformed SSE data:')) {
-    return '服务商返回了无效的流式响应。请重试或切换服务商。';
+    return tr('服务商返回了无效的流式响应。请重试或切换服务商。');
   }
 
   if (message.startsWith('Stream error:')) {
-    return '翻译流意外结束。请重试。';
+    return tr('翻译流意外结束。请重试。');
   }
 
   if (message.startsWith('Invalid API key header:') || message.startsWith('API Key 请求头无效：')) {
-    return 'API Key 包含无效字符，无法发送。';
+    return tr('API Key 包含无效字符，无法发送。');
   }
 
   return message;

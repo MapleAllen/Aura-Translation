@@ -32,12 +32,14 @@ const baseConfig = {
 };
 
 const desktopCapabilities = {
+  backup: true,
   aura_mode: 'ready',
   global_shortcut: 'ready',
   manual_translation_in_settings: false,
 };
 
 const waylandCapabilities = {
+  backup: false,
   aura_mode: 'unsupported',
   global_shortcut: 'unsupported',
   manual_translation_in_settings: true,
@@ -197,7 +199,7 @@ function renderPanel(props: { hotkeyConflictMessage?: string; onsaved?: (config:
   });
 }
 
-async function openSection(section: 'overview'|'apps'|'system'|'privacy'|'general' | 'provider' | 'profiles' | 'history') {
+async function openSection(section: 'overview'|'apps'|'system'|'privacy'|'general' | 'provider' | 'profiles' | 'history' | 'about') {
   await fireEvent.click(await screen.findByTestId(`settings-nav-${section}`));
 }
 
@@ -208,7 +210,7 @@ describe('SettingsPanel', () => {
       close(this:HTMLDialogElement){this.removeAttribute('open')}
     });
     invokeMock.mockReset();
-    persisted = snapshot();
+    persisted = structuredClone(snapshot());
     settingsUpdated = undefined;
     historyChanged = undefined;
     systemCapabilities = desktopCapabilities;
@@ -224,7 +226,7 @@ describe('SettingsPanel', () => {
         case 'get_translation_history':
           return Promise.resolve(baseHistoryEntries);
         case 'get_autostart':
-          return Promise.resolve(false);
+          return Promise.resolve({ enabled: false, registered: false, stale: false, blocked: false });
         case 'applications':
           return Promise.resolve([]);
         case 'get_provider_defaults':
@@ -615,6 +617,19 @@ describe('SettingsPanel', () => {
 
     expect(screen.queryByTestId('hotkey-input-message')).not.toBeInTheDocument();
     expect(input).toHaveValue('Ctrl+K');
+  });
+
+  it.each([
+    ['F12', 'F12', 'Ctrl+F12'],
+    [' ', 'Space', 'Ctrl+Space'],
+    ['?', 'Slash', 'Ctrl+Slash'],
+  ])('records a shortcut for %s by physical key', async (key, code, expected) => {
+    renderPanel();
+    await openSection('general');
+    const input = await screen.findByLabelText('快捷键');
+    await fireEvent.keyDown(input, { key, code, ctrlKey: true });
+    expect(persisted.config.hotkey).toBe(expected);
+    expect(input).toHaveValue(expected);
   });
 
   it.each([
@@ -1497,15 +1512,18 @@ describe('SettingsPanel', () => {
     expect(screen.getByText('有未保存的更改')).toBeInTheDocument();
   });
 
-  it('refreshes and retains a draft when Save detects a switch before the Settings event', async () => {
+  it('refreshes and retains a draft when Save detects a switch before the Settings event', async ({ onTestFinished }) => {
     persisted = withBothProfiles(baseConfig, 1);
     renderPanel();
     await openSection('provider');
     await fireEvent.input(await screen.findByLabelText('模型', { exact: true }), { target: { value: 'my-draft' } });
     setPersisted(withBothProfiles(alternateConfig, 2), false);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
     await fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
 
     expect(await screen.findByTestId('settings-profile-conflict')).toHaveTextContent('第二方案');
+    expect(log.mock.calls).toEqual([['Failed to save config:', { error: 'settings_conflict' }]]);
     expect(screen.getByLabelText('模型', { exact: true })).toHaveValue('my-draft');
     expect(screen.getByRole('button', { name: '保存设置' })).toBeDisabled();
     expect(persisted.config).toBe(alternateConfig);
@@ -1577,6 +1595,22 @@ describe('SettingsPanel', () => {
     await fireEvent.click(screen.getByRole('button', { name: '确认安装' }));
     expect(invokeMock).toHaveBeenCalledWith('install_update', { version: '0.4.1' });
     expect(await screen.findByText('更新未安装，请重试或查看发布页。')).toBeVisible();
+  });
+
+  it('shows update notes as text and cancels just the displayed download', async () => {
+    systemCapabilities = { ...desktopCapabilities, updater: true };
+    overrideCommand('update_status', () => Promise.resolve({
+      phase: 'downloading', version: '1.0.0', transfer: 17, downloaded: 25, total: 100,
+      notes: '新版功能 <b>说明</b>',
+    }));
+    overrideCommand('cancel_update', () => Promise.resolve());
+    renderPanel();
+    await openSection('about');
+    expect(await screen.findByText('新版功能 <b>说明</b>')).toBeVisible();
+    expect(screen.getByRole('progressbar')).toHaveAttribute('value', '25');
+    await fireEvent.click(screen.getByRole('button', { name: '取消下载' }));
+    expect(invokeMock).toHaveBeenCalledWith('cancel_update', { transfer: 17 });
+    expect(invokeMock.mock.calls.some(([key]) => key === 'install_update')).toBe(false);
   });
 
   it('finds localized apps by product or executable name without matching installation folders', async () => {
@@ -2024,9 +2058,151 @@ describe('SettingsPanel', () => {
     expect(historyChanged).toBeUndefined();
   });
 
+  it('switches the interface language without translating user profile names or changing endpoints', async () => {
+    persisted.profiles.profiles[0].name = '通用设置';
+    renderPanel();
+    await openSection('system');
+    await fireEvent.change(await screen.findByLabelText('界面语言'), { target: { value: 'en' } });
+    expect(await screen.findByRole('heading', { name: 'General settings' })).toBeVisible();
+    expect(document.documentElement.lang).toBe('en');
+    expect(screen.getByText('Import backup')).toBeVisible();
+    expect(screen.getByLabelText('Proxy mode')).toBeVisible();
+    expect(persisted.config).toMatchObject({ api_key: 'sk-test', api_base_url: baseConfig.api_base_url, desktop: { language: 'en' } });
+    await openSection('profiles');
+    expect(screen.getByRole('heading', { name: 'Translation profiles' })).toBeVisible();
+    expect(screen.getAllByText('通用设置').length).toBeGreaterThan(0);
+    await openSection('system');
+    await fireEvent.change(screen.getByLabelText('Interface language'), { target: { value: 'zh-CN' } });
+    expect(await screen.findByRole('heading', { name: '通用设置' })).toBeVisible();
+    expect(document.documentElement.lang).toBe('zh-CN');
+  });
+
+  it('recovers only a confirmed damaged file and refreshes the settings revision', async () => {
+    let pending = true;
+    overrideCommand('get_settings_snapshot', () => Promise.resolve({
+      ...snapshot(), revision: pending ? 1 : 2, recovery_files: pending ? ['profiles', 'history'] : ['history'],
+    }));
+    overrideCommand('recover_data_file', () => { pending = false; return Promise.resolve('profiles.json.recovery-1.bak'); });
+    renderPanel();
+    await fireEvent.click(await screen.findByText('修复翻译方案'));
+    expect(screen.getByRole('dialog')).toHaveTextContent('profiles.json');
+    expect(screen.getByRole('dialog')).toHaveTextContent('.bak');
+    expect(screen.getByRole('dialog')).toHaveTextContent('敏感信息');
+    await fireEvent.click(within(screen.getByRole('dialog')).getByText('取消'));
+    expect(invokeMock).not.toHaveBeenCalledWith('recover_data_file', expect.anything());
+    await fireEvent.click(screen.getByText('修复翻译方案'));
+    await fireEvent.click(within(screen.getByRole('dialog')).getByText('备份并重置'));
+    expect(invokeMock).toHaveBeenCalledWith('recover_data_file', { target: 'profiles', expectedRevision: 1 });
+    expect(await screen.findByText(/已恢复.*profiles.json.recovery-1.bak/)).toBeVisible();
+    expect(screen.queryByText('修复翻译方案')).toBeNull();
+    expect(screen.getByText('修复历史记录')).toBeVisible();
+  });
+
+  it('keeps a failed recovery available and hides raw errors from the user', async () => {
+    overrideCommand('get_settings_snapshot', () => Promise.resolve({ ...snapshot(), recovery_files: ['config'] }));
+    overrideCommand('recover_data_file', () => Promise.reject('synthetic-sensitive-error'));
+    renderPanel();
+    await fireEvent.click(await screen.findByText('修复应用设置'));
+    expect(screen.getByRole('dialog')).toHaveTextContent('仅在本机');
+    await fireEvent.click(within(screen.getByRole('dialog')).getByText('备份并重置'));
+    expect(await screen.findByText(/未能修复文件/)).toBeVisible();
+    expect(screen.getByText('修复应用设置')).toBeEnabled();
+    expect(screen.queryByText(/synthetic-sensitive-error/)).toBeNull();
+  });
+
+  it('previews an import without sending profile data and requires the current ticket', async () => {
+    overrideCommand('preview_backup', () => Promise.resolve({ ticket: 7, profiles: 2, rules: 1, skipped: 3 }));
+    overrideCommand('commit_backup', () => Promise.resolve());
+    overrideCommand('cancel_backup', () => Promise.resolve());
+    renderPanel();
+    await openSection('system');
+    await fireEvent.click(await screen.findByText('导入备份'));
+    expect(invokeMock).toHaveBeenCalledWith('preview_backup', { expectedRevision: 1 });
+    expect(screen.getByRole('dialog')).toHaveTextContent('2 个方案');
+    expect(screen.getByRole('dialog')).toHaveTextContent('跳过 3 条');
+    expect(invokeMock).not.toHaveBeenCalledWith('commit_backup', expect.anything());
+    await fireEvent.click(within(screen.getByRole('dialog')).getByText('取消'));
+    expect(invokeMock).toHaveBeenCalledWith('cancel_backup', { ticket: 7 });
+    await fireEvent.click(screen.getByText('导入备份'));
+    await fireEvent.click(within(screen.getByRole('dialog')).getByText('确认导入'));
+    expect(invokeMock).toHaveBeenCalledWith('commit_backup', { ticket: 7 });
+    expect(await screen.findByText(/已导入.*请检查服务地址/)).toBeVisible();
+  });
+
+  it('asks before export and lets the native side choose the file', async () => {
+    overrideCommand('export_backup', () => Promise.resolve(true));
+    renderPanel();
+    await openSection('system');
+    await fireEvent.click(await screen.findByText('导出备份'));
+    expect(screen.getByRole('dialog')).toHaveTextContent('提示词');
+    expect(invokeMock).not.toHaveBeenCalledWith('export_backup', expect.anything());
+    await fireEvent.click(within(screen.getByRole('dialog')).getByText('选择保存位置'));
+    expect(invokeMock).toHaveBeenCalledWith('export_backup', { expectedRevision: 1 });
+    expect(await screen.findByText('已导出脱敏备份。')).toBeVisible();
+  });
+
+  it('resets desktop preferences while preserving privacy, credentials and routing', async () => {
+    persisted.config.desktop = { ...defaultDesktop(), local_only: true, history: 'none',
+      selection: 'icon', theme: 'dark', default_on: false, proxy: { mode: 'direct' } };
+    persisted.config.aura_mode_enabled = true;
+    renderPanel();
+    await openSection('system');
+    await fireEvent.click(await screen.findByText('重置偏好设置'));
+    expect(persisted.config.desktop.theme).toBe('dark');
+    await fireEvent.click(within(screen.getByRole('dialog')).getByText('确认重置'));
+    expect(persisted.config).toMatchObject({ hotkey: '', api_key: 'sk-test', aura_mode_enabled: false,
+      desktop: { theme: 'system', selection: 'off', history: 'none', local_only: true, default_on: false, proxy: { mode: 'direct' } } });
+  });
+
+  it('can remove an old login path even when disabled in Task Manager', async () => {
+    let removed = false;
+    overrideCommand('get_autostart', () => Promise.resolve({
+      enabled: false, registered: !removed, stale: !removed, blocked: !removed,
+    }));
+    overrideCommand('set_autostart', () => {
+      removed = true;
+      return Promise.resolve();
+    });
+    renderPanel();
+    await openSection('system');
+    expect(await screen.findByRole('switch', { name: '开机启动' })).not.toBeChecked();
+    expect(screen.getByText(/任务管理器/)).toBeVisible();
+    await fireEvent.click(screen.getByRole('button', { name: '移除启动项' }));
+    expect(invokeMock).toHaveBeenCalledWith('set_autostart', { enabled: false });
+    expect(screen.queryByText(/任务管理器/)).toBeNull();
+  });
+
+  it('copies native diagnostic codes without sending any settings', async () => {
+    overrideCommand('copy_diagnostics', () => Promise.resolve());
+    renderPanel();
+    await openSection('about');
+    await fireEvent.click(await screen.findByRole('button', { name: '复制脱敏诊断摘要' }));
+    expect(invokeMock).toHaveBeenCalledWith('copy_diagnostics');
+    expect(await screen.findByText('已复制脱敏诊断摘要。')).toBeVisible();
+  });
+
+  it('only persists explicit credential-free proxy settings', async () => {
+    renderPanel();
+    await openSection('system');
+    const mode = await screen.findByLabelText('代理模式');
+    expect(mode).toHaveValue('system');
+    await fireEvent.change(mode, { target: { value: 'custom' } });
+    const address = screen.getByLabelText('代理地址');
+    await fireEvent.input(address, { target: { value: 'http://a:b@proxy:8080' } });
+    await fireEvent.click(screen.getByText('保存代理'));
+    expect(screen.getByText(/不含账号、密码和路径/)).toBeVisible();
+    expect(invokeMock.mock.calls.some(([name]) => name === 'save_config')).toBe(false);
+    await fireEvent.input(address, { target: { value: 'socks5://127.0.0.1:1080' } });
+    await fireEvent.click(screen.getByText('保存代理'));
+    expect(persisted.config.desktop.proxy).toEqual({ mode: 'custom', url: 'socks5://127.0.0.1:1080' });
+    await fireEvent.change(mode, { target: { value: 'direct' } });
+    await fireEvent.click(screen.getByText('保存代理'));
+    expect(persisted.config.desktop.proxy).toEqual({ mode: 'direct' });
+  });
+
   it('reads autostart back and previews appearance', async () => {
     let enabled = false;
-    overrideCommand('get_autostart', () => Promise.resolve(enabled));
+    overrideCommand('get_autostart', () => Promise.resolve({ enabled, registered: enabled, stale: false, blocked: false }));
     overrideCommand('set_autostart', () => {
       enabled = true;
       return Promise.resolve();
