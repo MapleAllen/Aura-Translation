@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { providerLabel } from './hosts';
   import { systemMessage, tr } from './i18n.svelte';
   import { languageTag, languageLabel } from './languages';
   import {
@@ -104,20 +105,6 @@
     const end = endsWithHighSurrogate ? PREVIEW_LIMIT - 1 : PREVIEW_LIMIT;
     return `${text.slice(0, end)}…`;
   }
-
-  function providerLabel(provider: string) {
-    switch (provider) {
-      case 'deepseek':
-        return 'DeepSeek';
-      case 'openrouter':
-        return 'OpenRouter';
-      case 'ollama':
-        return 'Ollama';
-      default:
-        return provider;
-    }
-  }
-
 
   $effect(() => {
     if (entries.length === 0) {

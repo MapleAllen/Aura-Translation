@@ -15,6 +15,10 @@ fn check_guest_endpoint() {
 }
 
 fn main() {
+    // Only companion targets include the private host transport.
+    println!("cargo:rustc-check-cfg=cfg(aura_host)");
+    #[cfg(feature = "dsh-companion")]
+    println!("cargo:rustc-cfg=aura_host");
     #[cfg(feature = "guest-trial")]
     check_guest_endpoint();
     // Only opted-in builds may include the nested guest-trial grants.

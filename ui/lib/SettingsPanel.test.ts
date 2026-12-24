@@ -274,6 +274,44 @@ describe('SettingsPanel', () => {
     });
   });
 
+  it('keeps Harness translation opt-in and delegates account, startup and updates to DSH', async () => {
+    const config = {
+      ...baseConfig,
+      api_key: '',
+      provider: 'dsh',
+      api_base_url: 'dsh://deepseek-account',
+      model: 'deepseek-flash',
+      available_models: ['deepseek-flash'],
+      setup_completed: false,
+      desktop: { ...defaultDesktop(), local_only: true },
+    };
+    persisted = snapshot(config, baseProfileStore, { ...needsSetupStatus, summary: '账号翻译已暂停' });
+    renderPanel();
+    const service = await screen.findByTestId('host-service');
+    expect(within(service).getByText('DeepSeek Flash')).toBeInTheDocument();
+    expect(screen.queryByLabelText('API 地址')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('服务商')).not.toBeInTheDocument();
+    expect(screen.getByTestId('probe-provider-button')).toBeDisabled();
+    await fireEvent.click(within(service).getByRole('button', { name: '允许账号翻译' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/当前账号余额/)).toBeVisible();
+    expect(persisted.config.desktop.local_only).toBe(true);
+    await fireEvent.click(within(dialog).getByRole('button', { name: '允许账号翻译' }));
+    await waitFor(() => expect(screen.getByTestId('probe-provider-button')).toBeEnabled());
+    expect(persisted.config.desktop.local_only).toBe(false);
+    await fireEvent.click(screen.getByTestId('probe-provider-button'));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('probe_provider',
+      expect.objectContaining({ config: expect.objectContaining({ provider: 'dsh', api_key: '' }) })));
+    await openSection('system');
+    expect(await screen.findByText(/随 Harness 插件启停/)).toBeVisible();
+    await openSection('about');
+    expect(await screen.findByText(/更新 Aura 插件/)).toBeVisible();
+    const commands = invokeMock.mock.calls.map(([command]) => command);
+    for (const command of ['get_autostart', 'set_autostart', 'update_status', 'trial_translate', 'load_provider_api_key']) {
+      expect(commands).not.toContain(command);
+    }
+  });
+
   it('loads the nine permanent settings categories', async () => {
     renderPanel({
       hotkeyConflictMessage: '无法注册 "Alt+Shift+T"：已被占用。',

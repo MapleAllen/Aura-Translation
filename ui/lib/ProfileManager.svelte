@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { providerLabel } from './hosts';
   import { tr } from './i18n.svelte';
   import { icons } from './dashboardArt';
   import { languageLabel } from './languages';
@@ -52,24 +53,6 @@
     confirmingDeleteId = null;
     ondelete?.(profileId);
   }
-
-  function providerLabel(provider: string) {
-    switch (provider) {
-      case 'compatible':
-        return tr('兼容接口');
-      case 'mcp':
-        return 'MCP';
-      case 'deepseek':
-        return 'DeepSeek';
-      case 'openrouter':
-        return 'OpenRouter';
-      case 'ollama':
-        return 'Ollama';
-      default:
-        return provider;
-    }
-  }
-
 
   $effect(() => {
     return () => clearDeleteConfirmTimer();

@@ -224,17 +224,25 @@ impl PortableProfile {
     fn into_profile(self) -> TranslationProfile {
         // The endpoint is always chosen locally. No stdio command or MCP
         // approval may be inferred from a tool name or from the source machine.
-        let base = self.provider.default_base_url().to_owned();
-        let available_models = if self.model.is_empty() {
+        let (provider, model) = (self.provider, self.model);
+        // The companion preview explicitly discloses the account route.
+        #[cfg(aura_host)]
+        let (provider, model) = if crate::host::attached() {
+            (Provider::Host, crate::host::PROFILE.model.to_owned())
+        } else {
+            (provider, model)
+        };
+        let base = provider.default_base_url().to_owned();
+        let available_models = if model.is_empty() {
             vec![]
         } else {
-            vec![self.model.clone()]
+            vec![model.clone()]
         };
         TranslationProfile {
             id: format!("imported-{}", profiles::next_profile_id()),
             name: self.name,
-            provider: self.provider,
-            model: self.model,
+            provider,
+            model,
             source_lang: self.source_lang,
             target_lang: self.target_lang,
             api_key: String::new(),

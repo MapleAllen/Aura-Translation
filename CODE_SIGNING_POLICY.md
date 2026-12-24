@@ -2,6 +2,8 @@
 
 Aura Translation is an [MIT-licensed](LICENSE), local-first desktop translator maintained in the [public repository](https://github.com/MapleAllen/Aura-Translation). This policy covers the official Windows x64 and ARM64 builds of `com.aura.translation`.
 
+The [DSH companion](plugins/dsh-aura-translation/README.md) is distributed separately as an **unsigned preview** through a project-maintained index. It is outside the Foundation signing pipeline. Its Git package includes the source revision, workflow run and SHA-256 checksums. No Windows installer or updater artifact is published through that channel. With explicit permission, the companion sends translation text, instructions and glossary terms to DeepSeek via the signed-in Harness account. The host manages account credentials and billing.
+
 ## Free Code Signing Attribution
 
 **Status — application preparation.** No Aura release has yet been signed by SignPath Foundation. The [published v0.4.0 installer](https://github.com/MapleAllen/Aura-Translation/releases/tag/v0.4.0) has no Windows publisher signature. The unsigned RC and disposable CI fixtures are for testing only.

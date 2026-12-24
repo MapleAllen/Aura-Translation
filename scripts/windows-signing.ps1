@@ -47,6 +47,7 @@ function Copy-AuraBundleProject([string]$Stage, [string]$Target) {
     $sourceRoot = Split-Path $PSScriptRoot
     $release = "src-tauri/target/$Target/release"
     foreach ($file in @('package.json','package-lock.json','src-tauri/tauri.conf.json','src-tauri/Cargo.toml',
+            'src-tauri/crates/aura-core/Cargo.toml','src-tauri/crates/aura-core/src/lib.rs',
             'src-tauri/Cargo.lock','src-tauri/build.rs','src-tauri/src/main.rs','src-tauri/src/lib.rs',
             'src-tauri/examples/verify_update.rs','src-tauri/installer/hooks.nsh',"$release/aura-translation.exe")) {
         $dest = Join-Path $stage $file

@@ -69,7 +69,7 @@ struct Log {
 }
 
 fn logs_dir() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|p| p.join("aura-translation").join("logs"))
+    dirs::data_local_dir().map(|p| p.join(crate::config::data_folder()).join("logs"))
 }
 
 impl Log {

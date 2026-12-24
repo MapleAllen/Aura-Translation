@@ -123,7 +123,7 @@ pub fn start(app: &AppHandle, enabled: bool) {
         session: SyncMutex::default(),
         enabled: tx,
     });
-    if crate::capabilities::scoop_managed() {
+    if crate::capabilities::scoop_managed() || crate::capabilities::host_managed() {
         return;
     }
     let app = app.clone();
@@ -144,6 +144,9 @@ pub fn start(app: &AppHandle, enabled: bool) {
 }
 
 fn authorize(window: &WebviewWindow) -> Result<(), String> {
+    if crate::capabilities::host_managed() {
+        return Err("请在宿主应用中更新 Aura 插件。".into());
+    }
     if crate::capabilities::scoop_managed() {
         return Err("请通过 Scoop 更新 Aura。".into());
     }

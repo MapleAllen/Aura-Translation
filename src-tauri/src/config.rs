@@ -15,6 +15,9 @@ pub enum Provider {
     Ollama,
     Compatible,
     Mcp,
+    #[cfg(aura_host)]
+    #[cfg_attr(feature = "dsh-companion", serde(rename = "dsh"))]
+    Host,
 }
 
 impl Provider {
@@ -25,6 +28,8 @@ impl Provider {
             Provider::OpenRouter => "https://openrouter.ai/api/v1",
             Provider::Compatible => "http://127.0.0.1:1234/v1",
             Provider::Mcp => "http://127.0.0.1:8000/mcp",
+            #[cfg(aura_host)]
+            Provider::Host => crate::host::PROFILE.endpoint,
             Provider::Ollama => "http://localhost:11434/v1",
         }
     }
@@ -68,6 +73,8 @@ impl Provider {
             ],
             Provider::Compatible => vec![],
             Provider::Mcp => vec!["translate".into()],
+            #[cfg(aura_host)]
+            Provider::Host => vec![crate::host::PROFILE.model.into()],
             Provider::Ollama => vec![
                 "mistral".to_string(),
                 "llama3".to_string(),
@@ -80,6 +87,10 @@ impl Provider {
         matches!(self, Provider::DeepSeek | Provider::OpenRouter)
     }
     pub fn supports_key(&self) -> bool {
+        #[cfg(aura_host)]
+        if crate::host::attached() || self == &Self::Host {
+            return false;
+        }
         !matches!(self, Provider::Ollama)
     }
 
@@ -92,6 +103,8 @@ impl Provider {
             Provider::Ollama => "ollama",
             Provider::Compatible => "compatible",
             Provider::Mcp => "mcp",
+            #[cfg(aura_host)]
+            Provider::Host => crate::host::PROFILE.id,
         }
     }
 
@@ -102,6 +115,8 @@ impl Provider {
             Provider::Ollama => "provider:ollama",
             Provider::Compatible => "provider:compatible",
             Provider::Mcp => "provider:mcp",
+            #[cfg(aura_host)]
+            Provider::Host => crate::host::SECRET_ACCOUNT,
         }
     }
 
@@ -271,7 +286,7 @@ impl<'de> Deserialize<'de> for AppConfig {
             ready_to_translate || helper.settings_window_placement.is_some()
         });
 
-        Ok(AppConfig {
+        let config = AppConfig {
             desktop,
             recipe: helper.recipe,
             api_key: helper.api_key,
@@ -291,23 +306,37 @@ impl<'de> Deserialize<'de> for AppConfig {
             pinned_translation_placement: helper.pinned_translation_placement,
             setup_completed,
             notifications_enabled,
-        })
+        };
+        #[cfg(aura_host)]
+        if crate::host::attached() {
+            crate::host::validate(&config).map_err(serde::de::Error::custom)?;
+        }
+        Ok(config)
     }
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         let provider = Provider::default();
+        #[cfg(aura_host)]
+        let provider = if crate::host::attached() {
+            Provider::Host
+        } else {
+            provider
+        };
         let api_base_url = provider.default_base_url().to_string();
         let available_models = provider.default_models();
         Self {
             api_key: String::new(),
             api_key_storage: ApiKeyStorage::System,
             active_profile_id: "default".to_string(),
-            model: "deepseek-chat".to_string(),
+            model: available_models.first().cloned().unwrap_or_default(),
             source_lang: "auto".to_string(),
             target_lang: "Chinese".to_string(),
-            desktop: Default::default(),
+            desktop: crate::desktop::Preferences {
+                local_only: crate::capabilities::host_managed(),
+                ..Default::default()
+            },
             recipe: Default::default(),
             hotkey: hotkey::default_hotkey().into(),
             aura_mode_enabled: false,
@@ -393,6 +422,14 @@ impl AppConfig {
     }
 }
 
+pub(crate) fn data_folder() -> &'static str {
+    #[cfg(aura_host)]
+    if crate::host::attached() {
+        return crate::host::DATA_FOLDER;
+    }
+    "aura-translation"
+}
+
 pub(crate) fn settings_dir() -> PathBuf {
     #[cfg(test)]
     {
@@ -402,7 +439,7 @@ pub(crate) fn settings_dir() -> PathBuf {
     #[cfg(not(test))]
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("aura-translation")
+        .join(data_folder())
 }
 
 pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {

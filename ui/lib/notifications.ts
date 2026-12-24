@@ -1,3 +1,4 @@
+import { hostFor } from './hosts';
 import { tr } from './i18n.svelte';
 import type { ApiKeyStorage, Provider } from './appConfig';
 
@@ -138,7 +139,7 @@ export function shouldShowPlaintextApiKeyWarning(
   provider: Provider,
   storage: ApiKeyStorage,
 ) {
-  return provider !== 'ollama' && storage !== 'system';
+  return provider !== 'ollama' && !hostFor(provider) && storage !== 'system';
 }
 
 export function usesSystemCredentialStorage(storage: ApiKeyStorage) {

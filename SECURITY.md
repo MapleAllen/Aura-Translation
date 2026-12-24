@@ -10,6 +10,12 @@ Read the [Code signing policy](CODE_SIGNING_POLICY.md) for the proposed SignPath
 
 For future releases advertised as signed, verify the Windows trust chain, full publisher subject, timestamp and matching release checksum. Do not run a file with a missing or unexpected signature. Report suspected signing incidents privately with the release URL, filename and SHA-256. Never send the signing key, an API token or a credential export.
 
+## Unsigned DSH preview
+
+The [DeepSeek Harness plugin](plugins/dsh-aura-translation/README.md) includes unsigned x64 and ARM64 Windows executables. Review the Git origin and pinned commit in the [project index](https://github.com/MapleAllen/Aura-Translation/tree/dsh-index) before installing. Compare the package contents with the checksums and build recorded for that commit. Checksums identify files but do not authenticate the publisher. If you require trusted signatures, skip the preview. Never disable platform protections to run it.
+
+Account translation starts only with explicit consent and can incur charges. Source text, instructions and glossary terms go to DeepSeek through the host. Never include text, account tokens or full translation logs in public reports.
+
 ## Reporting a Vulnerability
 
 Please do not report suspected vulnerabilities through a public issue.

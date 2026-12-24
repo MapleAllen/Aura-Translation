@@ -391,7 +391,9 @@ fn check_binding(
     {
         return Err("服务地址已更改，请确认当前方案后重试".into());
     }
-    if (auto || provider == &Provider::Mcp) && model != config.model {
+    if (auto || provider == &Provider::Mcp || crate::capabilities::host_managed())
+        && model != config.model
+    {
         return Err("服务绑定已更改，请重新选择".into());
     }
     crate::desktop::validate_service(config)?;
@@ -747,6 +749,27 @@ async fn stream_translation<S: TranslationEventSink>(
     completion: &mut StreamCompletion,
 ) -> Result<(), StreamFailure> {
     crate::desktop::validate_language_pair(request.source_lang, request.target_lang)?;
+    #[cfg(aura_host)]
+    if request.provider == &Provider::Host {
+        let config = request.config.ok_or_else(|| String::from("缺少翻译方案"))?;
+        let stream = config.recipe.stream != "json";
+        let (text, usage) =
+            crate::host::translate(config, &prompt(&request), request.text, |part| {
+                if stream {
+                    sink.emit_chunk(request_id, part);
+                }
+            })
+            .await?;
+        if !stream {
+            sink.emit_chunk(request_id, text.clone());
+        }
+        completion.translated_text = text;
+        if let Some(counts) = &usage {
+            sink.emit_usage(request_id, counts.clone());
+        }
+        completion.usage = usage;
+        return Ok(());
+    }
     if request.provider == &Provider::Mcp {
         let config = request.config.ok_or_else(|| String::from("缺少工具配置"))?;
         let msg = crate::mcp::translate(
@@ -1005,39 +1028,14 @@ async fn read_translation_stream<S: TranslationEventSink>(
 }
 
 fn prompt(r: &TranslationRequest<'_>) -> String {
-    let mut prompt = build_system_prompt(r.source_lang, r.target_lang);
-    if let Some(c) = r.config {
-        let word = r.text.trim();
-        if c.desktop.dictionary
-            && word
-                .split(['-', '\''])
-                .all(|part| !part.is_empty() && part.chars().all(char::is_alphabetic))
-            && word.chars().count() <= 48
-            && (word.is_ascii()
-                || word.chars().count() <= 4
-                || word.chars().all(|ch| (ch as u32) < 0x3000))
-        {
-            let source = match r.source_lang {
-                "auto" => "Auto-detect the source language.".to_owned(),
-                lang => format!("Use {lang} as the source language for pronunciation and meaning."),
-            };
-            prompt = format!(
-                "{source} For this word return only IPA, part of speech and concise meanings in {}.",
-                r.target_lang
-            )
-        }
-        prompt.push_str("\nPreserve code, identifiers, paragraph breaks and formatting.");
-        if !c.recipe.prompt.trim().is_empty() {
-            prompt.push('\n');
-            prompt.push_str(&c.recipe.prompt)
-        }
-        if !c.recipe.terms.trim().is_empty() {
-            prompt.push_str("\nUse this glossary:\n");
-            prompt.push_str(&c.recipe.terms)
-        }
-    }
-    prompt
+    let options = r.config.map(|c| aura_core::PromptOptions {
+        dictionary: c.desktop.dictionary,
+        instructions: &c.recipe.prompt,
+        terms: &c.recipe.terms,
+    });
+    aura_core::prompt(r.source_lang, r.target_lang, r.text, options)
 }
+
 fn build_chat_request_body(request: &TranslationRequest<'_>) -> serde_json::Value {
     let system_prompt = prompt(request);
     let mut body = serde_json::json!({
@@ -1061,24 +1059,6 @@ fn build_chat_request_body(request: &TranslationRequest<'_>) -> serde_json::Valu
     body
 }
 
-fn build_system_prompt(source_lang: &str, target_lang: &str) -> String {
-    if source_lang == "auto" {
-        format!(
-            "You are a professional translator. Auto-detect the source language of the following text \
-             and translate it into {}. Output ONLY the translated text, nothing else. \
-             Do not add any explanations, notes, or quotation marks.",
-            target_lang
-        )
-    } else {
-        format!(
-            "You are a professional translator. Translate the following text from {} to {}. \
-             Output ONLY the translated text, nothing else. \
-             Do not add any explanations, notes, or quotation marks.",
-            source_lang, target_lang
-        )
-    }
-}
-
 pub(crate) fn provider_headers(
     provider: &Provider,
     api_key: &str,
@@ -1088,6 +1068,8 @@ pub(crate) fn provider_headers(
             Ok(vec![authorization_header(api_key)?])
         }
         Provider::Compatible | Provider::Mcp | Provider::Ollama => Ok(Vec::new()),
+        #[cfg(aura_host)]
+        Provider::Host => Err(crate::host::ROUTE_ERROR.into()),
         Provider::DeepSeek => Ok(vec![authorization_header(api_key)?]),
         Provider::OpenRouter => Ok(vec![
             authorization_header(api_key)?,

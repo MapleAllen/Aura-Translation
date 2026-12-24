@@ -265,6 +265,14 @@ impl PendingKeys {
         removed: impl Iterator<Item = &'a str>,
     ) -> Result<Self, String> {
         let mut changes = Self::default();
+        #[cfg(aura_host)]
+        if crate::host::attached() {
+            // A companion never owns credentials from the standalone installation,
+            // including accounts belonging to a deleted profile with the same id.
+            crate::host::validate(config)?;
+            crate::desktop::validate_terms(&config.recipe)?;
+            return Ok(changes);
+        }
         let Some(old) = old else { return Ok(changes) };
         changes.0.extend(stage_api_key(config, old)?);
         // A profile can have old keys from previously selected providers.

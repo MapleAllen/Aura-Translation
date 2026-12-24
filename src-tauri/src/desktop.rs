@@ -163,6 +163,20 @@ pub fn local(url: &url::Url) -> bool {
     }
 }
 pub fn validate(prefs: &Preferences, provider: &Provider, base: &str) -> Result<(), String> {
+    #[cfg(aura_host)]
+    if crate::host::attached() || provider == &Provider::Host {
+        if prefs.local_only {
+            return Err("仅在本机翻译已阻止此服务".into());
+        }
+        return if crate::host::attached()
+            && provider == &Provider::Host
+            && base == crate::host::PROFILE.endpoint
+        {
+            Ok(())
+        } else {
+            Err(crate::host::ROUTE_ERROR.into())
+        };
+    }
     if provider == &Provider::Mcp && base.starts_with("stdio:") {
         if prefs.local_only {
             return Err("仅在本机翻译已阻止未经核实的工具".into());
@@ -196,72 +210,11 @@ pub fn timeout(r: &Recipe) -> u64 {
     }
 }
 pub fn choose_language<'a>(text: &str, target: &'a str, recipe: &'a Recipe) -> &'a str {
-    if recipe.second.is_empty() {
-        return target;
-    }
-    let mut count = [0usize; 6];
-    for c in text.chars() {
-        match c as u32 {
-            0x3400..=0x9fff | 0x20000..=0x2ffff => count[0] += 1,
-            0x3041..=0x30fa => count[1] += 1,
-            0xac00..=0xd7af => count[2] += 1,
-            0x400..=0x4ff => count[3] += 1,
-            0x600..=0x6ff if c.is_alphabetic() => count[4] += 1,
-            _ if c.is_ascii_alphabetic() => count[5] += 1,
-            _ => {}
-        }
-    }
-    // Kana disambiguate Japanese sentences containing kanji. A single
-    // foreign word should not outweigh a longer passage in another script.
-    if count[1] > 0 && count[1] * 6 >= count[0] {
-        count[1] += count[0];
-        count[0] = 0;
-    }
-    count[0] *= 2;
-    let mut lang = "";
-    if let Some((i, n)) = count.iter().enumerate().max_by_key(|(_, n)| *n) {
-        if *n > 0 && count.iter().filter(|v| *v == n).count() == 1 {
-            lang = [
-                "Chinese", "Japanese", "Korean", "Russian", "Arabic", "English",
-            ][i];
-        }
-    }
-    if lang == "English" {
-        let lower = text.to_lowercase();
-        let words: Vec<_> = lower.split(|c: char| !c.is_alphabetic()).collect();
-        for (name, markers) in [
-            (
-                "French",
-                ["bonjour", "merci", "vous", "avec", "une", "est", "dans"],
-            ),
-            (
-                "Spanish",
-                ["hola", "gracias", "usted", "buenos", "días", "una", "que"],
-            ),
-            (
-                "German",
-                ["hallo", "danke", "guten", "der", "das", "ist", "und"],
-            ),
-            (
-                "Portuguese",
-                ["olá", "obrigado", "obrigada", "não", "uma", "você", "são"],
-            ),
-        ] {
-            if words.iter().any(|word| markers.contains(word)) {
-                lang = name;
-                break;
-            }
-        }
-    }
-    if lang == target {
-        &recipe.second
-    } else {
-        target
-    }
+    aura_core::choose_language(text, target, &recipe.second)
 }
 
 pub fn validate_language_pair(source: &str, target: &str) -> Result<(), String> {
-    if source.trim().eq_ignore_ascii_case(target.trim()) {
+    if aura_core::same_language(source, target) {
         return Err("原文语言和首选语言必须不同。".into());
     }
     Ok(())
@@ -286,6 +239,10 @@ pub fn validate_model(prefs: &Preferences, model: &str) -> Result<(), String> {
 
 pub fn validate_service(config: &AppConfig) -> Result<(), String> {
     validate(&config.desktop, &config.provider, &config.api_base_url)?;
+    #[cfg(aura_host)]
+    if config.provider == Provider::Host {
+        return crate::host::validate(config);
+    }
     if config.provider == Provider::Mcp
         && (config.recipe.approved != config.api_base_url
             || config
@@ -305,18 +262,8 @@ pub fn validate_service(config: &AppConfig) -> Result<(), String> {
 }
 
 pub fn validate_terms(recipe: &Recipe) -> Result<(), String> {
-    let mut terms = BTreeMap::new();
-    for line in recipe.terms.lines() {
-        if let Some((key, value)) = line.split_once('=').or_else(|| line.split_once('→')) {
-            let key = key.trim().to_lowercase();
-            let value = value.trim();
-            if key.is_empty()
-                || value.is_empty()
-                || terms.insert(key, value).is_some_and(|old| old != value)
-            {
-                return Err("请检查术语库中的空白项或冲突译法".into());
-            }
-        }
+    if !aura_core::valid_terms(&recipe.terms) {
+        return Err("请检查术语库中的空白项或冲突译法".into());
     }
     Ok(())
 }
@@ -333,6 +280,11 @@ pub(crate) async fn discover(
     config.desktop.local_only |= saved.desktop.local_only;
     crate::secrets::check_destination(&config, saved)?;
     validate_service(&config)?;
+    #[cfg(aura_host)]
+    if config.provider == Provider::Host {
+        crate::host::probe().await?;
+        return Ok(config.provider.default_models());
+    }
     config.desktop.proxy.clone_from(&saved.desktop.proxy);
     let client = crate::network::Clients::default().for_service(&config)?;
     if config.provider == Provider::Mcp {

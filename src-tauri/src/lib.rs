@@ -10,6 +10,8 @@ mod guest_endpoint;
 #[cfg(feature = "guest-trial")]
 mod guest_trial;
 mod history;
+#[cfg(aura_host)]
+mod host;
 mod hotkey;
 mod i18n;
 pub mod interaction;
@@ -983,6 +985,11 @@ async fn probe_provider(
     desktop::validate_model(&config.desktop, &config.model)?;
     config.desktop.proxy.clone_from(&saved.desktop.proxy);
     let client = app.state::<network::Clients>().for_service(&config)?;
+    #[cfg(aura_host)]
+    if config.provider == Provider::Host {
+        // A sign-out or account change must invalidate the result immediately.
+        return Ok(readiness::probe_provider(&client, &config).await);
+    }
     if matches!(
         config.provider,
         Provider::Compatible | Provider::Mcp | Provider::Ollama
@@ -1204,7 +1211,14 @@ async fn save_config(
         // unrelated endpoint or overwrite an unsaved translation profile.
         if preferences_only(&old_config, &next_config) {
             let updated = persist_global_config_change(&state, &mut revision, |c| {
-                apply_preferences(c, &next_config)
+                apply_preferences(c, &next_config);
+                // Consent is enough to finish onboarding. A paid sample is optional.
+                if capabilities::host_managed()
+                    && old_config.desktop.local_only
+                    && !c.desktop.local_only
+                {
+                    c.setup_completed = true;
+                }
             })?;
             if appearance_only(&old_config, &updated) {
                 emit_config_updated(&app, &updated);
@@ -3625,6 +3639,15 @@ impl Launch {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(aura_host)]
+    if !host::handshake() {
+        return;
+    }
+    #[cfg(all(aura_host, debug_assertions))]
+    if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--check-host-pipes")) {
+        host::check_development_pipes();
+        return;
+    }
     let process_start = ProcessStart(Instant::now());
     diagnostics::install_panic_hook();
     let readiness_state: ReadinessState = Arc::new(RwLock::new(ReadinessProbeCache::default()));
@@ -3749,6 +3772,11 @@ pub fn run() {
             translate::cancel_translate
         ])
         .setup(move |app| {
+            #[cfg(aura_host)]
+            {
+                let handle = app.handle().clone();
+                host::attach(move || handle.exit(0))?;
+            }
             trace_ui_event(app.app_handle(), "setup-start");
             diagnostics::start();
             let startup_load_issues = load_primary_state(app.app_handle());
