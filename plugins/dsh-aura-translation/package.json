@@ -23,6 +23,7 @@
   ],
   "files": [
     "index.js",
+    "adapter.json",
     "host.js",
     "flash.js",
     "cordis.patch.yml",
@@ -53,5 +54,8 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
+  },
+  "imports": {
+    "#aura-host": "@aura/host-sdk"
   }
 }

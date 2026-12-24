@@ -1,0 +1,10 @@
+{
+  "id": "dsh",
+  "name": "DeepSeek Harness",
+  "shortName": "Harness",
+  "recipient": "DeepSeek",
+  "provider": "deepseek-account",
+  "endpoint": "dsh://deepseek-account",
+  "model": "deepseek-flash",
+  "modelLabel": "DeepSeek Flash"
+}

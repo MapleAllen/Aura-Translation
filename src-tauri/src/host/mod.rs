@@ -1,4 +1,4 @@
-//! Private, inherited stdin/stdout of the native component owned by the DSH plugin.
+//! Private, inherited stdin/stdout of the native component owned by a host plugin.
 //! Nothing listens on the network. No account secret ever crosses this boundary.
 use crate::config::{AppConfig, Provider};
 use crate::history::TranslationUsage;
@@ -8,10 +8,24 @@ use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::sync::{mpsc as sync, Mutex, OnceLock};
 use tokio::sync::mpsc;
 
-pub(crate) const ENDPOINT: &str = "dsh://deepseek-account";
-pub(crate) const MODEL: &str = "deepseek-flash";
+#[cfg_attr(feature = "dsh-companion", path = "dsh.rs")]
+mod adapter;
+use adapter::OFFLINE;
+pub(crate) use adapter::{DATA_FOLDER, PROBE_OK, ROUTE_ERROR, SECRET_ACCOUNT};
+
+#[derive(Deserialize)]
+pub(crate) struct Profile<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub model: &'a str,
+    pub endpoint: &'a str,
+}
+pub(crate) static PROFILE: std::sync::LazyLock<Profile<'static>> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(adapter::JSON).expect("invalid bundled host profile")
+});
+
+const PROTOCOL: u8 = 2;
 const FRAME_LIMIT: usize = 2 * 1024 * 1024;
-const OFFLINE: &str = "请在 DeepSeek Harness 中重新启用 Aura 插件。";
 const LIMIT: &str = "翻译内容超出限制，请缩短原文或术语库后重试。";
 const BUSY: &str = "翻译任务过多，请稍后重试。";
 static HOST: OnceLock<Host> = OnceLock::new();
@@ -21,6 +35,7 @@ static HOST: OnceLock<Host> = OnceLock::new();
 enum Command<'a> {
     Ready {
         protocol: u8,
+        host: &'static str,
     },
     Probe {
         id: u32,
@@ -36,10 +51,11 @@ enum Command<'a> {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 enum Event {
     Hello {
         protocol: u8,
+        host: String,
     },
     Delta {
         id: u32,
@@ -57,13 +73,9 @@ enum Event {
 
 fn message(code: &str) -> &'static str {
     match code {
-        "account" => "请在 DeepSeek Harness 登录账号，并确认账号服务可用。",
-        "model" => "当前 Harness 账号没有可用的 DeepSeek Flash 模型。",
         "busy" => BUSY,
         "limit" => LIMIT,
-        "timeout" => "Harness 翻译超时，请稍后重试。",
-        "response" => "Harness 未返回完整译文，请重试。",
-        _ => "Harness 翻译失败，请检查登录状态、账号余额和网络。",
+        _ => adapter::message(code),
     }
 }
 
@@ -198,14 +210,15 @@ pub(crate) fn attached() -> bool {
     HOST.get().is_some()
 }
 
+fn accepts(event: Option<Event>) -> bool {
+    matches!(event, Some(Event::Hello { protocol: PROTOCOL, host }) if host == PROFILE.id)
+}
+
 pub(crate) fn handshake() -> bool {
-    std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--dsh-companion"))
+    std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--aura-companion"))
         && !io::stdin().is_terminal()
         && !io::stdout().is_terminal()
-        && matches!(
-            read_event(&mut io::stdin().lock()),
-            Some(Event::Hello { protocol: 1 })
-        )
+        && accepts(read_event(&mut io::stdin().lock()))
 }
 
 pub(crate) fn attach(disconnected: impl Fn() + Clone + Send + 'static) -> io::Result<()> {
@@ -214,7 +227,7 @@ pub(crate) fn attach(disconnected: impl Fn() + Clone + Send + 'static) -> io::Re
     let host = HOST.get().unwrap();
     let failed = disconnected.clone();
     std::thread::Builder::new()
-        .name("aura-dsh-send".into())
+        .name("aura-host-send".into())
         .spawn(move || {
             let mut writer = io::stdout().lock();
             for line in output {
@@ -229,7 +242,7 @@ pub(crate) fn attach(disconnected: impl Fn() + Clone + Send + 'static) -> io::Re
             }
         })?;
     std::thread::Builder::new()
-        .name("aura-dsh-receive".into())
+        .name("aura-host-receive".into())
         .spawn(move || {
             let mut input = io::stdin().lock();
             while let Some(event) = read_event(&mut input) {
@@ -240,15 +253,18 @@ pub(crate) fn attach(disconnected: impl Fn() + Clone + Send + 'static) -> io::Re
             host.requests.lock().unwrap().clear();
             disconnected();
         })?;
-    host.send(Command::Ready { protocol: 1 })
-        .map_err(io::Error::other)
+    host.send(Command::Ready {
+        protocol: PROTOCOL,
+        host: PROFILE.id,
+    })
+    .map_err(io::Error::other)
 }
 
 // Exercise the actual Windows GUI binary and pipes with a synthetic parent,
 // before Tauri creates windows, registers shortcuts or opens any user data.
 #[cfg(debug_assertions)]
 pub(crate) fn check_development_pipes() {
-    attach(|| std::process::exit(2)).expect("DSH test pipe");
+    attach(|| std::process::exit(2)).expect("host test pipe");
     tauri::async_runtime::block_on(async {
         let mut config = AppConfig::default();
         assert!(config.desktop.local_only && !config.aura_mode_enabled);
@@ -264,12 +280,12 @@ pub(crate) fn check_development_pipes() {
 }
 
 pub(crate) fn validate(config: &AppConfig) -> Result<(), String> {
-    if config.provider != Provider::Dsh
-        || config.api_base_url != ENDPOINT
-        || config.model != MODEL
+    if config.provider != Provider::Host
+        || config.api_base_url != PROFILE.endpoint
+        || config.model != PROFILE.model
         || !config.api_key.is_empty()
     {
-        return Err("插件版仅支持 Harness 账号的 DeepSeek Flash 模型。".into());
+        return Err(ROUTE_ERROR.into());
     }
     Ok(())
 }
@@ -304,13 +320,16 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn dsh_requires_a_private_parent_and_rejects_keys_or_routes() {
+    fn host_requires_a_private_parent_and_rejects_keys_or_routes() {
         let mut config = AppConfig {
-            provider: Provider::Dsh,
-            api_base_url: ENDPOINT.into(),
-            model: MODEL.into(),
+            provider: Provider::Host,
+            api_base_url: PROFILE.endpoint.into(),
+            model: PROFILE.model.into(),
             ..Default::default()
         };
+        assert_eq!(serde_json::to_value(&config.provider).unwrap(), PROFILE.id);
+        assert_eq!(config.provider.as_str(), PROFILE.id);
+        assert_eq!(config.provider.default_base_url(), PROFILE.endpoint);
         assert!(!config.provider.supports_key());
         assert!(validate(&config).is_ok());
         assert!(crate::desktop::validate_service(&config).is_err());
@@ -323,20 +342,29 @@ mod tests {
         config.api_key.clear();
         config.api_base_url = "http://localhost:1234".into();
         assert!(validate(&config).is_err());
-        config.api_base_url = ENDPOINT.into();
+        config.api_base_url = PROFILE.endpoint.into();
         config.model = "deepseek-pro".into();
         assert!(validate(&config).is_err());
-        assert!(crate::translate::provider_headers(&Provider::Dsh, "").is_err());
+        assert!(crate::translate::provider_headers(&Provider::Host, "").is_err());
     }
 
     #[test]
-    fn dsh_frames_are_bounded_and_error_messages_are_closed() {
-        let mut input = &b"{\"type\":\"hello\",\"protocol\":1}\n{\"type\":\"done\",\"id\":1}"[..];
-        assert!(matches!(
-            read_event(&mut input),
-            Some(Event::Hello { protocol: 1 })
-        ));
-        assert!(read_event(&mut input).is_none());
+    fn host_frames_are_bounded_and_error_messages_are_closed() {
+        let frame = |id: &str, protocol: u8| {
+            let line = format!(
+                "{}\n",
+                json!({ "type": "hello", "host": id, "protocol": protocol })
+            );
+            read_event(&mut line.as_bytes())
+        };
+        assert!(accepts(frame(PROFILE.id, PROTOCOL)));
+        assert!(!accepts(frame("other", PROTOCOL)));
+        assert!(!accepts(frame(PROFILE.id, PROTOCOL - 1)));
+        assert!(read_event(&mut &b"{\"type\":\"done\",\"id\":1}"[..]).is_none());
+        assert!(read_event(
+            &mut &b"{\"type\":\"hello\",\"host\":\"dsh\",\"protocol\":2,\"model\":\"other\"}\n"[..]
+        )
+        .is_none());
         let bytes = vec![b' '; FRAME_LIMIT + 2];
         assert!(read_event(&mut &bytes[..]).is_none());
         assert!(!message("confidential").contains("confidential"));
@@ -347,7 +375,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dsh_streams_only_matching_text_and_accounts_for_usage() {
+    async fn host_streams_only_matching_text_and_accounts_for_usage() {
         let (host, rx) = Host::new();
         let host = Arc::new(host);
         let route = host.clone();
@@ -402,7 +430,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dsh_cancellation_removes_request_and_aborts_host() {
+    async fn host_cancellation_removes_request_and_aborts_host() {
         let (host, rx) = Host::new();
         let mut request = Box::pin(host.call(Some(("translate", "original")), |_| {}));
         assert!(futures_util::poll!(&mut request).is_pending());

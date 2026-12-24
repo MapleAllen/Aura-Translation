@@ -163,18 +163,18 @@ pub fn local(url: &url::Url) -> bool {
     }
 }
 pub fn validate(prefs: &Preferences, provider: &Provider, base: &str) -> Result<(), String> {
-    #[cfg(feature = "dsh-companion")]
-    if crate::dsh::attached() || provider == &Provider::Dsh {
+    #[cfg(aura_host)]
+    if crate::host::attached() || provider == &Provider::Host {
         if prefs.local_only {
             return Err("仅在本机翻译已阻止此服务".into());
         }
-        return if crate::dsh::attached()
-            && provider == &Provider::Dsh
-            && base == crate::dsh::ENDPOINT
+        return if crate::host::attached()
+            && provider == &Provider::Host
+            && base == crate::host::PROFILE.endpoint
         {
             Ok(())
         } else {
-            Err("插件版仅支持 Harness 账号的 DeepSeek Flash 模型。".into())
+            Err(crate::host::ROUTE_ERROR.into())
         };
     }
     if provider == &Provider::Mcp && base.starts_with("stdio:") {
@@ -239,9 +239,9 @@ pub fn validate_model(prefs: &Preferences, model: &str) -> Result<(), String> {
 
 pub fn validate_service(config: &AppConfig) -> Result<(), String> {
     validate(&config.desktop, &config.provider, &config.api_base_url)?;
-    #[cfg(feature = "dsh-companion")]
-    if config.provider == Provider::Dsh {
-        return crate::dsh::validate(config);
+    #[cfg(aura_host)]
+    if config.provider == Provider::Host {
+        return crate::host::validate(config);
     }
     if config.provider == Provider::Mcp
         && (config.recipe.approved != config.api_base_url
@@ -280,9 +280,9 @@ pub(crate) async fn discover(
     config.desktop.local_only |= saved.desktop.local_only;
     crate::secrets::check_destination(&config, saved)?;
     validate_service(&config)?;
-    #[cfg(feature = "dsh-companion")]
-    if config.provider == Provider::Dsh {
-        crate::dsh::probe().await?;
+    #[cfg(aura_host)]
+    if config.provider == Provider::Host {
+        crate::host::probe().await?;
         return Ok(config.provider.default_models());
     }
     config.desktop.proxy.clone_from(&saved.desktop.proxy);

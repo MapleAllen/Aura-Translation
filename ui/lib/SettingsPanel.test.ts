@@ -287,7 +287,7 @@ describe('SettingsPanel', () => {
     };
     persisted = snapshot(config, baseProfileStore, { ...needsSetupStatus, summary: '账号翻译已暂停' });
     renderPanel();
-    const service = await screen.findByTestId('harness-service');
+    const service = await screen.findByTestId('host-service');
     expect(within(service).getByText('DeepSeek Flash')).toBeInTheDocument();
     expect(screen.queryByLabelText('API 地址')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('服务商')).not.toBeInTheDocument();

@@ -391,7 +391,7 @@ fn check_binding(
     {
         return Err("服务地址已更改，请确认当前方案后重试".into());
     }
-    if (auto || provider == &Provider::Mcp || crate::capabilities::harness_managed())
+    if (auto || provider == &Provider::Mcp || crate::capabilities::host_managed())
         && model != config.model
     {
         return Err("服务绑定已更改，请重新选择".into());
@@ -749,12 +749,12 @@ async fn stream_translation<S: TranslationEventSink>(
     completion: &mut StreamCompletion,
 ) -> Result<(), StreamFailure> {
     crate::desktop::validate_language_pair(request.source_lang, request.target_lang)?;
-    #[cfg(feature = "dsh-companion")]
-    if request.provider == &Provider::Dsh {
+    #[cfg(aura_host)]
+    if request.provider == &Provider::Host {
         let config = request.config.ok_or_else(|| String::from("缺少翻译方案"))?;
         let stream = config.recipe.stream != "json";
         let (text, usage) =
-            crate::dsh::translate(config, &prompt(&request), request.text, |part| {
+            crate::host::translate(config, &prompt(&request), request.text, |part| {
                 if stream {
                     sink.emit_chunk(request_id, part);
                 }
@@ -1068,8 +1068,8 @@ pub(crate) fn provider_headers(
             Ok(vec![authorization_header(api_key)?])
         }
         Provider::Compatible | Provider::Mcp | Provider::Ollama => Ok(Vec::new()),
-        #[cfg(feature = "dsh-companion")]
-        Provider::Dsh => Err("插件版仅支持 Harness 账号的 DeepSeek Flash 模型。".into()),
+        #[cfg(aura_host)]
+        Provider::Host => Err(crate::host::ROUTE_ERROR.into()),
         Provider::DeepSeek => Ok(vec![authorization_header(api_key)?]),
         Provider::OpenRouter => Ok(vec![
             authorization_header(api_key)?,

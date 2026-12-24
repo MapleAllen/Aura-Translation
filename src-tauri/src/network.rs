@@ -192,7 +192,7 @@ fn bypassed(url: &Url, pattern: &str) -> bool {
 impl Route {
     pub(crate) fn for_service(config: &crate::AppConfig) -> Result<Self, String> {
         let direct = config.desktop.local_only
-            || crate::capabilities::harness_managed()
+            || crate::capabilities::host_managed()
             || config.api_base_url.starts_with("stdio:")
             || Url::parse(&config.api_base_url).is_ok_and(|u| desktop::local(&u));
         Self::resolve(&config.desktop.proxy, direct)

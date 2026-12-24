@@ -226,9 +226,9 @@ impl PortableProfile {
         // approval may be inferred from a tool name or from the source machine.
         let (provider, model) = (self.provider, self.model);
         // The companion preview explicitly discloses the account route.
-        #[cfg(feature = "dsh-companion")]
-        let (provider, model) = if crate::dsh::attached() {
-            (Provider::Dsh, crate::dsh::MODEL.to_owned())
+        #[cfg(aura_host)]
+        let (provider, model) = if crate::host::attached() {
+            (Provider::Host, crate::host::PROFILE.model.to_owned())
         } else {
             (provider, model)
         };

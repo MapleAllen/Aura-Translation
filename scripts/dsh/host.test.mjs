@@ -3,18 +3,22 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { setImmediate as tick } from 'node:timers/promises'
 import test from 'node:test'
-import { connect } from '../../plugins/dsh-aura-translation/host.js'
+import { connect, Failure, startCompanion } from '@aura/host-sdk'
 
-function mockChild(run) {
+function mockChild(run, ready = { type: 'ready', protocol: 2, host: 'fixture' }) {
   const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough() })
   const replies = []
   const warnings = []
   child.stdin.on('data', bytes => replies.push(JSON.parse(bytes.toString())))
   child.stdin.on('finish', () => child.emit('close'))
-  const dispose = connect(child, run, code => warnings.push(code))
-  assert.deepEqual(replies.shift(), { type: 'hello', protocol: 1 })
+  const dispose = connect(child, {
+    id: 'fixture',
+    probe: signal => run({ type: 'probe' }, signal),
+    translate: (input, signal, emit) => run({ type: 'translate', ...input }, signal, emit),
+  }, code => warnings.push(code))
+  assert.deepEqual(replies.shift(), { type: 'hello', protocol: 2, host: 'fixture' })
   const write = msg => child.stdout.write(JSON.stringify(msg) + '\n')
-  write({ type: 'ready', protocol: 1 })
+  write(ready)
   return { child, replies, warnings, dispose, write }
 }
 
@@ -66,5 +70,40 @@ test('remote errors stay private and unsupported IPC closes the connection', asy
   assert.deepEqual(replies, [{ id: 3, type: 'error', code: 'request' }])
   write({ type: 'chat/completions', id: 4 })
   assert.deepEqual(warnings, ['protocol'])
+  await dispose()
+})
+
+test('a different adapter, unexpected version or caller-supplied routing never dispatches', async () => {
+  for (const ready of [
+    { type: 'ready', protocol: 2, host: 'unknown' },
+    { type: 'ready', protocol: 1, host: 'fixture' },
+    { type: 'ready', protocol: 2, host: 'fixture', endpoint: 'other' },
+    undefined,
+  ]) {
+    let calls = 0
+    const { replies, write, warnings, dispose } = mockChild(async () => { calls++ }, ready)
+    write({ id: 1, type: 'translate', text: 'word', instruction: 'translate', model: 'override' })
+    await dispose()
+    assert.equal(calls, 0)
+    assert.deepEqual(replies, [])
+    assert.deepEqual(warnings, ['protocol'])
+  }
+  assert.throws(() => startCompanion(import.meta.url, { id: '../other', probe() {}, translate() {} }, assert.fail),
+    /Invalid Aura host adapter/)
+})
+
+test('only fixed failures and three numeric usage fields cross the pipe', async () => {
+  const { write, replies, dispose } = mockChild(async message => {
+    if (message.type === 'probe') throw new Failure('sensitive provider detail')
+    assert.deepEqual(Object.keys(message).sort(), ['instruction', 'text', 'type'])
+    return { usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3, details: 'private' } }
+  })
+  write({ id: 1, type: 'probe' })
+  write({ id: 2, type: 'translate', text: 'word', instruction: 'translate' })
+  await tick()
+  assert.deepEqual(replies, [
+    { type: 'error', id: 1, code: 'request' },
+    { type: 'done', id: 2, usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 } },
+  ])
   await dispose()
 })

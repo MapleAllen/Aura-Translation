@@ -31,12 +31,14 @@ try {
     $package = Join-Path $stage "package"
     $null = New-Item -ItemType Directory -Path $package -Force
     $source = Join-Path $root "plugins/dsh-aura-translation"
-    foreach ($file in @("index.js", "host.js", "flash.js", "cordis.patch.yml", "icon.svg", "README.md")) {
+    foreach ($file in @("index.js", "adapter.json", "flash.js", "cordis.patch.yml", "icon.svg", "README.md")) {
         Copy-Item -LiteralPath (Join-Path $source $file) -Destination $package
     }
+    Copy-Item -LiteralPath (Join-Path $root "packages/host-sdk/index.js") -Destination (Join-Path $package "host.js")
     Copy-Item -LiteralPath (Join-Path $source "locale") -Destination $package -Recurse
     Copy-Item -LiteralPath (Join-Path $root "LICENSE") -Destination $package
     $manifest = Get-Content -Raw -LiteralPath (Join-Path $source "package.json") | ConvertFrom-Json
+    $manifest.imports.'#aura-host' = "./host.js"
     $manifest.version += "-dev.0"
     $manifest.cpu = @($targets)
     $manifest | ConvertTo-Json -Depth 16 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $package "package.json")

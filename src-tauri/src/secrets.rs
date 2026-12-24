@@ -265,11 +265,11 @@ impl PendingKeys {
         removed: impl Iterator<Item = &'a str>,
     ) -> Result<Self, String> {
         let mut changes = Self::default();
-        #[cfg(feature = "dsh-companion")]
-        if crate::dsh::attached() {
-            // DSH never owns credentials from the standalone installation,
+        #[cfg(aura_host)]
+        if crate::host::attached() {
+            // A companion never owns credentials from the standalone installation,
             // including accounts belonging to a deleted profile with the same id.
-            crate::dsh::validate(config)?;
+            crate::host::validate(config)?;
             crate::desktop::validate_terms(&config.recipe)?;
             return Ok(changes);
         }

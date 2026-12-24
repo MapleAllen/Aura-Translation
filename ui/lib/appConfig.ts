@@ -1,4 +1,6 @@
-export type Provider = 'deepseek' | 'openrouter' | 'ollama' | 'compatible' | 'mcp' | 'dsh';
+import type { HostId } from './hosts';
+
+export type Provider = 'deepseek' | 'openrouter' | 'ollama' | 'compatible' | 'mcp' | HostId;
 export type ApiKeyStorage = 'system' | 'plaintext_fallback' | 'legacy_plaintext';
 
 export type WindowPlacement = {

@@ -22,7 +22,7 @@ registerHooks({
   },
 })
 const { marketInstallTarget, parseMarketIndex } = await import('@deepseek-ai/dsh-plugin-market-index')
-const { flash } = await import(pathToFileURL(join(stage, 'package/flash.js')))
+const { createHarnessAdapter } = await import(pathToFileURL(join(stage, 'package/flash.js')))
 const { connect } = await import(pathToFileURL(join(stage, 'package/host.js')))
 const plugin = await import(pathToFileURL(join(stage, 'package/index.js')))
 assert.equal(plugin.name, 'aura-translation')
@@ -110,46 +110,52 @@ const ctx = {
     },
   },
 }
+const adapter = createHarnessAdapter(ctx)
 const signal = new AbortController().signal
-await flash(ctx, { type: 'probe' }, signal, assert.fail)
+await adapter.probe(signal)
 assert.equal(calls, 0)
 const chunks = []
-const { usage } = await flash(ctx, request, signal, value => chunks.push(value))
+const { usage } = await adapter.translate(request, signal, value => chunks.push(value))
 assert.deepEqual(chunks, ['猫', '🐈'])
 assert.deepEqual(usage, { prompt_tokens: 6, completion_tokens: 2, total_tokens: 8 })
 assert.equal(calls, 1)
 catalog = []
-await assert.rejects(flash(ctx, request, signal, assert.fail), { message: 'account' })
+await assert.rejects(adapter.translate(request, signal, assert.fail), { message: 'account' })
 catalog = [{ id: 'deepseek-pro' }]
-await assert.rejects(flash(ctx, request, signal, assert.fail), { message: 'model' })
+await assert.rejects(adapter.translate(request, signal, assert.fail), { message: 'model' })
 catalog = [{ id: model }]
 const official = options.name
 options.name = 'custom-llm'
-await assert.rejects(flash(ctx, request, signal, assert.fail), { message: 'account' })
+await assert.rejects(adapter.translate(request, signal, assert.fail), { message: 'account' })
 options.name = official
-await assert.rejects(flash(ctx, request, AbortSignal.abort(), assert.fail), { name: 'AbortError' })
+await assert.rejects(adapter.translate(request, AbortSignal.abort(), assert.fail), { name: 'AbortError' })
 assert.equal(calls, 1)
 finish = 'max-tokens'
-await assert.rejects(flash(ctx, request, signal, () => {}), { message: 'limit' })
+await assert.rejects(adapter.translate(request, signal, () => {}), { message: 'limit' })
 assert.equal(watching, 0)
 assert.equal(calls, 2)
 console.log('DSH in-memory sessions, block assembly, Flash-only dispatch and failure boundaries passed')
 
 finish = 'stop'
 const child = spawn(join(stage, 'package/native/win32-' + process.arch + '/aura-dsh.exe'),
-  ['--dsh-companion', '--check-dsh-pipes'], { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'], timeout: 25_000 })
+  ['--aura-companion', '--check-host-pipes'], { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'], timeout: 25_000 })
 const exit = once(child, 'close')
 const types = []
 const warnings = []
-const close = connect(child, async (message, signal, emit) => {
-  types.push(message.type)
-  if (message.type === 'translate') {
+const close = connect(child, {
+  id: adapter.id,
+  probe(signal) {
+    types.push('probe')
+    return adapter.probe(signal)
+  },
+  translate(message, signal, emit) {
+    types.push('translate')
     assert.equal(message.text, 'Hello, world!')
     assert.match(message.instruction, /Chinese/)
     request.text = message.text
     request.instruction = message.instruction
-  }
-  return flash(ctx, message, signal, emit)
+    return adapter.translate(message, signal, emit)
+  },
 }, code => warnings.push(code))
 const [exitCode] = await exit
 await close()

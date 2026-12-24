@@ -62,8 +62,8 @@ pub fn build_runtime_status(config: &AppConfig) -> RuntimeStatus {
         },
         RuntimeChecklistItem {
             code: "base_url".to_string(),
-            label: tr(if crate::capabilities::harness_managed() {
-                "由 Harness 管理连接"
+            label: tr(if crate::capabilities::host_managed() {
+                "由宿主应用管理连接"
             } else {
                 "API 地址已配置"
             })
@@ -83,8 +83,8 @@ pub fn build_runtime_status(config: &AppConfig) -> RuntimeStatus {
         },
         RuntimeChecklistItem {
             code: "api_key".to_string(),
-            label: if crate::capabilities::harness_managed() {
-                tr("使用 Harness 登录状态").to_string()
+            label: if crate::capabilities::host_managed() {
+                tr("使用宿主应用的登录状态").to_string()
             } else if requires_api_key(&config.provider) {
                 tr("API Key 已保存").to_string()
             } else {
@@ -134,14 +134,12 @@ pub async fn probe_provider(client: &Client, config: &AppConfig) -> ProviderProb
     if let Err(message) = crate::desktop::validate_service(config) {
         return ProviderProbeResult { ok: false, message };
     }
-    #[cfg(feature = "dsh-companion")]
-    if config.provider == Provider::Dsh {
-        let result = crate::dsh::probe().await;
+    #[cfg(aura_host)]
+    if config.provider == Provider::Host {
+        let result = crate::host::probe().await;
         return ProviderProbeResult {
             ok: result.is_ok(),
-            message: result
-                .err()
-                .unwrap_or_else(|| "账号可使用 DeepSeek Flash，未发送翻译请求。".into()),
+            message: result.err().unwrap_or_else(|| crate::host::PROBE_OK.into()),
         };
     }
     if config.provider == Provider::Mcp {
@@ -336,8 +334,8 @@ fn provider_label(provider: &Provider) -> &'static str {
         Provider::Ollama => "Ollama",
         Provider::Compatible => "兼容服务",
         Provider::Mcp => "MCP",
-        #[cfg(feature = "dsh-companion")]
-        Provider::Dsh => "DeepSeek Harness",
+        #[cfg(aura_host)]
+        Provider::Host => crate::host::PROFILE.name,
     }
 }
 

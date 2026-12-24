@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { asDraft, mergeDraft, termError, endpoint, serviceSummary, validAddress } from './dashboard';
 import { createDefaultAppConfig } from './appConfig';
+import { hostFor, providerLabel } from './hosts';
 
 describe('desktop drafts', () => {
+  it('only labels registered hosts and does not show arbitrary provider contents', () => {
+    expect(hostFor('dsh')).toMatchObject({ recipient: 'DeepSeek', model: 'deepseek-flash' });
+    expect(hostFor('constructor')).toBeUndefined();
+    expect(hostFor('__proto__')).toBeUndefined();
+    expect(providerLabel('private endpoint')).toBe('服务商');
+  });
   it('accepts only the fixed Harness destination and respects local-only mode', () => {
     const config = asDraft(createDefaultAppConfig());
     config.provider = 'dsh';

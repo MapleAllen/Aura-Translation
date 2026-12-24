@@ -1,10 +1,11 @@
 <script lang="ts">
+  import { providerLabel } from './hosts';
   import { guestTrialEnabled } from './buildFeatures';
   import { systemMessage, tr } from './i18n.svelte';
   import { onDestroy } from 'svelte';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { invoke } from '@tauri-apps/api/core';
-  import type { AppConfig, Provider } from './appConfig';
+  import type { AppConfig } from './appConfig';
   import { replayBlocked, unverifiedStdio, type TranslationHistoryEntry, type TranslationUsage } from './translationHistory';
   import type { TranslationProfile } from './translationProfiles';
   import { languageTag, sameLanguage, languageLabel } from './languages';
@@ -69,10 +70,6 @@
   }: Props = $props();
 
   const guest = $derived(guestTrialEnabled && requestedGuest);
-  const providerLabel: Record<Provider, string> = {
-    dsh: 'DeepSeek Harness',
-    deepseek: 'DeepSeek', openrouter: 'OpenRouter', ollama: 'Ollama', compatible: tr('兼容接口'), mcp: 'MCP',
-  };
   const language = (code: string) => languageLabel(code);
   let details = $state(false);
   let copied = $state('');
@@ -211,7 +208,7 @@
         {/if}
         {#if details}
           <p class="details" data-testid="popup-context-details">
-            {language(resultConfig.source_lang)} → {language(resultConfig.target_lang)} · {providerLabel[resultConfig.provider]} · {resultConfig.model}
+            {language(resultConfig.source_lang)} → {language(resultConfig.target_lang)} · {providerLabel(resultConfig.provider)} · {resultConfig.model}
             {usage ? ' · ' + usage.total_tokens.toLocaleString() + ' token' : ''}
           </p>
         {/if}

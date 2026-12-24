@@ -15,8 +15,9 @@ pub enum Provider {
     Ollama,
     Compatible,
     Mcp,
-    #[cfg(feature = "dsh-companion")]
-    Dsh,
+    #[cfg(aura_host)]
+    #[cfg_attr(feature = "dsh-companion", serde(rename = "dsh"))]
+    Host,
 }
 
 impl Provider {
@@ -27,8 +28,8 @@ impl Provider {
             Provider::OpenRouter => "https://openrouter.ai/api/v1",
             Provider::Compatible => "http://127.0.0.1:1234/v1",
             Provider::Mcp => "http://127.0.0.1:8000/mcp",
-            #[cfg(feature = "dsh-companion")]
-            Provider::Dsh => crate::dsh::ENDPOINT,
+            #[cfg(aura_host)]
+            Provider::Host => crate::host::PROFILE.endpoint,
             Provider::Ollama => "http://localhost:11434/v1",
         }
     }
@@ -72,8 +73,8 @@ impl Provider {
             ],
             Provider::Compatible => vec![],
             Provider::Mcp => vec!["translate".into()],
-            #[cfg(feature = "dsh-companion")]
-            Provider::Dsh => vec![crate::dsh::MODEL.into()],
+            #[cfg(aura_host)]
+            Provider::Host => vec![crate::host::PROFILE.model.into()],
             Provider::Ollama => vec![
                 "mistral".to_string(),
                 "llama3".to_string(),
@@ -86,8 +87,8 @@ impl Provider {
         matches!(self, Provider::DeepSeek | Provider::OpenRouter)
     }
     pub fn supports_key(&self) -> bool {
-        #[cfg(feature = "dsh-companion")]
-        if crate::dsh::attached() || self == &Self::Dsh {
+        #[cfg(aura_host)]
+        if crate::host::attached() || self == &Self::Host {
             return false;
         }
         !matches!(self, Provider::Ollama)
@@ -102,8 +103,8 @@ impl Provider {
             Provider::Ollama => "ollama",
             Provider::Compatible => "compatible",
             Provider::Mcp => "mcp",
-            #[cfg(feature = "dsh-companion")]
-            Provider::Dsh => "dsh",
+            #[cfg(aura_host)]
+            Provider::Host => crate::host::PROFILE.id,
         }
     }
 
@@ -114,8 +115,8 @@ impl Provider {
             Provider::Ollama => "provider:ollama",
             Provider::Compatible => "provider:compatible",
             Provider::Mcp => "provider:mcp",
-            #[cfg(feature = "dsh-companion")]
-            Provider::Dsh => "provider:dsh",
+            #[cfg(aura_host)]
+            Provider::Host => crate::host::SECRET_ACCOUNT,
         }
     }
 
@@ -306,9 +307,9 @@ impl<'de> Deserialize<'de> for AppConfig {
             setup_completed,
             notifications_enabled,
         };
-        #[cfg(feature = "dsh-companion")]
-        if crate::dsh::attached() {
-            crate::dsh::validate(&config).map_err(serde::de::Error::custom)?;
+        #[cfg(aura_host)]
+        if crate::host::attached() {
+            crate::host::validate(&config).map_err(serde::de::Error::custom)?;
         }
         Ok(config)
     }
@@ -317,9 +318,9 @@ impl<'de> Deserialize<'de> for AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         let provider = Provider::default();
-        #[cfg(feature = "dsh-companion")]
-        let provider = if crate::dsh::attached() {
-            Provider::Dsh
+        #[cfg(aura_host)]
+        let provider = if crate::host::attached() {
+            Provider::Host
         } else {
             provider
         };
@@ -333,7 +334,7 @@ impl Default for AppConfig {
             source_lang: "auto".to_string(),
             target_lang: "Chinese".to_string(),
             desktop: crate::desktop::Preferences {
-                local_only: crate::capabilities::harness_managed(),
+                local_only: crate::capabilities::host_managed(),
                 ..Default::default()
             },
             recipe: Default::default(),
@@ -422,11 +423,11 @@ impl AppConfig {
 }
 
 pub(crate) fn data_folder() -> &'static str {
-    if crate::capabilities::harness_managed() {
-        "aura-translation-dsh"
-    } else {
-        "aura-translation"
+    #[cfg(aura_host)]
+    if crate::host::attached() {
+        return crate::host::DATA_FOLDER;
     }
+    "aura-translation"
 }
 
 pub(crate) fn settings_dir() -> PathBuf {

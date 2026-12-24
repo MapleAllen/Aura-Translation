@@ -18,12 +18,12 @@ pub struct SystemCapabilities {
     pub scoop: bool,
 }
 
-/// The DSH build cannot start outside its parent plugin. Ordinary builds
-/// neither read inherited pipes nor offer the Harness account as a provider.
-pub(crate) fn harness_managed() -> bool {
-    #[cfg(feature = "dsh-companion")]
-    return crate::dsh::attached();
-    #[cfg(not(feature = "dsh-companion"))]
+/// A companion build cannot start outside its parent plugin. Ordinary builds
+/// neither read inherited pipes nor offer a host account as a provider.
+pub(crate) fn host_managed() -> bool {
+    #[cfg(aura_host)]
+    return crate::host::attached();
+    #[cfg(not(aura_host))]
     false
 }
 
@@ -72,7 +72,7 @@ pub fn get_system_capabilities() -> SystemCapabilities {
             windows,
             any(target_arch = "x86_64", target_arch = "aarch64")
         )) && !scoop_managed()
-            && !harness_managed(),
+            && !host_managed(),
         backup: cfg!(windows),
         scoop: scoop_managed(),
     }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hostFor } from './hosts';
   import { guestTrialEnabled, getGuestStatus } from './buildFeatures';
   import { systemMessage, tr } from './i18n.svelte';
   import { invoke } from '@tauri-apps/api/core';
@@ -158,7 +159,7 @@
     globalShortcutReady && !!live.hotkey && activeSettings?.hotkey_registered === false,
   );
   const d = $derived(live.desktop);
-  const harness = $derived(live.provider === 'dsh');
+  const host = $derived(hostFor(live.provider));
   const showGuestEntry = $derived(
     guestTrialEnabled && !d.local_only && !activeSettings?.credential_warning && guestAvailable && runtimeStatus?.can_translate_now === false,
   );
@@ -984,7 +985,7 @@
         selected = await invoke<ImportPreview | null>('preview_backup', { expectedRevision });
       } else if (preview) {
         await invoke('commit_backup', { ticket: preview.ticket });
-        transferMessage = harness
+        transferMessage = host
           ? tr('已导入 {0} 个方案。使用前请检查提示词和术语。', preview.profiles)
           : tr('已导入 {0} 个方案。请检查服务地址、模型和凭据后再使用。', preview.profiles);
         await reloadSettings().catch(() => { settingsRefreshFailed = true; });
@@ -1004,10 +1005,10 @@
     }
     if (selected) {
       confirmChange(tr('导入备份？'),
-        tr(harness
-          ? '将新增 {0} 个方案和 {1} 条停用的应用规则，跳过 {2} 条规则。不会切换当前方案。导入的方案均改用 Harness 账号联网翻译，包括原本使用本机服务的方案。'
+        tr(host
+          ? '将新增 {0} 个方案和 {1} 条停用的应用规则，跳过 {2} 条规则。不会切换当前方案。导入的方案均改用 {3} 账号联网翻译，包括原本使用本机服务的方案。'
           : '将新增 {0} 个方案和 {1} 条停用的应用规则，跳过 {2} 条无法唯一匹配或已有的规则。不会切换当前方案。请在使用前检查提示词，重新设置服务地址、密钥和 MCP 授权。',
-          selected.profiles, selected.rules, selected.skipped),
+          selected.profiles, selected.rules, selected.skipped, host?.shortName),
         tr('确认导入'), { transfer: 'import', preview: selected });
     }
   }
@@ -1038,7 +1039,7 @@
   $effect(() => {
     if (!configLoaded) return;
     if (selectionReady && ['overview', 'apps'].includes(activeSection)) untrack(() => void refreshApps());
-    if (configLoaded && activeSection === 'system' && !harness && !capabilities.scoop) untrack(() => void autostart());
+    if (configLoaded && activeSection === 'system' && !host && !capabilities.scoop) untrack(() => void autostart());
   });
   $effect(() => {
     if (!paused) return;
@@ -1256,14 +1257,14 @@
     if (confirmation === pending) cancelConfirmation();
   }
   function toggleLocalOnly() {
-    if (harness && d.local_only) {
+    if (host && d.local_only) {
       confirmChange(
-        tr('允许通过 Harness 账号翻译？'),
-        tr('原文、提示词和术语将发送到 DeepSeek。示例、重试和自动翻译也会使用当前账号余额。'),
+        tr('允许通过 {0} 账号翻译？', host.shortName),
+        tr('原文、提示词和术语将发送到 {0}。示例、重试和自动翻译也会使用当前账号余额。', host.recipient),
         tr('允许账号翻译'),
         { local_only: false },
       );
-    } else if (harness) {
+    } else if (host) {
       confirmChange(tr('暂停账号翻译？'), tr('所有翻译都会暂停，直到你再次允许联网。'), tr('暂停翻译'), { local_only: true });
     } else if (d.local_only) {
       confirmChange(tr('允许联网翻译？'), tr('已启用的自动翻译也可以使用联网服务。'), tr('允许联网'), { local_only: false });
@@ -1638,14 +1639,14 @@
             {#if selectionMessage && (!live.setup_completed || !runtimeStatus?.can_translate_now)}
               <p class="note danger" role="status">{systemMessage(selectionMessage)}</p>
             {/if}
-            {#if harness}
-              <section class="panel form" data-testid="harness-service">
+            {#if host}
+              <section class="panel form" data-testid="host-service">
                 <div class="flex space">
-                  <h2>DeepSeek Harness</h2>
-                  <span class="tag">DeepSeek Flash</span>
+                  <h2>{host.name}</h2>
+                  <span class="tag">{host.modelLabel}</span>
                 </div>
-                <p>{tr('使用 Harness 已登录的账号进行 AI 翻译，无需填写 API Key。')}</p>
-                <p class="sub">{tr('原文、提示词和术语将发送到 DeepSeek。示例、重试和自动翻译也会使用当前账号余额。')}</p>
+                <p>{tr('使用 {0} 已登录的账号进行 AI 翻译，无需填写 API Key。', host.shortName)}</p>
+                <p class="sub">{tr('原文、提示词和术语将发送到 {0}。示例、重试和自动翻译也会使用当前账号余额。', host.recipient)}</p>
                 <div class="flex wrap">
                   <button class={d.local_only ? 'primary' : 'btn'} disabled={preferenceBusy} onclick={toggleLocalOnly}>
                     {d.local_only ? tr('允许账号翻译') : tr('暂停账号翻译')}
@@ -1821,7 +1822,7 @@
           {/if}
         {:else if activeSection === 'privacy'}
           <fieldset class="panel" disabled={preferenceBusy}>
-            {#if harness}
+            {#if host}
               {@render toggle(tr('允许账号翻译'), !d.local_only, toggleLocalOnly)}
             {:else}
               {@render toggle(tr('仅在本机翻译'), d.local_only, toggleLocalOnly)}
@@ -1877,14 +1878,14 @@
                 {@render toggle(tr('减少动态效果'), d.reduced, () => void saveDesktop({ reduced: !d.reduced }))}
               </div>
             </section>
-            {#if !harness}
+            {#if !host}
               <ProxySettings current={d.proxy} busy={installing} save={(proxy) => saveDesktop({ proxy })} />
             {/if}
             <section>
               <h2>{tr('运行偏好')}</h2>
               <div class="panel">
-                {#if harness}
-                  <p class="row">{tr('Aura 随 Harness 插件启停。账号和网络代理由 Harness 管理。')}</p>
+                {#if host}
+                  <p class="row">{tr('Aura 随 {0} 插件启停。账号和网络代理由 {0} 管理。', host.shortName)}</p>
                 {:else if capabilities.scoop}
                   <p class="row">{tr('如需开机启动，请将 Scoop 的应用快捷方式添加到 Windows 启动文件夹。')}</p>
                 {:else}
@@ -1961,8 +1962,8 @@
           <section>
             <h2>{tr('应用信息')}</h2>
             <div class="panel">
-              {#if harness}
-                <p class="row">{tr('请在 DeepSeek Harness 中更新 Aura 插件。')}</p>
+              {#if host}
+                <p class="row">{tr('请在 {0} 中更新 Aura 插件。', host.name)}</p>
               {:else if capabilities.scoop}
                 <p class="row">{tr('退出 Aura 后，运行')} <code>scoop update aura-translation</code> {tr('更新。')}</p>
               {:else if capabilities.updater}
@@ -2112,7 +2113,7 @@
               role="status"
             >
               {validation ||
-                (blockedForSave ? (harness ? tr('账号翻译已暂停') : tr('请先选择本机服务')) : !approved ? tr('请先初始化 MCP 服务') : tr(saveStatusLabel))}
+                (blockedForSave ? (host ? tr('账号翻译已暂停') : tr('请先选择本机服务')) : !approved ? tr('请先初始化 MCP 服务') : tr(saveStatusLabel))}
             </p>
           {/if}
           <button

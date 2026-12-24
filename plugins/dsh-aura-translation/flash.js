@@ -3,10 +3,10 @@ import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 import { checkSessionLog } from '@deepseek-ai/dsh-session'
 import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
 import { appendPluginRecord, Session } from '@deepseek-ai/dsh-session-store'
-import { Failure } from './host.js'
+import { Failure } from '#aura-host'
+import profile from './adapter.json' with { type: 'json' }
 
-const provider = 'deepseek-account'
-const model = 'deepseek-flash'
+const { provider, model } = profile
 const owner = '@deepseek-ai/dsh-llm-deepseek-account'
 // Cordis 4.2 inlines FiberState.ACTIVE as a TypeScript const enum.
 // It is not a JavaScript export. Fail closed for every other state.
@@ -55,10 +55,26 @@ function requestJournal(ctx, config, request) {
   return { data, session, seq, system, messages }
 }
 
-export async function flash(ctx, request, signal, emit) {
+async function accountCall(task) {
+  try {
+    return await task()
+  } catch (error) {
+    if (error?.code === 'ACCOUNT_SIGN_IN_REQUIRED') throw new Failure('account')
+    throw error
+  }
+}
+
+export function createHarnessAdapter(ctx) {
+  return {
+    id: profile.id,
+    probe: signal => accountCall(() => checkCatalog(ctx, accountFiber(ctx), signal)),
+    translate: (request, signal, emit) => accountCall(() => translate(ctx, request, signal, emit)),
+  }
+}
+
+async function translate(ctx, request, signal, emit) {
   const fiber = accountFiber(ctx)
   await checkCatalog(ctx, fiber, signal)
-  if (request.type === 'probe') return {}
 
   const withdrawn = new AbortController()
   const guard = AbortSignal.any([signal, withdrawn.signal])

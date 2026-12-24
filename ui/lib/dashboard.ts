@@ -1,3 +1,4 @@
+import { hostFor, hostForEndpoint, providerLabel } from './hosts';
 import { glossaryIssue } from '@aura/translation-core';
 import { tr } from './i18n.svelte';
 import {
@@ -51,7 +52,8 @@ export function isLocal(url: string) {
   }
 }
 export function validAddress(config: Pick<AppConfig, 'provider' | 'api_base_url'>) {
-  if (config.provider === 'dsh') return config.api_base_url === 'dsh://deepseek-account';
+  const host = hostFor(config.provider);
+  if (host) return config.api_base_url === host.endpoint;
   const address = config.api_base_url.trim();
   if (config.provider === 'mcp' && address.startsWith('stdio:'))
     return !!address.slice(6).trim() && !/[\u0000-\u001f\u007f]/.test(address);
@@ -85,14 +87,7 @@ export function serviceApproved(config: Draft) {
 // and preset strings belong to service configuration, never overview text or titles.
 export function serviceSummary(config: Pick<Draft, 'provider' | 'api_base_url' | 'model' | 'desktop'>) {
   const { provider, api_base_url, model } = config;
-  const name = {
-    ollama: 'Ollama',
-    deepseek: 'DeepSeek',
-    dsh: 'DeepSeek Harness',
-    openrouter: 'OpenRouter',
-    compatible: tr('兼容接口'),
-    mcp: 'MCP',
-  }[provider];
+  const name = providerLabel(provider);
   if (config.desktop.local_only && blockedLocally(provider, api_base_url, model))
     return { name, scope: tr('仅本机策略已阻止') };
   if (provider === 'mcp' && api_base_url.startsWith('stdio:')) return { name, scope: tr('外部程序') };
@@ -101,7 +96,8 @@ export function serviceSummary(config: Pick<Draft, 'provider' | 'api_base_url' |
 }
 
 export function destination(url: string) {
-  if (url === 'dsh://deepseek-account') return 'DeepSeek Harness';
+  const host = hostForEndpoint(url);
+  if (host) return host.name;
   if (url.startsWith('stdio:')) return url;
   try {
     const u = new URL(url);

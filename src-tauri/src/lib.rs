@@ -5,13 +5,13 @@ mod clipboard_monitor;
 mod config;
 mod desktop;
 mod diagnostics;
-#[cfg(feature = "dsh-companion")]
-mod dsh;
 #[cfg(feature = "guest-trial")]
 mod guest_endpoint;
 #[cfg(feature = "guest-trial")]
 mod guest_trial;
 mod history;
+#[cfg(aura_host)]
+mod host;
 mod hotkey;
 mod i18n;
 pub mod interaction;
@@ -985,8 +985,8 @@ async fn probe_provider(
     desktop::validate_model(&config.desktop, &config.model)?;
     config.desktop.proxy.clone_from(&saved.desktop.proxy);
     let client = app.state::<network::Clients>().for_service(&config)?;
-    #[cfg(feature = "dsh-companion")]
-    if config.provider == Provider::Dsh {
+    #[cfg(aura_host)]
+    if config.provider == Provider::Host {
         // A sign-out or account change must invalidate the result immediately.
         return Ok(readiness::probe_provider(&client, &config).await);
     }
@@ -1213,7 +1213,7 @@ async fn save_config(
             let updated = persist_global_config_change(&state, &mut revision, |c| {
                 apply_preferences(c, &next_config);
                 // Consent is enough to finish onboarding. A paid sample is optional.
-                if capabilities::harness_managed()
+                if capabilities::host_managed()
                     && old_config.desktop.local_only
                     && !c.desktop.local_only
                 {
@@ -3639,13 +3639,13 @@ impl Launch {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    #[cfg(feature = "dsh-companion")]
-    if !dsh::handshake() {
+    #[cfg(aura_host)]
+    if !host::handshake() {
         return;
     }
-    #[cfg(all(feature = "dsh-companion", debug_assertions))]
-    if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--check-dsh-pipes")) {
-        dsh::check_development_pipes();
+    #[cfg(all(aura_host, debug_assertions))]
+    if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--check-host-pipes")) {
+        host::check_development_pipes();
         return;
     }
     let process_start = ProcessStart(Instant::now());
@@ -3772,10 +3772,10 @@ pub fn run() {
             translate::cancel_translate
         ])
         .setup(move |app| {
-            #[cfg(feature = "dsh-companion")]
+            #[cfg(aura_host)]
             {
                 let handle = app.handle().clone();
-                dsh::attach(move || handle.exit(0))?;
+                host::attach(move || handle.exit(0))?;
             }
             trace_ui_event(app.app_handle(), "setup-start");
             diagnostics::start();
