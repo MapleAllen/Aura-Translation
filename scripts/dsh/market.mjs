@@ -12,6 +12,8 @@ async function json(file) {
 }
 
 export const repository = 'https://github.com/MapleAllen/Aura-Translation'
+export const indexPath = 'distribution/dsh/index.json'
+export const indexUrl = 'https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/' + indexPath
 
 export async function marketIndex(directory, manifest, publishTimestamp, { registry, commit }) {
   if (commit !== undefined) {

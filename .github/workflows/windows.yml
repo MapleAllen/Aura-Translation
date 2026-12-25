@@ -2,8 +2,10 @@ name: Windows builds and draft release
 
 on:
   pull_request:
+    paths-ignore: ['distribution/dsh/index.json']
   push:
-    branches: [main, 'release/**']
+    branches: [main]
+    paths-ignore: ['distribution/dsh/index.json']
     tags: ['v*']
 
 permissions:

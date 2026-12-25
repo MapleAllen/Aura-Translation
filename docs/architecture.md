@@ -1,5 +1,7 @@
 # 桌面端与插件共用一套源码
 
+独立版和插件都从 `main` 开发。短期分支经 PR 审核和对应的 CI 后合入，合并后自动删除。Windows 使用[版本发布页](../RELEASING.md)，DSH 使用[固定版本的 Git 包](dsh-distribution.md)。
+
 仓库根目录是 npm 工作区，`src-tauri` 是 Cargo 工作区。桌面应用仍使用根目录的 `package.json`、`ui/` 和 `src-tauri/`。Windows 版本校验、安装器暂存与签名复用现有的锁文件和 `src-tauri/target` 路径。
 
 | 位置 | 责任 |
@@ -11,6 +13,7 @@
 | `src-tauri/src` | Windows 窗口、取词、触发、持久化、权限、请求与取消。所有翻译路径都由这里执行最终校验。 |
 | `ui/` | Svelte 界面、交互、本地化和 Tauri 调用。 |
 | `plugins/` | 各宿主的插件入口、元数据和模型适配。插件版本独立于桌面版本。 |
+| `distribution/dsh/index.json` | DSH 的公开安装索引，只包含展示信息和版本定位，不存放可执行文件。 |
 
 共享库不能依赖 Tauri、Svelte、宿主账号或网络服务。编辑器要求逐行填写术语，原生层继续接受旧配置中没有分隔符的备注。原文只作为独立消息传递，提示词由指令和用户选定的术语组成。
 

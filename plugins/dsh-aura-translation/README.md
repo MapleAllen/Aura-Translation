@@ -9,12 +9,12 @@
 此预览由项目维护者提供自定义索引，DSH 不会自动添加该源。按 [DSH 官方索引说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md) 添加以下地址。
 
 ~~~text
-https://raw.githubusercontent.com/MapleAllen/Aura-Translation/dsh-index/index.json
+https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/distribution/dsh/index.json
 ~~~
 
 1. 先退出正在运行的独立版 Aura。两个版本共用应用标识和单实例保护。仅关闭设置窗口可能仍会保留托盘进程。
 2. 在 Harness 的「插件 → 实验性插件」打开「自定义插件索引」，再到「发现 → 添加索引源」粘贴地址。如果索引尚未发布或网络不可达，请稍后重试。
-3. 打开「Aura 桌面翻译（未签名预览版）」，核对来源为 https://github.com/MapleAllen/Aura-Translation 和[对应的完整 Git 提交](https://github.com/MapleAllen/Aura-Translation/tree/dsh-index)。确认后安装并启用，按宿主提示重载或重启。每个包的根目录均有 SHA256SUMS.txt 与 provenance.json，记录文件校验值、源码提交和构建记录。
+3. 打开「Aura 桌面翻译（未签名预览版）」，核对来源为 https://github.com/MapleAllen/Aura-Translation 和[对应的完整 Git 提交](https://github.com/MapleAllen/Aura-Translation/blob/main/distribution/dsh/index.json)。确认后安装并启用，按宿主提示重载或重启。每个包的根目录均有 SHA256SUMS.txt 与 provenance.json，记录文件校验值、源码提交和构建记录。
 4. Aura 打开「服务连接」后，仔细阅读计费提示，选择「允许账号翻译」并确认。「测试连接」仅查询模型目录。「保存并试译示例」会实际调用模型，可跳过。
 5. 在「触发与显示」自行启用划词、复制或快捷键。托盘打开设置，双语窗口可直接输入。退出 Harness 或停用插件后，翻译停止。手动退出 Aura 后，可在 Harness 中重新启用插件。
 6. 在 Harness 的插件管理中停用或卸载插件。卸载后保留本地用户数据。

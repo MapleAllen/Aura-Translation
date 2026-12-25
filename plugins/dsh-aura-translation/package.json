@@ -1,7 +1,7 @@
 {
   "name": "dsh-aura-translation",
   "private": true,
-  "version": "0.1.0-preview.1",
+  "version": "0.1.0-preview.2",
   "description": "Unsigned Windows preview of Aura Translation for DeepSeek Harness. Includes x64 and ARM64 desktop components. Translation uses the signed-in account balance.",
   "author": "MapleAllen",
   "license": "MIT",
