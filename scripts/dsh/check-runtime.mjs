@@ -8,7 +8,7 @@ import { once } from 'node:events'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdir, mkdtemp, readFile } from 'node:fs/promises'
-import { preview, repository } from './market.mjs'
+import { indexUrl, preview, repository } from './market.mjs'
 import { inspectPreview } from './package.mjs'
 
 const stage = resolve(process.argv[2])
@@ -29,9 +29,7 @@ const [expectedCommit, source, run] = published ? process.argv.slice(publicAt + 
 if (published) assert.match(expectedCommit, /^[a-f0-9]{40}$/)
 await mkdir(stage, { recursive: true })
 let directory = join(stage, 'package')
-const { server, url, registry } = published ? {
-  url: 'https://raw.githubusercontent.com/MapleAllen/Aura-Translation/dsh-index/index.json',
-} : await preview(stage)
+const { server, url, registry } = published ? { url: indexUrl } : await preview(stage)
 try {
   const response = await fetch(url, { redirect: 'error' })
   assert.equal(response.status, 200)

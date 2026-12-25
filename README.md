@@ -2,21 +2,22 @@
 
 一款本地优先的桌面翻译工具。选中文字，在指针旁查看译文。需要修改原文或对照阅读时，切换到独立双语窗口。
 
-**[DeepSeek Harness 插件](plugins/dsh-aura-translation/README.md) · Windows x64 / ARM64 未签名预览版**
+| 使用方式 | 安装与计费 |
+| --- | --- |
+| [Windows 独立版](https://github.com/MapleAllen/Aura-Translation/releases/latest) | 下载稳定版，自行配置本机或远程服务。费用取决于所选服务。 |
+| [DeepSeek Harness 插件](plugins/dsh-aura-translation/README.md) | Windows x64 / ARM64 **未签名预览版**，自带桌面组件。授权后调用已登录账号的 Flash，按账号计费。 |
 
-插件自带桌面组件，支持托盘、划词、快捷键、浮窗和双语窗口，无需另装 Aura。用户授权后通过已登录账号调用 Flash，按账号计费。插件包含未签名的原生程序，请先核对来源与固定提交。
+两种方式都支持托盘、划词、快捷键、浮窗和双语窗口。使用插件无需另装 Aura。Windows 独立版正在验证 `1.0.0-rc.1`，稳定版的检查更新不会推送 RC。
 
-在 DSH 打开「自定义插件索引」，到「发现 → 添加索引源」粘贴下方地址。此源由 Aura 项目维护，需手动添加。
+## 在 DSH 中安装
+
+打开「自定义插件索引」，到「发现 → 添加索引源」粘贴以下地址。此源由 Aura 项目维护，需要手动添加。插件包含未签名的 Windows 程序，安装前请核对[索引中的 Git 来源和完整提交](distribution/dsh/index.json)。
 
 ~~~text
-https://raw.githubusercontent.com/MapleAllen/Aura-Translation/dsh-index/index.json
+https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/distribution/dsh/index.json
 ~~~
 
-[代码结构与宿主适配](docs/architecture.md) · [插件发布手册](docs/dsh-distribution.md)
-
-[下载 Windows 稳定版](https://github.com/MapleAllen/Aura-Translation/releases/latest) · [发布记录](https://github.com/MapleAllen/Aura-Translation/releases) · [Code signing policy](CODE_SIGNING_POLICY.md) · [反馈问题](https://github.com/MapleAllen/Aura-Translation/issues)
-
-本分支正在验证 `1.0.0-rc.1`。公开稳定版以发布页为准。候选版需要单独安装，稳定版的检查更新不会推送 RC。未签名测试包仅供隔离验证。
+[代码结构与宿主适配](docs/architecture.md) · [插件发布手册](docs/dsh-distribution.md) · [Windows 发布记录](https://github.com/MapleAllen/Aura-Translation/releases) · [Code signing policy](CODE_SIGNING_POLICY.md) · [反馈问题](https://github.com/MapleAllen/Aura-Translation/issues)
 
 ## Code signing policy
 
@@ -26,7 +27,7 @@ Aura Translation is a local-first Windows translator for selected, copied or typ
 
 历史 v0.4.0 未提供 Windows Authenticode 签名。用 `Get-FileHash -Algorithm SHA256 -LiteralPath <安装包路径>` 与同版清单逐字核对。`.sig` 用于应用内更新验签，无法证明 Windows 发布者身份。获批后，请同时核实发布页的签名声明、文件属性中的发布者和时间戳。详见[签名与隐私政策](CODE_SIGNING_POLICY.md)。
 
-## 开始使用
+## 开始使用 Windows 独立版
 
 1. 在发布页按处理器选择文件名以 `x64-setup.exe` 或 `arm64-setup.exe` 结尾的安装包。以该版本实际提供的文件为准。请先退出旧版或便携版。当前源码生成的安装包按用户安装，支持简体中文和英文。缺少 WebView2 时需要联网下载运行时。
 2. 打开「服务连接」，选择兼容 OpenAI 的接口、Ollama 或你授权的 MCP 翻译工具，配置模型并测试。Aura 不附带模型或服务密钥。

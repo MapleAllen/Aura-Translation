@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       operation:
-        description: Publish a Git package and public index only
+        description: Stage a version tag and an index pull request branch
         type: choice
         required: true
         options:
@@ -65,7 +65,7 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.build_id }}
           path: artifacts/dsh/verified
-      - name: Review the bundle and append both public Git commits atomically
+      - name: Verify the bundle, stage the index branch and pin the package tag
         env:
           BUILD_ID: ${{ inputs.build_id }}
           PREVIEW_ACTION: ${{ inputs.operation }}

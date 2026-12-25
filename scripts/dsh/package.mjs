@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { repository } from './market.mjs'
 
 export const root = fileURLToPath(new URL('../../', import.meta.url))
-const plugin = join(root, 'plugins/dsh-aura-translation')
+export const plugin = join(root, 'plugins/dsh-aura-translation')
 const sources = ['index.js', 'adapter.json', 'flash.js', 'cordis.patch.yml', 'icon.svg',
   'README.md', 'locale/en.json', 'locale/zh.json']
 const arches = ['x64', 'arm64']
@@ -20,7 +20,9 @@ export function previewVersion(version) {
   if (!/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}-preview\.[1-9]\d*$/.test(version)) {
     throw new Error('Expected an unsigned preview version.')
   }
-  return version.split(/\.|-preview\./).map(Number)
+  const parts = version.split(/\.|-preview\./).map(Number)
+  assert.ok(parts.every(Number.isSafeInteger), 'Invalid preview number.')
+  return parts
 }
 
 async function manifest(targets, preview) {
@@ -41,7 +43,7 @@ async function manifest(targets, preview) {
   return m
 }
 
-function provenance(source, run) {
+export function provenance(source, run) {
   if (!/^[a-f0-9]{40}$/.test(source) || !/^[1-9]\d*$/.test(run)) throw new Error('Missing build origin.')
   return {
     channel: 'unsigned-preview', authenticode: false,
@@ -58,6 +60,8 @@ async function checksums(directory, files) {
   }
   return lines.join('\n') + '\n'
 }
+
+export const previewManifest = () => manifest(arches, true)
 
 export async function stagePackage(directory, binaries, origin) {
   const targets = arches.filter(arch => binaries[arch])
@@ -99,7 +103,7 @@ export async function inspectPreview(directory, origin) {
   }
   await inventory('')
   const m = await json(join(directory, 'package.json'))
-  assert.deepEqual(m, await manifest(arches, true))
+  assert.deepEqual(m, await previewManifest())
   assert.deepEqual(await json(join(directory, 'provenance.json')), provenance(origin.source, origin.run))
   for (const file of [...sources, 'host.js', 'LICENSE']) {
     const source = file === 'host.js' ? join(root, 'packages/host-sdk/index.js') :
