@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Aura Translation (unsigned preview)",
-    "description": "Unsigned Windows x64 and ARM64 desktop companion. Translate selections, clipboard text or drafts. After consent, DeepSeek Flash uses your signed-in Harness account balance."
+    "description": "See translations by your cursor or read side by side. Choose per-app triggers and use your own glossary. The Rust companion stops with the plugin. Unsigned Windows x64/ARM64 preview. With consent, DeepSeek Flash uses your Harness account balance."
   }
 }
