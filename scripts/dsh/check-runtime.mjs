@@ -8,9 +8,9 @@ import { once } from 'node:events'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdir, mkdtemp, readFile } from 'node:fs/promises'
-import { indexUrl, preview, repository } from './market.mjs'
-import { inspectPreview } from './package.mjs'
-import { arches, nativeName } from '../../packages/host-sdk/native.js'
+import { indexUrl, npmRegistry, preview, repository } from './market.mjs'
+import { inspectPreview, previewManifest, provenance, splitManifest, verifySources } from './package.mjs'
+import { arches, nativeName, resolveNative } from '../../packages/host-sdk/native.js'
 
 const stage = resolve(process.argv[2])
 const anchor = pathToFileURL(join(dirname(process.execPath), 'resources', 'app.asar', 'dsh', 'package.json'))
@@ -24,17 +24,20 @@ registerHooks({
   },
 })
 const { marketInstallTarget, parseMarketIndex } = await import('@deepseek-ai/dsh-plugin-market-index')
-const publicAt = process.argv.indexOf('--public')
+const publicNpm = process.argv.includes('--public-npm')
+const publicAt = process.argv.indexOf(publicNpm ? '--public-npm' : '--public')
 const published = publicAt > 0
 const smoke = process.argv.includes('--smoke')
 if (smoke) assert.ok(!published && process.argv.includes('--install'), 'Use --smoke with --install on a local split preview.')
-const [expectedCommit, source, run] = published ? process.argv.slice(publicAt + 1) : []
-if (published) assert.match(expectedCommit, /^[a-f0-9]{40}$/)
+const parameters = process.argv.slice(publicAt + 1)
+const expectedCommit = published && !publicNpm ? parameters.shift() : null
+const [source, run] = parameters
+if (published && !publicNpm) assert.match(expectedCommit, /^[a-f0-9]{40}$/)
 await mkdir(stage, { recursive: true })
 let directory = join(stage, 'package')
 let home
-const { server, url, registry, downloads } = published ? { url: indexUrl } : await preview(stage)
-const split = downloads?.size > 1
+const { server, url, registry, downloads } = published ? { url: indexUrl, registry: publicNpm ? npmRegistry : undefined } : await preview(stage)
+const split = publicNpm || downloads?.size > 1
 try {
   const response = await fetch(url, { redirect: 'error' })
   assert.equal(response.status, 200)
@@ -43,7 +46,12 @@ try {
   const latest = entry.versions[0]
   const target = marketInstallTarget(entry.name, latest)
   assert.equal(entry.name, 'dsh-aura-translation')
-  if (published) {
+  if (publicNpm) {
+    assert.equal(target.spec, entry.name + '@' + latest.version)
+    assert.equal(target.registry, npmRegistry)
+    assert.equal(latest.version, (await previewManifest()).version)
+    provenance(source, run)
+  } else if (published) {
     assert.equal(target.spec, 'git+' + repository + '.git#' + expectedCommit)
     assert.match(latest.version, /-preview\.[1-9]\d*$/)
     assert.equal(target.registry, undefined)
@@ -82,7 +90,14 @@ try {
     const installed = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'))
     assert.ok(installed.dsh.profile.bundles.includes(entry.name))
     directory = join(dir, 'node_modules', entry.name)
-    if (published) {
+    if (publicNpm) {
+      const manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
+      const expected = splitManifest(await previewManifest(), provenance(source, run))
+      for (const [key, value] of Object.entries(expected)) assert.deepEqual(manifest[key], value)
+      await verifySources(directory)
+      resolveNative(pathToFileURL(join(directory, 'index.js')), 'dsh')
+      console.log('Verified installed npm plugin, build and selected native component')
+    } else if (published) {
       const { manifest } = await inspectPreview(directory, { source, run })
       assert.equal(manifest.version, latest.version)
       console.log('Verified installed code, preview origin and checksums for both Windows architectures')
