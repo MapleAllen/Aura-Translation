@@ -5,11 +5,15 @@
 | 使用方式 | 安装与计费 |
 | --- | --- |
 | [Windows 独立版](https://github.com/MapleAllen/Aura-Translation/releases/latest) | 下载稳定版，自行配置本机或远程服务。费用取决于所选服务。 |
-| [DeepSeek Harness 插件](plugins/dsh-aura-translation/README.md) | Windows x64 / ARM64 **未签名预览版**，自带桌面组件。授权后调用已登录账号的 Flash，按账号计费。 |
+| [DeepSeek Harness 插件](plugins/dsh-aura-translation/README.md) | Windows x64 / ARM64 **未签名预览版**。Rust 桌面组件随插件启停。授权后调用 DeepSeek Flash，按 Harness 账号计费。 |
 
 两种方式都支持托盘、划词、快捷键、浮窗和双语窗口。使用插件无需另装 Aura。Windows 独立版正在验证 `1.0.0-rc.1`，稳定版的检查更新不会推送 RC。
 
 ## 在 DSH 中安装
+
+在浏览器里划词看浮窗，在编辑器里按快捷键翻译。可以为不同应用设置划词方式和翻译方案，复用自己的术语库。无需单独配置 API Key。
+
+Git 预览版 `0.1.0-preview.2` 的 **双架构压缩包约 8.13 MB**，解压后文件合计约 21.89 MB。[查看测量方法和托盘内存占用](docs/dsh-footprint.md)。
 
 打开「自定义插件索引」，到「发现 → 添加索引源」粘贴以下地址。此源由 Aura 项目维护，需要手动添加。插件包含未签名的 Windows 程序，安装前请核对[索引中的版本、来源和兼容范围](distribution/dsh/index.json)。
 

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Aura 桌面翻译（未签名预览版）",
-    "description": "未签名的 Windows x64 / ARM64 插件，内含桌面组件。划词、复制或按快捷键翻译。需明确授权，使用 Harness 已登录账号的 DeepSeek Flash，按账号计费。"
+    "description": "划词看浮窗，长句双语对照。按应用设置触发方式和翻译方案，复用个人术语库。Rust 桌面组件随插件启停。Windows x64 / ARM64 未签名预览版。明确授权后调用 DeepSeek Flash，按 Harness 账号计费。"
   }
 }

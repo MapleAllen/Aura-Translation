@@ -6,16 +6,18 @@
 
 [投稿规则](https://github.com/polang233/dsh-plugin-index/blob/main/.github/CONTRIBUTING.md) · [新建收录申请](https://github.com/polang233/dsh-plugin-index/issues/new?template=plugin-add.yml)
 
-使用现有 Git 预览版时，可提交下面的信息。若已切换到 npm，改为提供经过验证的主包名和精确版本，不要提交两个平台包。
+以下草稿对应已公开的 Git 版 `0.1.0-preview.2`。换版时同步更新安装提交、构建记录、兼容范围和实测数据。没有新版实测时删去数字。若已切换到 npm，改为提供经过验证的主包名和精确版本，不要提交两个平台包。
 
-**标题**　[plugin-add] Aura 桌面翻译 · Windows 划词与双语对照
+**标题**　[plugin-add] Aura 桌面翻译 · Windows 划词浮窗、双语对照与个人术语库
 
-**插件地址**　[0.1.0-preview.2 可安装包根目录](https://github.com/MapleAllen/Aura-Translation/tree/ac2cfbb673fe14f6d5c1bfb79d69e1359bf44604)，固定提交 `ac2cfbb673fe14f6d5c1bfb79d69e1359bf44604`。安装路径为此提交的根目录，源码另见 [插件子目录](https://github.com/MapleAllen/Aura-Translation/tree/main/plugins/dsh-aura-translation)。
+**插件地址**　[0.1.0-preview.2 可安装包根目录](https://github.com/MapleAllen/Aura-Translation/tree/ac2cfbb673fe14f6d5c1bfb79d69e1359bf44604)，固定提交 `ac2cfbb673fe14f6d5c1bfb79d69e1359bf44604`。安装路径为此提交的根目录，源码另见 [该版本的插件子目录](https://github.com/MapleAllen/Aura-Translation/tree/0f02ec515ab50e87bebe8b1d18c938592207ad97/plugins/dsh-aura-translation)。
 
-**简短说明**　选中 Windows 应用里的文字，在光标旁查看译文，或在双语窗口中修改原文、对照阅读。可以按应用设置触发规则，使用自己的术语库。无需另装 Aura 或填写 API Key。
+**简短说明**　在浏览器里划词看浮窗，在编辑器里按快捷键翻译。长句可双语对照，专业词汇用自己的术语库。Rust 桌面组件随插件启停，无需另装 Aura 或填写 API Key，授权后按 Harness 账号计费。
 
 **补充信息**
 
+- **双架构压缩包不到 10 MB**。该版 GitHub `tar.gz` 约 8.13 MB，解压后文件合计约 21.89 MB。界面复用系统 WebView2，包内无需附带浏览器内核。
+- [Windows 11 x64 托盘实测](https://github.com/MapleAllen/Aura-Translation/blob/main/docs/dsh-footprint.md)中，Rust 主进程私有工作集中位数为 **8.31 MB**，含 WebView2 子进程合计 **93.50 MB**。一次隔离运行采样 5 次，未计入 DSH 本体。空闲时没有模型调用，停用后组件及其子进程均退出。
 - MIT 许可。[构建记录](https://github.com/MapleAllen/Aura-Translation/actions/runs/51705484465)与包内来源及校验清单可供核对。这个 Git 版本面向 DSH `>=0.3.0-rc.2 <0.4.0-0`，需要 WebView2。包含未签名的 Windows x64 和 ARM64 原生程序，只启动匹配宿主架构的一份。
 - 启用时在本机启动桌面组件，经私有管道通信。按用户设置使用选区、剪贴板、快捷键和托盘，停用插件时取消请求并退出。自动读取默认关闭，数据保存在本机，卸载后保留。
 - 用户明确同意后，原文、翻译指令和相关术语会通过已登录的 Harness 账号发送至 DeepSeek Flash，可能扣减账号余额。只查询连接状态不会发起翻译。没有其他模型或 API Key 回退路径。

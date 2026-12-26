@@ -1,6 +1,12 @@
 # Aura 桌面翻译 · DeepSeek Harness 未签名预览版
 
-在 Harness 中启用插件，直接在 Windows 应用里划词、按快捷键、复制或手动输入。插件内含 Aura 原生桌面组件，提供托盘、指针浮窗、双语编辑窗口、应用规则、翻译方案、词典、术语库和本地历史。用户无需另装 Aura、配置 API Key 或打开聊天会话。
+**划词看译文，长句双语对照。** 启用划词翻译后，在 Windows 应用里选中文字，译文就出现在指针旁。需要推敲长句时，打开双语窗口修改原文、对照阅读。全程无需切到聊天页，也不用另装 Aura 或填写 API Key。
+
+- **按应用选择触发方式。** 阅读文档时可以启用划词翻译，写代码时只用快捷键。也支持复制翻译和手动输入，自动读取默认关闭。
+- **为不同应用指定翻译方案。** 每套方案可以设置语言、提示词和术语库。查单词时可显示释义和音标，还能在本地历史中回看译文。
+- **随 Harness 插件启停。** Rust 桌面组件复用系统 WebView2，按宿主架构启动。停用插件就会关闭组件，不写独立开机启动项。
+
+Git 预览版 `0.1.0-preview.2` 的 Windows x64 和 ARM64 组件装在同一个压缩包里，GitHub `tar.gz` 约 **8.13 MB**，解压后文件合计约 **21.89 MB**。[查看该版本的体积与托盘内存实测](https://github.com/MapleAllen/Aura-Translation/blob/main/docs/dsh-footprint.md)。
 
 **Windows x64 / ARM64 未签名预览版。** 原生程序未做 Authenticode 签名，未使用 SignPath 证书。请先核对来源和版本。无法确认来源或组织策略要求签名时，请勿安装或绕过安全提示。使用前需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) 和已登录的 DeepSeek Harness 桌面版。缺少运行时时请从微软安装后重新启用插件。以「发现」中具体版本的兼容范围为准，旧版 Git 包不支持 0.4。
 
