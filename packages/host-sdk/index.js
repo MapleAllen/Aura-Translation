@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+import { NativeError, resolveNative } from './native.js'
 
 // Never inherit host secrets, API keys, Node options or WebView command-line overrides.
 function windowsEnvironment() {
@@ -19,11 +19,14 @@ export function startCompanion(entryURL, adapter, warn) {
       typeof adapter.probe !== "function" || typeof adapter.translate !== "function") {
     throw new TypeError("Invalid Aura host adapter.")
   }
-  if (process.platform !== 'win32' || !['x64', 'arm64'].includes(process.arch)) {
-    throw new Error('Aura Translation requires Windows x64 or ARM64.')
+  let executable
+  try {
+    executable = resolveNative(entryURL, adapter.id)
+  } catch (error) {
+    if (!(error instanceof NativeError)) throw error
+    warn(error.code)
+    throw error
   }
-  const folder = dirname(fileURLToPath(entryURL))
-  const executable = join(folder, 'native', 'win32-' + process.arch, 'aura-' + adapter.id + '.exe')
   const child = spawn(executable, ['--aura-companion'], {
     cwd: dirname(executable), env: windowsEnvironment(), windowsHide: true,
     shell: false, stdio: ['pipe', 'pipe', 'ignore'],

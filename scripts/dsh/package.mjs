@@ -1,17 +1,24 @@
 // Build an installable package from an explicit list, without postinstall or
 // runtime downloads. The repository manifest is always private.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { repository } from './market.mjs'
+import { arches, binaryDigest, nativeName } from '../../packages/host-sdk/native.js'
 
 export const root = fileURLToPath(new URL('../../', import.meta.url))
 export const plugin = join(root, 'plugins/dsh-aura-translation')
 const sources = ['index.js', 'adapter.json', 'flash.js', 'cordis.patch.yml', 'icon.svg',
   'README.md', 'locale/en.json', 'locale/zh.json']
-const arches = ['x64', 'arm64']
+const shared = new Map([
+  ...sources.map(file => [file, join(plugin, file)]),
+  ['host.js', join(root, 'packages/host-sdk/index.js')],
+  ['native.js', join(root, 'packages/host-sdk/native.js')],
+  ['LICENSE', join(root, 'LICENSE')],
+])
 const nativeFile = arch => 'native/win32-' + arch + '/aura-dsh.exe'
 const json = async file => JSON.parse(await readFile(file, 'utf8'))
 const serialized = value => JSON.stringify(value, null, 2) + '\n'
@@ -31,9 +38,13 @@ async function manifest(targets, preview) {
   assert.equal(m.private, true)
   assert.equal(m.scripts, undefined)
   assert.equal(m.dependencies, undefined)
+  assert.equal(m.optionalDependencies, undefined)
   assert.equal(m.imports['#aura-host'], '@aura/host-sdk')
   assert.deepEqual(m.cpu, arches)
   assert.deepEqual(m.os, ['win32'])
+  for (const [name, range] of Object.entries(m.peerDependencies)) {
+    if (name.startsWith('@deepseek-ai/dsh-')) assert.equal(range, m.engines.dsh)
+  }
   previewVersion(m.version)
   m.imports['#aura-host'] = './host.js'
   if (!preview) {
@@ -52,10 +63,10 @@ export function provenance(source, run) {
   }
 }
 
-async function checksums(directory, files) {
+async function checksums(directory, files, known = {}) {
   const lines = []
   for (const file of files.toSorted()) {
-    const hash = createHash('sha256').update(await readFile(join(directory, file))).digest('hex')
+    const hash = known[file] ?? createHash('sha256').update(await readFile(join(directory, file))).digest('hex')
     lines.push(hash + '  ' + file)
   }
   return lines.join('\n') + '\n'
@@ -63,34 +74,93 @@ async function checksums(directory, files) {
 
 export const previewManifest = () => manifest(arches, true)
 
-export async function stagePackage(directory, binaries, origin) {
+export function splitManifest(base, record) {
+  const m = structuredClone(base)
+  m.files = m.files.filter(file => file !== 'native')
+  m.optionalDependencies = Object.fromEntries(arches.map(arch => [nativeName(m.name, arch), m.version]))
+  if (record) {
+    delete m.private
+    m.auraBuild = record
+  }
+  return m
+}
+
+export function componentManifest(main, arch) {
+  assert.ok(arches.includes(arch))
+  return {
+    name: nativeName(main.name, arch), version: main.version,
+    description: 'Unsigned Aura Translation desktop component for Windows ' + arch + '. Install ' + main.name + ' instead.',
+    license: main.license, author: main.author, repository: main.repository, homepage: main.homepage,
+    os: ['win32'], cpu: [arch],
+    files: ['aura-dsh.exe', 'LICENSE', 'provenance.json', 'SHA256SUMS.txt'],
+    ...(main.private ? { private: true } : { auraBuild: main.auraBuild }),
+  }
+}
+
+async function finish(directory, m, files, known, record) {
+  await writeFile(join(directory, 'package.json'), serialized(m))
+  if (record) {
+    await writeFile(join(directory, 'provenance.json'), serialized(record))
+    await writeFile(join(directory, 'SHA256SUMS.txt'),
+      await checksums(directory, [...files, 'package.json', 'provenance.json'], known))
+  }
+}
+
+async function assemble(directory, binaries, origin, split) {
   const targets = arches.filter(arch => binaries[arch])
-  if (!targets.length || (origin && targets.length !== arches.length)) throw new Error('Missing native component.')
-  const m = await manifest(targets, Boolean(origin))
+  if (!targets.length || ((origin || split) && targets.length !== arches.length)) throw new Error('Missing native component.')
+  const base = await manifest(targets, Boolean(origin))
+  const record = origin && provenance(origin.source, origin.run)
+  const m = split ? splitManifest(base, record) : base
   await mkdir(dirname(directory), { recursive: true })
   await mkdir(directory)
-  const copied = new Map(sources.map(file => [file, join(plugin, file)]))
-  copied.set('host.js', join(root, 'packages/host-sdk/index.js'))
-  copied.set('LICENSE', join(root, 'LICENSE'))
-  for (const arch of targets) copied.set(nativeFile(arch), binaries[arch])
-  for (const [name, source] of copied) {
+  for (const [name, source] of shared) {
     const destination = join(directory, name)
     await mkdir(dirname(destination), { recursive: true })
     await copyFile(source, destination)
   }
-  await writeFile(join(directory, 'package.json'), serialized(m))
-  if (origin) {
-    await writeFile(join(directory, 'provenance.json'), serialized(provenance(origin.source, origin.run)))
-    await writeFile(join(directory, 'SHA256SUMS.txt'),
-      await checksums(directory, [...copied.keys(), 'package.json', 'provenance.json']))
+  const map = { host: 'dsh', layout: split ? 'optional' : 'bundled', targets: {} }
+  const known = {}
+  for (const arch of targets) {
+    const bytes = await readFile(binaries[arch])
+    const sha256 = binaryDigest(bytes, arch)
+    const pkg = split ? componentManifest(m, arch) : m
+    map.targets[arch] = { name: pkg.name, version: pkg.version, os: 'win32', cpu: arch, sha256 }
+    if (split) {
+      const dir = join(dirname(directory), 'win32-' + arch)
+      await mkdir(dir)
+      await writeFile(join(dir, 'aura-dsh.exe'), bytes)
+      await copyFile(shared.get('LICENSE'), join(dir, 'LICENSE'))
+      await finish(dir, pkg, ['aura-dsh.exe', 'LICENSE'], { 'aura-dsh.exe': sha256 }, record)
+    } else {
+      const file = nativeFile(arch)
+      await mkdir(dirname(join(directory, file)), { recursive: true })
+      await writeFile(join(directory, file), bytes)
+      known[file] = sha256
+    }
   }
+  await writeFile(join(directory, 'native.json'), serialized(map))
+  await finish(directory, m, [...shared.keys(), 'native.json', ...Object.keys(known)], known, record)
   return m
+}
+
+export const stagePackage = (directory, binaries, origin) => assemble(directory, binaries, origin, false)
+export const stageSplit = (stage, binaries, origin) => assemble(join(stage, 'package'), binaries, origin, true)
+
+export function packSplit(stage) {
+  const args = ['pack', '--json', '--offline', '--ignore-scripts', '--workspaces=false',
+    ...arches.map(arch => './win32-' + arch), './package']
+  const windows = process.platform === 'win32'
+  if (windows) args.unshift(join(dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js'))
+  const result = execFileSync(windows ? process.execPath : 'npm', args,
+    { cwd: stage, encoding: 'utf8', windowsHide: true })
+  return JSON.parse(result)
 }
 
 // At the publish boundary, reject unknown files, links, mismatched source,
 // repackaged scripts or changed binaries before creating either Git commit.
 export async function inspectPreview(directory, origin) {
-  const files = [...sources, 'host.js', 'LICENSE', 'package.json', 'provenance.json', ...arches.map(nativeFile)]
+  const files = [...shared.keys(), 'native.json', 'package.json', 'provenance.json', ...arches.map(nativeFile)]
   const allowedDirs = new Set(['locale', 'native', ...arches.map(arch => 'native/win32-' + arch)])
   async function inventory(prefix) {
     for (const entry of await readdir(join(directory, prefix), { withFileTypes: true })) {
@@ -105,20 +175,34 @@ export async function inspectPreview(directory, origin) {
   const m = await json(join(directory, 'package.json'))
   assert.deepEqual(m, await previewManifest())
   assert.deepEqual(await json(join(directory, 'provenance.json')), provenance(origin.source, origin.run))
-  for (const file of [...sources, 'host.js', 'LICENSE']) {
-    const source = file === 'host.js' ? join(root, 'packages/host-sdk/index.js') :
-      file === 'LICENSE' ? join(root, 'LICENSE') : join(plugin, file)
+  for (const [file, source] of shared) {
     if (!(await readFile(source)).equals(await readFile(join(directory, file)))) throw new Error('Package source mismatch.')
   }
-  if (await checksums(directory, files) !== await readFile(join(directory, 'SHA256SUMS.txt'), 'utf8')) {
+  const known = {}
+  const targets = {}
+  for (const arch of arches) {
+    const file = nativeFile(arch)
+    const sha256 = binaryDigest(await readFile(join(directory, file)), arch)
+    targets[arch] = { name: m.name, version: m.version, os: 'win32', cpu: arch, sha256 }
+    known[file] = sha256
+  }
+  if (await checksums(directory, files, known) !== await readFile(join(directory, 'SHA256SUMS.txt'), 'utf8')) {
     throw new Error('Preview integrity check failed.')
   }
+  assert.deepEqual(await json(join(directory, 'native.json')), { host: 'dsh', layout: 'bundled', targets })
   return { manifest: m, files: [...files, 'SHA256SUMS.txt'] }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [, , mode, output, arch] = process.argv
-  assert.ok(['dev', 'preview'].includes(mode))
+async function main(mode, output, arch) {
+  assert.ok(['dev', 'preview', 'split-dev'].includes(mode))
+  if (mode === 'split-dev') {
+    // Use existing binaries from one trusted dual-architecture build.
+    const stage = resolve(output)
+    const binaries = Object.fromEntries(arches.map(target => [target, resolve(arch, nativeFile(target))]))
+    await stageSplit(stage, binaries)
+    for (const item of packSplit(stage)) console.log(item.filename, item.size, 'bytes')
+    return
+  }
   const preview = mode === 'preview'
   const binaries = {}
   for (const target of arches) {
@@ -130,4 +214,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const origin = preview ? { source: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID } : undefined
   const m = await stagePackage(resolve(output), binaries, origin)
   console.log(m.name, m.version, m.cpu.join(', '), preview ? 'UNSIGNED PREVIEW' : 'development')
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await main(...process.argv.slice(2))
 }
