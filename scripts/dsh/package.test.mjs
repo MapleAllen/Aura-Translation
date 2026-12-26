@@ -1,13 +1,26 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { indexPath, indexUrl, marketIndex, repository } from './market.mjs'
-import { inspectPreview, previewVersion, root, stagePackage } from './package.mjs'
+import { inspectPreview, previewVersion, root, stagePackage, stageSplit } from './package.mjs'
 import { publishPreview } from './publish.mjs'
 import { proposalPrefix, tagPrefix, verifyIndex } from './verify-index.mjs'
+import { nativeName, resolveNative } from '../../packages/host-sdk/native.js'
+import { startCompanion } from '@aura/host-sdk'
+
+function image(arch) {
+  const data = Buffer.alloc(256)
+  data.write('MZ')
+  data.writeUInt32LE(128, 0x3c)
+  data.write('PE\0\0', 128)
+  data.writeUInt16LE(arch === 'x64' ? 0x8664 : 0xaa64, 132)
+  data.writeUInt16LE(0x20b, 152)
+  return data
+}
 
 async function fixture(t) {
   const cwd = await mkdtemp(join(tmpdir(), 'aura-preview-test-'))
@@ -15,7 +28,7 @@ async function fixture(t) {
   const binaries = {}
   for (const arch of ['x64', 'arm64']) {
     binaries[arch] = join(cwd, arch)
-    await writeFile(binaries[arch], 'fixture ' + arch)
+    await writeFile(binaries[arch], image(arch))
   }
   return { cwd, binaries, directory: join(cwd, 'package') }
 }
@@ -47,7 +60,83 @@ test('the developer package is single-architecture and resolves a local SDK with
   assert.deepEqual(m.cpu, ['arm64'])
   assert.match(m.version, /-dev\.0$/)
   assert.equal(m.imports['#aura-host'], './host.js')
-  assert.equal(await readFile(join(directory, 'native/win32-arm64/aura-dsh.exe'), 'utf8'), 'fixture arm64')
+  assert.deepEqual(await readFile(join(directory, 'native/win32-arm64/aura-dsh.exe')), image('arm64'))
+  const entry = pathToFileURL(join(directory, 'index.js'))
+  assert.equal(resolveNative(entry, 'dsh', 'win32', 'arm64'), await realpath(join(directory, 'native/win32-arm64/aura-dsh.exe')))
+})
+
+const json = async path => JSON.parse(await readFile(path, 'utf8'))
+
+test('split packages pin one version and link only the host architecture', async t => {
+  const { cwd, binaries, directory } = await fixture(t)
+  await assert.rejects(stageSplit(cwd, { x64: binaries.x64 }), /Missing native/)
+  const m = await stageSplit(cwd, binaries, { source: 'a'.repeat(40), run: '7' })
+  assert.equal(m.private, undefined)
+  assert.equal(m.scripts, undefined)
+  assert.equal(m.files.includes('native'), false)
+  await assert.rejects(readFile(join(directory, 'native/win32-x64/aura-dsh.exe')), { code: 'ENOENT' })
+  assert.deepEqual(m.optionalDependencies, {
+    'dsh-aura-translation-win32-x64': m.version, 'dsh-aura-translation-win32-arm64': m.version,
+  })
+  const modules = join(cwd, 'node_modules')
+  await mkdir(modules)
+  const installed = join(modules, m.name)
+  await rename(directory, installed)
+  const entry = pathToFileURL(join(installed, 'index.js'))
+  for (const arch of ['x64', 'arm64']) {
+    const pkg = join(cwd, 'win32-' + arch)
+    const sub = await json(join(pkg, 'package.json'))
+    assert.deepEqual(sub.cpu, [arch])
+    assert.deepEqual(sub.os, ['win32'])
+    assert.equal(sub.version, m.version)
+    assert.equal(sub.scripts, undefined)
+    assert.equal(sub.dsh, undefined)
+    assert.deepEqual(sub.auraBuild, m.auraBuild)
+    assert.equal(sub.name, nativeName(m.name, arch))
+    const location = arch === 'x64' ? modules : join(installed, 'node_modules')
+    await mkdir(location, { recursive: true })
+    await symlink(pkg, join(location, sub.name), 'junction')
+    assert.equal(resolveNative(entry, 'dsh', 'win32', arch), await realpath(join(pkg, 'aura-dsh.exe')))
+  }
+  assert.throws(() => resolveNative(entry, 'dsh', 'linux', 'x64'), { code: 'unsupported' })
+  assert.throws(() => resolveNative(entry, 'dsh', 'win32', 'ia32'), { code: 'unsupported' })
+})
+
+test('missing, mismatched and corrupt components fail before spawn or account access, without fallback', async t => {
+  const { cwd, binaries, directory } = await fixture(t)
+  const m = await stageSplit(cwd, binaries)
+  const entry = pathToFileURL(join(directory, 'index.js'))
+  const locate = () => resolveNative(entry, 'dsh', 'win32', 'x64')
+  const dir = join(cwd, 'win32-x64')
+  const file = join(dir, 'aura-dsh.exe')
+  const bundled = join(directory, 'native/win32-x64/aura-dsh.exe')
+  await mkdir(dirname(bundled), { recursive: true })
+  await writeFile(bundled, image('x64'))
+  assert.throws(locate, { code: 'missing' })
+  const warnings = []
+  const adapter = { id: 'dsh', probe: assert.fail, translate: assert.fail }
+  const supported = process.platform === 'win32' && ['x64', 'arm64'].includes(process.arch)
+  assert.throws(() => startCompanion(entry, adapter, code => warnings.push(code)), { code: supported ? 'missing' : 'unsupported' })
+  assert.equal(warnings.length, 1)
+  const nested = join(directory, 'node_modules')
+  await mkdir(nested)
+  await symlink(dir, join(nested, nativeName(m.name, 'x64')), 'junction')
+  const path = join(dir, 'package.json')
+  const original = await json(path)
+  for (const patch of [{ version: '1.2.3' }, { name: 'wrong' }, { cpu: ['arm64'] }, { os: ['linux'] }]) {
+    await writeFile(path, JSON.stringify({ ...original, ...patch }))
+    assert.throws(locate, { code: 'mismatch' })
+  }
+  await writeFile(path, JSON.stringify(original))
+  for (const bytes of [Buffer.alloc(1), image('arm64'), Buffer.alloc(64, 0xff)]) {
+    await writeFile(file, bytes)
+    assert.throws(locate, { code: 'mismatch' })
+  }
+  await writeFile(file, Buffer.concat([image('x64'), Buffer.of(1)]))
+  assert.throws(locate, { code: 'integrity' })
+  await rm(file)
+  await symlink(join(cwd, 'win32-arm64'), file, 'junction')
+  assert.throws(locate, { code: 'mismatch' })
 })
 
 async function gitFixture(t, previous = false) {
@@ -94,7 +183,7 @@ test('create an isolated package tag and a reviewable index commit without chang
   const item = JSON.parse(show(indexCommit, indexPath)).plugins[0].versions[0]
   assert.equal(item.version, m.version)
   assert.deepEqual(item.source, { type: 'git', url: repository, commit })
-  for (const arch of m.cpu) assert.equal(show(commit, 'native/win32-' + arch + '/aura-dsh.exe'), 'fixture ' + arch)
+  for (const arch of m.cpu) assert.equal(bare('cat-file', '-s', commit + ':native/win32-' + arch + '/aura-dsh.exe'), '256')
   assert.equal(bare('rev-list', '--parents', '-n1', commit), commit)
   assert.equal(show(indexCommit, 'README.md'), 'source')
   assert.equal(bare('rev-parse', 'main'), origin.source)

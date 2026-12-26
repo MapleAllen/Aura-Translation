@@ -2,7 +2,7 @@
 
 在 Harness 中启用插件，直接在 Windows 应用里划词、按快捷键、复制或手动输入。插件内含 Aura 原生桌面组件，提供托盘、指针浮窗、双语编辑窗口、应用规则、翻译方案、词典、术语库和本地历史。用户无需另装 Aura、配置 API Key 或打开聊天会话。
 
-**Windows x64 / ARM64 未签名预览版。** 此插件包含两个未做 Authenticode 签名的原生程序，未使用 SignPath 证书。请先核对来源和提交。无法确认来源或组织策略要求签名时，请勿安装或绕过安全提示。使用前需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) 和已登录的 DeepSeek Harness 桌面版。缺少运行时时请从微软安装后重新启用插件。验证基线为 0.3.0-rc.2。
+**Windows x64 / ARM64 未签名预览版。** 原生程序未做 Authenticode 签名，未使用 SignPath 证书。请先核对来源和版本。无法确认来源或组织策略要求签名时，请勿安装或绕过安全提示。使用前需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) 和已登录的 DeepSeek Harness 桌面版。缺少运行时时请从微软安装后重新启用插件。以「发现」中具体版本的兼容范围为准，旧版 Git 包不支持 0.4。
 
 ## 在「发现」中安装
 
@@ -38,10 +38,20 @@ node scripts/dsh/market.mjs "<上一步输出的 local-... 目录>"
 
 默认构建本机架构，`-Architecture both` 可在已有两个 MSVC 目标的环境生成双架构包。只复制源码目录缺少原生程序，不能作为插件安装。构建脚本生成带 `-dev.0` 后缀的私有包，内含 `native/win32-<arch>/aura-dsh.exe`。使用单独的 `dsh-companion` Cargo 特性，普通桌面构建不提供此通道。开发脚本不制作安装器、不签名、不发布。
 
+要试用按架构安装，可复用同一可信构建的双架构目录。输出目录请使用新路径。
+
+```powershell
+node scripts/dsh/package.mjs split-dev artifacts/dsh/split-local "<双架构目录>/package"
+node scripts/dsh/market.mjs artifacts/dsh/split-local
+```
+
+在「发现」只选择 `dsh-aura-translation`。安装器根据 Harness 进程架构选择同版本的 `dsh-aura-translation-win32-x64` 或 `dsh-aura-translation-win32-arm64`。请允许可选依赖。启动时若组件缺失、版本或校验不符，请停用并从可信来源重新安装。插件不会联网补装或改用全局程序。
+
 开发包仅用于本机验证。在「发现」中将上一节的公开地址换成本机预览地址，安装完成后可关闭预览并移除临时索引。预览服务只在本机提供该包、索引和 npm 元数据，不参与翻译。
 
 ## 验证与公开分发
 
 - `node --test scripts/dsh/host.test.mjs` 覆盖私有协议、并发、取消和脱敏。
+- 对拆分包使用下方命令并追加 `--smoke`。在没有 Aura 插件用户数据的 Windows 测试机上关闭独立版后运行。它将报告三个归档的请求字节，启用安装后的入口，等待设置页就绪并验证空闲时没有模型调用、停用后子进程正常退出。测试在两个全新的 `aura-translation-dsh` 路径临时创建目录联接以隔离配置和日志，已有同名目录时拒绝运行。
 - 在仓库根目录将 `ELECTRON_RUN_AS_NODE` 临时设为 `1`，使用已安装的 `DeepSeek Harness.exe --expose-internals scripts/dsh/check-runtime.mjs <local-... 目录> --install`。该检查使用宿主自带的市场校验器、Session、流组装器和模拟模型。可选的 `--install` 仅将市场目标安装到开发包旁新建的隔离 profile。完成后恢复原环境变量。
 - 双架构公开包由项目的 [DSH 工作流](https://github.com/MapleAllen/Aura-Translation/actions/workflows/dsh.yml) 从主分支构建。未签名预览包固定到 Git 提交，独立于 Windows 安装包和更新通道。参见[发布手册](https://github.com/MapleAllen/Aura-Translation/blob/main/docs/dsh-distribution.md)。

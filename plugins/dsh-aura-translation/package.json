@@ -1,7 +1,7 @@
 {
   "name": "dsh-aura-translation",
   "private": true,
-  "version": "0.1.0-preview.2",
+  "version": "0.1.0-preview.3",
   "description": "Unsigned Windows preview of Aura Translation for DeepSeek Harness. Includes x64 and ARM64 desktop components. Translation uses the signed-in account balance.",
   "author": "MapleAllen",
   "license": "MIT",
@@ -25,6 +25,8 @@
     "index.js",
     "adapter.json",
     "host.js",
+    "native.js",
+    "native.json",
     "flash.js",
     "cordis.patch.yml",
     "icon.svg",
@@ -43,14 +45,14 @@
     "arm64"
   ],
   "engines": {
-    "dsh": ">=0.3.0-rc.2 <0.4.0-0"
+    "dsh": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.2.0",
-    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.2 <0.4.0-0",
-    "@deepseek-ai/dsh-session": ">=0.3.0-rc.2 <0.4.0-0",
-    "@deepseek-ai/dsh-session-data": ">=0.3.0-rc.2 <0.4.0-0",
-    "@deepseek-ai/dsh-session-store": ">=0.3.0-rc.2 <0.4.0-0"
+    "@deepseek-ai/cordis": "~4.2.0 || 4.2.2-alpha.3",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1",
+    "@deepseek-ai/dsh-session": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1",
+    "@deepseek-ai/dsh-session-data": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1",
+    "@deepseek-ai/dsh-session-store": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1"
   },
   "dsh": {
     "bundle": {

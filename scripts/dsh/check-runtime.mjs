@@ -10,6 +10,7 @@ import { promisify } from 'node:util'
 import { mkdir, mkdtemp, readFile } from 'node:fs/promises'
 import { indexUrl, preview, repository } from './market.mjs'
 import { inspectPreview } from './package.mjs'
+import { arches, nativeName } from '../../packages/host-sdk/native.js'
 
 const stage = resolve(process.argv[2])
 const anchor = pathToFileURL(join(dirname(process.execPath), 'resources', 'app.asar', 'dsh', 'package.json'))
@@ -25,11 +26,15 @@ registerHooks({
 const { marketInstallTarget, parseMarketIndex } = await import('@deepseek-ai/dsh-plugin-market-index')
 const publicAt = process.argv.indexOf('--public')
 const published = publicAt > 0
+const smoke = process.argv.includes('--smoke')
+if (smoke) assert.ok(!published && process.argv.includes('--install'), 'Use --smoke with --install on a local split preview.')
 const [expectedCommit, source, run] = published ? process.argv.slice(publicAt + 1) : []
 if (published) assert.match(expectedCommit, /^[a-f0-9]{40}$/)
 await mkdir(stage, { recursive: true })
 let directory = join(stage, 'package')
-const { server, url, registry } = published ? { url: indexUrl } : await preview(stage)
+let home
+const { server, url, registry, downloads } = published ? { url: indexUrl } : await preview(stage)
+const split = downloads?.size > 1
 try {
   const response = await fetch(url, { redirect: 'error' })
   assert.equal(response.status, 200)
@@ -57,7 +62,7 @@ try {
   }
   if (published || process.argv.includes('--install')) {
     // Keep all pnpm state and the newly-created test profile inside the stage.
-    const home = await mkdtemp(join(stage, 'check-'))
+    home = await mkdtemp(join(stage, 'check-'))
     const env = {
       ELECTRON_RUN_AS_NODE: '1', DSH_HOME: join(home, '.dsh'),
       USERPROFILE: home, HOME: home, APPDATA: join(home, 'roaming'), LOCALAPPDATA: join(home, 'local'),
@@ -65,6 +70,7 @@ try {
       WINDIR: process.env.WINDIR, SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec,
       GIT_TERMINAL_PROMPT: '0', npm_config_userconfig: join(home, '.npmrc'),
       npm_config_fetch_retries: '0', npm_config_store_dir: join(home, 'store'),
+      PNPM_HOME: join(home, 'pnpm'), XDG_CACHE_HOME: join(home, 'cache'),
     }
     if (registry) env.npm_config_registry = registry
     const profile = 'aura-check-' + home.split('check-').at(-1).toLowerCase()
@@ -80,6 +86,16 @@ try {
       const { manifest } = await inspectPreview(directory, { source, run })
       assert.equal(manifest.version, latest.version)
       console.log('Verified installed code, preview origin and checksums for both Windows architectures')
+    } else if (split) {
+      const bytes = Object.fromEntries(downloads)
+      const host = JSON.parse(await readFile(new URL('node_modules/@deepseek-ai/dsh-desktop-host/package.json', anchor), 'utf8'))
+      console.log('DSH', host.version, process.arch, 'cold archive GET bytes', bytes)
+      assert.ok(bytes[entry.name] > 0)
+      for (const arch of arches) {
+        const count = bytes[nativeName(entry.name, arch)]
+        if (arch === process.arch) assert.ok(count > 0, 'Expected the native archive to be fetched.')
+        else assert.equal(count, 0, 'Unexpected download of another architecture.')
+      }
     }
     console.log('Installed the Discover target into an isolated DSH profile')
   }
@@ -98,6 +114,7 @@ const request = { type: 'translate', text: 'Cat 🐈', instruction: 'Translate i
 const provider = 'deepseek-account'
 const model = 'deepseek-flash'
 let calls = 0
+let lookups = 0
 let catalog = [{ id: model }]
 let finish = 'stop'
 let watching = 0
@@ -115,7 +132,7 @@ const ctx = {
   llm: {
     listProviders: () => [{ id: provider }],
     listConfigurableProviders: () => [{ provider, settingsNs: 'account', settingsPath: [] }],
-    async listModels(id) { assert.equal(id, provider); return catalog },
+    async listModels(id) { lookups++; assert.equal(id, provider); return catalog },
     async prepareCall(config) {
       assert.deepEqual(config, { provider, model, reasoningEffort: 'off', maxTokens: 8192 })
       return {
@@ -134,6 +151,14 @@ const ctx = {
       }
     },
   },
+}
+if (smoke) {
+  assert.ok(split)
+  const { smokeInstalled } = await import('./smoke-installed.mjs')
+  await smokeInstalled(plugin, ctx, home, nativeName('dsh-aura-translation', process.arch))
+  assert.equal(calls, 0)
+  assert.equal(lookups, 0)
+  console.log('Installed plugin: UI ready, idle model calls 0, outstanding child processes 0')
 }
 const adapter = createHarnessAdapter(ctx)
 const signal = new AbortController().signal
@@ -161,7 +186,7 @@ assert.equal(watching, 0)
 assert.equal(calls, 2)
 console.log('DSH in-memory sessions, block assembly, Flash-only dispatch and failure boundaries passed')
 
-if (!published) {
+if (!published && !split) {
   const { connect } = await import(pathToFileURL(join(directory, 'host.js')))
   finish = 'stop'
   const child = spawn(join(directory, 'native/win32-' + process.arch + '/aura-dsh.exe'),
