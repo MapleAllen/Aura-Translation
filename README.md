@@ -11,12 +11,26 @@
   <a href="https://github.com/MapleAllen/Aura-Translation/issues"><strong>反馈问题</strong></a>
 </p>
 
-**Aura Translation** 是一款 Windows 桌面翻译工具。读网页时可以划词看译文，写代码时可以只用快捷键翻译注释。你可以为每个应用指定触发方式和翻译方案，让技术文档和日常阅读各用一套术语。
+**Aura Translation** 是一款 Windows 桌面翻译工具。选中一句话，在指针旁看译文。需要上下文时，打开双语窗口对照整段原文。
 
-| 版本 | 翻译服务与费用 |
-| --- | --- |
-| [DSH 插件](plugins/dsh-aura-translation/README.md)<br>未签名预览版 | 随 DeepSeek Harness 插件启停。授权后调用 DeepSeek Flash，按已登录的账号计费。 |
-| [Windows 独立版](https://github.com/MapleAllen/Aura-Translation/releases/latest)<br>x64 稳定版 | 自选 Ollama、兼容 OpenAI 的接口或 MCP 工具。可使用本机模型，费用取决于所选服务。 |
+## 为什么选 Aura
+
+- **按应用选择触发方式。** 浏览器里划词即译，代码编辑器里只用快捷键。复制代码时不会误触翻译。
+- **让专业用词保持一致。** 给论文和技术文档分别设置语言、提示词和术语库，打开常用应用就能用对应的翻译方案。
+- **桌面组件随插件启停。** DeepSeek Harness（DSH）插件自带 Rust 桌面程序，复用系统 WebView2。无需另装 Aura 或填写 API Key，也不会添加独立的开机启动项。
+
+### DSH 插件的实际占用
+
+在 Windows 11 上实测了 **DSH 插件的 x64 单架构开发版**。测试使用模拟账号，在双语窗口完成了一次手动试译。
+
+| 插件文件 | 首次试译后磁盘合计 | 试译后内存 |
+| :---: | :---: | :---: |
+| **约 11.7 MB** | **约 19.2 MB** | **约 140 MB** |
+
+- **磁盘**合计包含插件文件、WebView2 缓存和本地数据，会随使用变化。
+- **内存**取各进程私有工作集之和。显示译文和随后收回托盘时的读数接近，其中 Rust 主进程约 12 MB，其余来自 WebView2，不含 DSH 本体。停用插件后，这些进程全部退出。
+
+目前公开的 Git 预览版仍会安装两种架构的程序，只启动匹配的一份，磁盘占用会更大。[查看两个版本的测量条件与明细](docs/dsh-footprint.md)
 
 ## 双语对照
 
@@ -29,12 +43,17 @@
 
 *封面和上图使用 Aura 的划词气泡与双语窗口组件。原文和译文均为演示文本。*
 
-## 在 DSH 中安装
+## 选择安装方式
 
-插件自带 Rust 桌面组件，复用系统 WebView2，无需另装 Aura 或填写 API Key。Git 预览版 `0.1.0-preview.2` 的 **双架构压缩包约 8.13 MB**（x64 和 ARM64），解压后文件合计约 21.89 MB。[查看体积和待机内存实测](docs/dsh-footprint.md)
+| 版本 | 翻译服务与费用 |
+| --- | --- |
+| [DSH 插件](plugins/dsh-aura-translation/README.md)<br>未签名预览版 | 授权后调用 DeepSeek Flash，按已登录的 Harness 账号计费。 |
+| [Windows 独立版](https://github.com/MapleAllen/Aura-Translation/releases/latest)<br>x64 稳定版 | 自选 Ollama、兼容 OpenAI 的接口或 MCP 工具。可使用本机模型，费用取决于所选服务。 |
+
+### 在 DSH 中安装
 
 > [!IMPORTANT]
-> 当前[公开索引](distribution/dsh/index.json)提供 **Windows 未签名预览版**，支持从 `0.3.0-rc.2` 开始的 DSH 0.3 系列，暂不支持 0.4。请先核对来源。若组织要求签名，请勿安装。
+> 当前[公开索引](distribution/dsh/index.json)提供 **Windows x64 / ARM64 未签名预览版** `0.1.0-preview.2`，支持从 `0.3.0-rc.2` 开始的 DSH 0.3 系列，暂不支持 0.4。请先核对来源。若组织要求签名，请勿安装。
 
 1. 退出托盘中的独立版 Aura。在 Harness 的「插件 → 实验性插件」中打开「自定义插件索引」。
 2. 到「发现 → 添加索引源」，粘贴项目维护的索引地址。
@@ -48,7 +67,7 @@
 
 [插件安装与设置截图](plugins/dsh-aura-translation/README.md) · [插件权限与隐私](plugins/dsh-aura-translation/README.md#数据与权限)
 
-## 开始使用 Windows 独立版
+### 开始使用 Windows 独立版
 
 1. 从[稳定版发布页](https://github.com/MapleAllen/Aura-Translation/releases/latest)下载 `v0.4.0` 的 x64 安装包。该版未提供 Windows 发布者签名，请先[核对文件](#code-signing-policy)。退出旧版 Aura 或在 DSH 中停用插件，确认已安装 [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)。
 2. 打开「服务连接」，选择翻译服务，配置模型并测试。独立版不附带模型或密钥。远程服务会收到待译文字，如需限制服务范围，可在「隐私与安全」中选择「仅在本机翻译」。
