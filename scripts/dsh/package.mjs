@@ -106,7 +106,13 @@ async function finish(directory, m, files, known, record) {
   }
 }
 
-async function assemble(directory, binaries, origin, split) {
+async function loadBinary(path, arch) {
+  const bytes = await readFile(path)
+  return { bytes, sha256: binaryDigest(bytes, arch) }
+}
+
+async function assemble(directory, binaries, origin, layout, load = loadBinary) {
+  const split = layout === 'optional'
   const targets = arches.filter(arch => binaries[arch])
   if (!targets.length || ((origin || split) && targets.length !== arches.length)) throw new Error('Missing native component.')
   const base = await manifest(targets, Boolean(origin))
@@ -119,11 +125,10 @@ async function assemble(directory, binaries, origin, split) {
     await mkdir(dirname(destination), { recursive: true })
     await copyFile(source, destination)
   }
-  const map = { host: 'dsh', layout: split ? 'optional' : 'bundled', targets: {} }
+  const map = { host: 'dsh', layout, targets: {} }
   const known = {}
   for (const arch of targets) {
-    const bytes = await readFile(binaries[arch])
-    const sha256 = binaryDigest(bytes, arch)
+    const { bytes, sha256 } = await load(binaries[arch], arch)
     const pkg = split ? componentManifest(m, arch) : m
     map.targets[arch] = { name: pkg.name, version: pkg.version, os: 'win32', cpu: arch, sha256 }
     if (split) {
@@ -144,8 +149,8 @@ async function assemble(directory, binaries, origin, split) {
   return m
 }
 
-export const stagePackage = (directory, binaries, origin) => assemble(directory, binaries, origin, false)
-export const stageSplit = (stage, binaries, origin) => assemble(join(stage, 'package'), binaries, origin, true)
+export const stagePackage = (directory, binaries, origin) => assemble(directory, binaries, origin, 'bundled')
+export const stageSplit = (stage, binaries, origin) => assemble(join(stage, 'package'), binaries, origin, 'optional')
 
 export function packSplit(stage) {
   const args = ['pack', '--json', '--offline', '--ignore-scripts', '--workspaces=false',
@@ -175,14 +180,14 @@ export async function inspectPreview(directory, origin) {
   const m = await json(join(directory, 'package.json'))
   assert.deepEqual(m, await previewManifest())
   assert.deepEqual(await json(join(directory, 'provenance.json')), provenance(origin.source, origin.run))
-  for (const [file, source] of shared) {
-    if (!(await readFile(source)).equals(await readFile(join(directory, file)))) throw new Error('Package source mismatch.')
-  }
+  await verifySources(directory)
   const known = {}
   const targets = {}
+  const components = {}
   for (const arch of arches) {
     const file = nativeFile(arch)
-    const sha256 = binaryDigest(await readFile(join(directory, file)), arch)
+    components[arch] = await loadBinary(join(directory, file), arch)
+    const { sha256 } = components[arch]
     targets[arch] = { name: m.name, version: m.version, os: 'win32', cpu: arch, sha256 }
     known[file] = sha256
   }
@@ -190,7 +195,18 @@ export async function inspectPreview(directory, origin) {
     throw new Error('Preview integrity check failed.')
   }
   assert.deepEqual(await json(join(directory, 'native.json')), { host: 'dsh', layout: 'bundled', targets })
-  return { manifest: m, files: [...files, 'SHA256SUMS.txt'] }
+  return { manifest: m, files: [...files, 'SHA256SUMS.txt'], components }
+}
+
+export async function verifySources(directory) {
+  for (const [file, source] of shared) {
+    if (!(await readFile(source)).equals(await readFile(join(directory, file)))) throw new Error('Package source mismatch.')
+  }
+}
+
+export async function stageVerifiedSplit(stage, directory, origin) {
+  const { components } = await inspectPreview(directory, origin)
+  return assemble(join(stage, 'package'), components, origin, 'optional', verified => verified)
 }
 
 async function main(mode, output, arch) {

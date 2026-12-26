@@ -1,9 +1,9 @@
-// Only the JSON index belongs in main. Every install target is a full Git
-// commit retained by a version tag outside the Windows v* release namespace.
+// Keep both pinned Git releases and exact npm versions in one append-only index.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
-import { indexPath, marketIndex, repository } from './market.mjs'
+import { indexPath, marketIndex, npmRegistry, repository } from './market.mjs'
+import { checkReceipt, missingPackages, releasePackages } from './npm-registry.mjs'
 import { plugin, previewManifest, previewVersion, provenance, root } from './package.mjs'
 
 export const main = 'refs/heads/main'
@@ -42,9 +42,15 @@ export function versionsAt(cwd, commit, refs) {
   assert.ok(Array.isArray(versions) && versions.length)
   for (const [i, item] of versions.entries()) {
     previewVersion(item.version)
-    assert.match(item.source.commit, /^[0-9a-f]{40}$/)
-    assert.deepEqual(item.source, { type: 'git', url: repository, commit: item.source.commit })
-    assert.equal(refs.get(tagPrefix + item.version), item.source.commit, 'Missing or mismatched package tag.')
+    if (item.source.type === 'npm') {
+      assert.deepEqual(item.source, { type: 'npm', registry: npmRegistry })
+      assert.ok(!refs.has(tagPrefix + item.version), 'Ambiguous Git and npm release.')
+      checkReceipt(item.aura, index.plugins[0].name)
+    } else {
+      assert.match(item.source.commit, /^[0-9a-f]{40}$/)
+      assert.deepEqual(item.source, { type: 'git', url: repository, commit: item.source.commit })
+      assert.equal(refs.get(tagPrefix + item.version), item.source.commit, 'Missing or mismatched package tag.')
+    }
     if (i) assert.ok(newer(versions[i - 1].version, item.version), 'Invalid version order.')
   }
   return versions
@@ -52,7 +58,7 @@ export function versionsAt(cwd, commit, refs) {
 
 // On a PR the checkout is the proposed merge commit. On main it is the
 // accepted commit. In both cases the first parent must be the built source.
-export async function verifyIndex(cwd, head, remote) {
+export async function verifyIndex(cwd, head, remote, request = fetch) {
   const base = git(cwd, ['rev-parse', head + '^1'])
   assert.equal(git(cwd, ['diff', '--name-only', base, head]), indexPath, 'Publish only the index in this PR.')
   const refs = remoteRefs(cwd, remote)
@@ -63,8 +69,14 @@ export async function verifyIndex(cwd, head, remote) {
   assert.equal(latest.version, manifest.version)
   assert.ok(Number.isSafeInteger(latest.publishTimestamp) && latest.publishTimestamp > 0)
   const expected = await marketIndex(plugin, manifest, latest.publishTimestamp, latest.source)
+  if (latest.source.type === 'npm') {
+    expected.plugins[0].versions[0].aura = latest.aura
+    const packages = await releasePackages(latest.aura, { source: base, run: latest.aura.run })
+    assert.deepEqual(await missingPackages(packages, latest.aura, request), [], 'Missing published npm package.')
+  }
   expected.plugins[0].versions.push(...history)
   assert.deepEqual(readJson(cwd, head, indexPath), expected, 'Index differs from the reviewed plugin metadata.')
+  if (latest.source.type === 'npm') return { version: latest.version, source: base, run: latest.aura.run }
 
   // Read data from the pinned tree without checking it out or running its code.
   git(cwd, ['fetch', '--no-tags', '--depth=1', remote, tagPrefix + latest.version])

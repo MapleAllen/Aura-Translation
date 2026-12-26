@@ -5,9 +5,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { indexPath, indexUrl, marketIndex, repository } from './market.mjs'
+import { indexPath, indexUrl, marketIndex, npmRegistry, repository } from './market.mjs'
 import { inspectPreview, previewVersion, root, stagePackage, stageSplit } from './package.mjs'
-import { publishPreview } from './publish.mjs'
+import { proposeNpmIndex, publishPreview } from './publish.mjs'
+import { checkArchives, prepareArchives } from './npm-preview.mjs'
+import { filename, publishMissing, sri } from './npm-registry.mjs'
 import { proposalPrefix, tagPrefix, verifyIndex } from './verify-index.mjs'
 import { nativeName, resolveNative } from '../../packages/host-sdk/native.js'
 import { startCompanion } from '@aura/host-sdk'
@@ -235,13 +237,103 @@ test('server rejection of either ref leaves no orphan, and a stale build cannot 
   await assert.rejects(publishPreview(cwd, directory, origin), /stale build/)
 })
 
+function registryFixture() {
+  const store = new Map()
+  const published = []
+  const request = async (url, options) => {
+    assert.equal(options.redirect, 'error')
+    assert.ok(url.startsWith(npmRegistry))
+    return store.has(url) ? new Response(store.get(url)) : new Response(null, { status: 404 })
+  }
+  function put(pkg, bytes) {
+    published.push(pkg.name)
+    const url = npmRegistry + pkg.name
+    const dist = { tarball: url + '/-/' + filename(pkg), integrity: sri(bytes) }
+    store.set(url + '/' + pkg.version, JSON.stringify({ ...pkg, dist }))
+    store.set(dist.tarball, bytes)
+  }
+  return { request, put, published, store }
+}
+
+test('npm publishes verified native archives first, can resume and appends a single reviewed npm index entry', async t => {
+  const { cwd, origin, directory, m, bare, show, git } = await gitFixture(t, true)
+  const stage = join(cwd, 'npm')
+  const { packages, receipt } = await prepareArchives(stage, directory, origin)
+  await checkArchives(stage, packages, receipt)
+  const [x64, arm64, main] = packages
+  assert.deepEqual(packages.map(pkg => pkg.name), [m.name + '-win32-x64', m.name + '-win32-arm64', m.name])
+  const { request, put, store, published } = registryFixture()
+  const publish = async pkg => put(pkg, await readFile(join(stage, filename(pkg))))
+  await assert.rejects(publishMissing(packages, receipt, async pkg => {
+    if (pkg === arm64) throw new Error('interrupted')
+    await publish(pkg)
+  }, request), /interrupted/)
+  assert.deepEqual(published, [x64.name])
+  await publishMissing(packages, receipt, publish, request)
+  await publishMissing(packages, receipt, assert.fail, request)
+  assert.deepEqual(published, [x64.name, arm64.name, main.name])
+  const { indexCommit } = await proposeNpmIndex(cwd, main, origin, receipt)
+  assert.equal(bare('rev-parse', 'main'), origin.source)
+  assert.equal(bare('tag', '--list', tagPrefix.slice('refs/tags/'.length) + main.version), '')
+  const doc = JSON.parse(show(indexCommit, indexPath))
+  const [latest, prior] = doc.plugins[0].versions
+  assert.deepEqual(latest.source, { type: 'npm', registry: npmRegistry })
+  assert.equal(prior.source.type, 'git')
+  assert.deepEqual(await verifyIndex(cwd, indexCommit, 'origin', request), { version: m.version, ...origin })
+  const modify = async (edit, pattern) => {
+    const changed = structuredClone(doc)
+    edit(changed.plugins[0].versions[0])
+    await writeFile(join(cwd, indexPath), JSON.stringify(changed))
+    git('add', indexPath)
+    const commit = git('commit-tree', git('write-tree'), '-p', origin.source, '-m', 'invalid release')
+    await assert.rejects(verifyIndex(cwd, commit, 'origin', request), pattern)
+  }
+  await modify(item => { item.source.registry = 'https://untrusted.invalid/' }, /deep-equal/)
+  await modify(item => { item.aura.source = '1'.repeat(40) }, /strictly equal/)
+  await modify(item => { item.aura.integrity[main.name] = sri('different') }, /Version conflict/)
+  store.set(npmRegistry + main.name + '/-/' + filename(main), Buffer.of(0))
+  await assert.rejects(verifyIndex(cwd, indexCommit, 'origin', request), /Downloaded archive/)
+  await appendFile(join(stage, filename(arm64)), 'changed')
+  await assert.rejects(checkArchives(stage, packages, receipt), /Unexpected archive/)
+})
+
+test('npm preflight blocks conflicts and publication stops on failed readback', async () => {
+  const packages = ['first', 'second', 'last'].map(name => ({ name, version: '1.0.0-preview.1' }))
+  const receipt = { integrity: Object.fromEntries(packages.map(pkg => [pkg.name, sri(pkg.name)])) }
+  const { request, put } = registryFixture()
+  put(packages[1], 'foreign build')
+  await assert.rejects(publishMissing(packages, receipt, assert.fail, request), /Version conflict/)
+  await assert.rejects(publishMissing(packages, receipt, assert.fail, async () => new Response(null, { status: 503 })), /request failed/)
+  const empty = registryFixture()
+  const attempts = []
+  await assert.rejects(publishMissing(packages, receipt, pkg => attempts.push(pkg.name), empty.request, async () => {}), /timed out/)
+  assert.deepEqual(attempts, ['first'])
+  empty.put(packages[2], 'last')
+  await assert.rejects(publishMissing(packages, receipt, assert.fail, empty.request), /missing native/)
+})
+
 test('actions are pinned and distribution runs only in a separate guarded workflow', async () => {
   const workflow = name => readFile(join(root, '.github/workflows', name + '.yml'), 'utf8')
   const build = await workflow('dsh')
   const publish = await workflow('dsh-publish')
   const index = await workflow('dsh-index')
   const windows = await workflow('windows')
-  for (const [, action] of (build + publish + index).matchAll(/uses:\s*(\S+)/g)) assert.match(action, /@[0-9a-f]{40}$/)
+  const npm = await workflow('dsh-npm')
+  for (const [, action] of (build + publish + index + npm).matchAll(/uses:\s*(\S+)/g)) assert.match(action, /@[0-9a-f]{40}$/)
+  assert.match(npm, /default: check-only/)
+  assert.match(npm, /\.head_sha == \$sha/)
+  assert.match(npm, /github\.ref == 'refs\/heads\/main'/)
+  assert.match(npm, /github\.repository_id == '1493949644'/)
+  assert.doesNotMatch(npm, /secrets\.|pull_request|windows-release|NODE_AUTH_TOKEN|npm (ci|install)/)
+  const [prepare, release, propose] = npm.split(/\n  (?:publish|propose):\n/)
+  assert.doesNotMatch(prepare, /id-token: write|contents: write/)
+  assert.match(release, /id-token: write/)
+  assert.match(release, /artifact-ids: \$\{\{ needs.prepare.outputs.archive_id \}\}/)
+  assert.match(release, /if: inputs\.operation == 'publish-npm-preview'/)
+  assert.doesNotMatch(release, /contents: write|persist-credentials: true/)
+  assert.match(propose, /needs: \[prepare, publish\]/)
+  assert.match(propose, /contents: write/)
+  assert.doesNotMatch(propose, /id-token: write/)
   assert.doesNotMatch(build, /secrets\.|contents: write|persist-credentials: true|windows-release/)
   assert.doesNotMatch(index, /secrets\.|contents: write|persist-credentials: true|windows-release|npm (ci|install|publish)/)
   assert.match(index, /fetch-depth: 2/)

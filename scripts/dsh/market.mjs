@@ -15,12 +15,13 @@ async function json(file) {
 export const repository = 'https://github.com/MapleAllen/Aura-Translation'
 export const indexPath = 'distribution/dsh/index.json'
 export const indexUrl = 'https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/' + indexPath
+export const npmRegistry = 'https://registry.npmjs.org/'
 
 export async function marketIndex(directory, manifest, publishTimestamp, { registry, commit }) {
   if (commit !== undefined) {
     if (registry || !/^[a-f0-9]{40}$/.test(commit)) throw new Error('Expected a pinned Git package.')
-  } else if (!/^http:\/\/127\.0\.0\.1:\d+\/$/.test(registry)) {
-    throw new Error('Only the local preview may use an npm registry.')
+  } else if (registry !== npmRegistry && !/^http:\/\/127\.0\.0\.1:\d+\/$/.test(registry)) {
+    throw new Error('Unexpected npm registry.')
   }
   const texts = await Promise.all(['en', 'zh'].map(async lang =>
     (await json(join(directory, 'locale', lang + '.json'))).meta))
@@ -28,7 +29,7 @@ export async function marketIndex(directory, manifest, publishTimestamp, { regis
   const icon = await readFile(join(directory, 'icon.svg'), 'base64')
   return {
     format: 1,
-    title: registry ? { en: 'Aura local preview', zh: 'Aura 本机预览' } :
+    title: registry && registry !== npmRegistry ? { en: 'Aura local preview', zh: 'Aura 本机预览' } :
       { en: 'Aura Translation · unsigned preview', zh: 'Aura Translation · 未签名预览版' },
     plugins: [{
       name: manifest.name,

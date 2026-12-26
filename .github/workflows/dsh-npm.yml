@@ -1,0 +1,128 @@
+name: Prepare or publish unsigned DSH npm preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: Successful DSH plugin build on the current main commit
+        type: string
+        required: true
+      operation:
+        description: Publish only after reviewing the three archives and configuring npm OIDC
+        type: choice
+        default: check-only
+        required: true
+        options:
+          - check-only
+          - publish-npm-preview
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: dsh-preview-publication
+  cancel-in-progress: false
+
+env:
+  BUILD_ID: ${{ inputs.build_id }}
+  PREVIEW_ACTION: ${{ inputs.operation }}
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main' && github.repository == 'MapleAllen/Aura-Translation' && github.repository_id == '1493949644'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      receipt: ${{ steps.prepare.outputs.receipt }}
+      archive_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Require a successful main build from this exact repository and commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_ID" =~ ^[1-9][0-9]{0,18}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_ID" |
+            jq -e --arg sha "$GITHUB_SHA" --arg id "$GITHUB_REPOSITORY_ID" '
+              .path == ".github/workflows/dsh.yml" and
+              .status == "completed" and .conclusion == "success" and
+              (.event == "push" or .event == "workflow_dispatch") and
+              .head_branch == "main" and .head_sha == $sha and
+              (.head_repository.id | tostring) == $id'
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dsh-unsigned-preview
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build_id }}
+          path: artifacts/dsh/verified
+      - id: prepare
+        run: node scripts/dsh/npm-preview.mjs prepare
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: dsh-npm-preview
+          path: |
+            artifacts/dsh/npm/*.tgz
+            artifacts/dsh/npm/receipt.json
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: prepare
+    if: inputs.operation == 'publish-npm-preview'
+    environment: npm-preview
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.archive_id }}
+          merge-multiple: true
+          path: artifacts/dsh/npm
+      - name: Check all pins, then publish and read back native packages before the plugin
+        env:
+          REVIEWED_RECEIPT: ${{ needs.prepare.outputs.receipt }}
+        run: node scripts/dsh/npm-preview.mjs publish
+
+  propose:
+    needs: [prepare, publish]
+    if: inputs.operation == 'publish-npm-preview'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: true
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Stage an index-only branch for maintainer review
+        env:
+          REVIEWED_RECEIPT: ${{ needs.prepare.outputs.receipt }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: node scripts/dsh/npm-preview.mjs propose
