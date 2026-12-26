@@ -11,7 +11,7 @@
 
 ## 在 DSH 中安装
 
-打开「自定义插件索引」，到「发现 → 添加索引源」粘贴以下地址。此源由 Aura 项目维护，需要手动添加。插件包含未签名的 Windows 程序，安装前请核对[索引中的 Git 来源和完整提交](distribution/dsh/index.json)。
+打开「自定义插件索引」，到「发现 → 添加索引源」粘贴以下地址。此源由 Aura 项目维护，需要手动添加。插件包含未签名的 Windows 程序，安装前请核对[索引中的版本、来源和兼容范围](distribution/dsh/index.json)。
 
 ~~~text
 https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/distribution/dsh/index.json

@@ -1,6 +1,6 @@
 # 桌面端与插件共用一套源码
 
-独立版和插件都从 `main` 开发。短期分支经 PR 审核和对应的 CI 后合入，合并后自动删除。Windows 使用[版本发布页](../RELEASING.md)，DSH 使用[固定版本的 Git 包](dsh-distribution.md)。
+独立版和插件都从 `main` 开发。短期分支经 PR 审核和对应的 CI 后合入，合并后自动删除。Windows 使用[版本发布页](../RELEASING.md)，DSH 使用[固定提交的 Git 包或精确版本的 npm 包](dsh-distribution.md)。
 
 仓库根目录是 npm 工作区，`src-tauri` 是 Cargo 工作区。桌面应用仍使用根目录的 `package.json`、`ui/` 和 `src-tauri/`。Windows 版本校验、安装器暂存与签名复用现有的锁文件和 `src-tauri/target` 路径。
 

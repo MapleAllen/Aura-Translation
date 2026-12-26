@@ -14,10 +14,10 @@ https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/distribution/
 
 1. 先退出正在运行的独立版 Aura。两个版本共用应用标识和单实例保护。仅关闭设置窗口可能仍会保留托盘进程。
 2. 在 Harness 的「插件 → 实验性插件」打开「自定义插件索引」，再到「发现 → 添加索引源」粘贴地址。如果索引尚未发布或网络不可达，请稍后重试。
-3. 打开「Aura 桌面翻译（未签名预览版）」，核对来源为 https://github.com/MapleAllen/Aura-Translation 和[对应的完整 Git 提交](https://github.com/MapleAllen/Aura-Translation/blob/main/distribution/dsh/index.json)。确认后安装并启用，按宿主提示重载或重启。每个包的根目录均有 SHA256SUMS.txt 与 provenance.json，记录文件校验值、源码提交和构建记录。
+3. 打开「Aura 桌面翻译（未签名预览版）」，对照[公开索引](https://github.com/MapleAllen/Aura-Translation/blob/main/distribution/dsh/index.json)核对来源。Git 版本固定到本项目完整提交。npm 版本使用官方注册表的 `dsh-aura-translation` 精确版本，请保留可选依赖。确认后安装并启用，按宿主提示重载或重启。公开包附带 SHA256SUMS.txt 和 provenance.json。
 4. Aura 打开「服务连接」后，仔细阅读计费提示，选择「允许账号翻译」并确认。「测试连接」仅查询模型目录。「保存并试译示例」会实际调用模型，可跳过。
 5. 在「触发与显示」自行启用划词、复制或快捷键。托盘打开设置，双语窗口可直接输入。退出 Harness 或停用插件后，翻译停止。手动退出 Aura 后，可在 Harness 中重新启用插件。
-6. 在 Harness 的插件管理中停用或卸载插件。卸载后保留本地用户数据。
+6. 在 Harness 的插件管理中停用或卸载插件。卸载后保留本地用户数据。更换 Git 或 npm 来源时，如无法直接更新，可停用并卸载后从同一索引选择目标版本。重装后请核对计费授权和自动触发设置。
 
 ## 账号、数据和权限
 
@@ -54,4 +54,4 @@ node scripts/dsh/market.mjs artifacts/dsh/split-local
 - `node --test scripts/dsh/host.test.mjs` 覆盖私有协议、并发、取消和脱敏。
 - 对拆分包使用下方命令并追加 `--smoke`。在没有 Aura 插件用户数据的 Windows 测试机上关闭独立版后运行。它将报告三个归档的请求字节，启用安装后的入口，等待设置页就绪并验证空闲时没有模型调用、停用后子进程正常退出。测试在两个全新的 `aura-translation-dsh` 路径临时创建目录联接以隔离配置和日志，已有同名目录时拒绝运行。
 - 在仓库根目录将 `ELECTRON_RUN_AS_NODE` 临时设为 `1`，使用已安装的 `DeepSeek Harness.exe --expose-internals scripts/dsh/check-runtime.mjs <local-... 目录> --install`。该检查使用宿主自带的市场校验器、Session、流组装器和模拟模型。可选的 `--install` 仅将市场目标安装到开发包旁新建的隔离 profile。完成后恢复原环境变量。
-- 双架构公开包由项目的 [DSH 工作流](https://github.com/MapleAllen/Aura-Translation/actions/workflows/dsh.yml) 从主分支构建。未签名预览包固定到 Git 提交，独立于 Windows 安装包和更新通道。参见[发布手册](https://github.com/MapleAllen/Aura-Translation/blob/main/docs/dsh-distribution.md)。
+- 双架构程序由项目的 [DSH 工作流](https://github.com/MapleAllen/Aura-Translation/actions/workflows/dsh.yml) 从主分支构建。未签名预览包独立于 Windows 安装包和更新通道。参见[发布手册](https://github.com/MapleAllen/Aura-Translation/blob/main/docs/dsh-distribution.md)。
