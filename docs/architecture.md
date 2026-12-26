@@ -33,7 +33,7 @@ npm test -- ui/lib/translationCore.test.ts ui/lib/dashboard.test.ts
 1. 在 `plugins/<包名>/` 内提供宿主清单、安装元数据和入口。参照 DSH 的 `adapter.json` 声明固定标识、界面名称、数据接收方、服务和模型。前端 `ui/lib/hosts.ts` 只展示随源码注册的目标。
 2. 实现 `@aura/host-sdk` 的两个方法。`probe(signal)` 只能查询可用性。`translate({ text, instruction }, signal, emit)` 在宿主进程内调用已授权的模型，按顺序回传文本，结束时可返回用量。账号信息和原始异常留在宿主内。收到取消信号应立即停止，禁止回退到另一账号或接口。
 3. 为原生端声明单独的 Cargo 特性。像 `dsh-companion` 一样在 `build.rs` 启用 `aura_host`，选择一个内置适配器，绑定对应的配置序列化标识、独立数据目录和固定错误提示。每个原生包只编入一个宿主。保留既有宿主的存储标识。
-4. 由宿主在启用插件时调用 `startCompanion(import.meta.url, adapter, warn)`，在停用时等待返回的清理函数。构建时把 SDK 复制进包内，通过 `#aura-host` 本地解析，并将对应程序放入 `native/win32-<arch>/aura-<id>.exe`。禁止运行时下载可执行文件。
+4. 由宿主在启用插件时调用 `startCompanion(import.meta.url, adapter, warn)`，在停用时等待返回的清理函数。构建时把 SDK 的 `host.js` 和 `native.js` 复制进包内，通过 `#aura-host` 本地解析。组包器将目标写入 `native.json`。Git 包使用内嵌的 `native/win32-<arch>/aura-<id>.exe`，npm 主包通过精确版本的可选依赖选择平台包。两种来源不互相回退。禁止运行时下载可执行文件。
 5. 增加契约测试、隔离安装验证和独立的发布入口。账号计费与隐私文案必须与实际服务一致。普通桌面版本默认无宿主管道。
 
 协议版本 2 使用子进程继承的标准输入输出，每行一个 UTF-8 JSON 对象。父进程发送 `hello`，子进程返回 `ready`，双方都核对版本和宿主标识。该握手只验证兼容性，信任边界仍是用户安装的插件和本机进程。请求只允许 `probe`、`translate` 和 `cancel`，响应仅含增量、用量或固定错误码。每帧上限 2 MiB，同时最多 4 个请求。停用插件时父进程发送独立的 `shutdown` 控制消息，然后关闭输入端。父进程意外退出时由管道 EOF 触发同样的清理。若找不到 WebView2，子进程会在初始化前报告 `unavailable` 并退出。

@@ -6,6 +6,7 @@ import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { once } from 'node:events'
+import { arches, nativeName } from '../../packages/host-sdk/native.js'
 
 async function json(file) {
   return JSON.parse(await readFile(file, 'utf8'))
@@ -56,10 +57,10 @@ export async function preview(stage, port = 0) {
     throw new Error('Select a local Aura development package.')
   }
   const file = name + '-' + version + '.tgz'
-  const archive = await readFile(join(stage, file))
   const timestamp = Math.floor((await stat(join(stage, file))).mtimeMs / 1000)
-  const integrity = 'sha512-' + createHash('sha512').update(archive).digest('base64')
   const files = new Map()
+  const downloads = new Map()
+  const archives = new Map()
   const server = createServer((req, res) => {
     const path = req.url.split('?')[0]
     const data = files.get(path)
@@ -68,10 +69,12 @@ export async function preview(stage, port = 0) {
       res.writeHead(404).end()
       return
     }
+    const pkg = archives.get(path)
     res.writeHead(200, {
-      'Content-Type': data === archive ? 'application/octet-stream' : 'application/json; charset=utf-8',
+      'Content-Type': pkg ? 'application/octet-stream' : 'application/json; charset=utf-8',
       'Content-Length': data.length, 'Cache-Control': 'no-store',
     })
+    if (pkg && req.method === 'GET') downloads.set(pkg, downloads.get(pkg) + data.length)
     res.end(req.method === 'HEAD' ? undefined : data)
   })
   server.listen(port, '127.0.0.1')
@@ -79,17 +82,36 @@ export async function preview(stage, port = 0) {
   try {
     const registry = 'http://127.0.0.1:' + server.address().port + '/'
     const index = await marketIndex(directory, manifest, timestamp, { registry })
-    const metadata = { ...manifest, dist: { tarball: registry + file, integrity } }
     const document = value => Buffer.from(JSON.stringify(value))
     files.set('/index.json', document(index))
-    files.set('/' + name, document({
-      name, 'dist-tags': { latest: version }, versions: { [version]: metadata },
-      time: { [version]: new Date(timestamp * 1000).toISOString() },
-    }))
-    files.set('/' + name + '/' + version, document(metadata))
-    files.set('/' + name + '/latest', document(metadata))
-    files.set('/' + file, archive)
-    return { server, url: registry + 'index.json', registry }
+    const packages = [manifest]
+    if (manifest.optionalDependencies) {
+      for (const arch of arches) {
+        const component = await json(join(stage, 'win32-' + arch, 'package.json'))
+        if (component.name !== nativeName(name, arch) || component.version !== version ||
+            manifest.optionalDependencies[component.name] !== version || component.private !== true) {
+          throw new Error('Invalid local component.')
+        }
+        packages.push(component)
+      }
+    }
+    for (const pkg of packages) {
+      const name = pkg.name
+      const filename = name + '-' + version + '.tgz'
+      const archive = await readFile(join(stage, filename))
+      const integrity = 'sha512-' + createHash('sha512').update(archive).digest('base64')
+      const metadata = { ...pkg, dist: { tarball: registry + filename, integrity } }
+      files.set('/' + name, document({
+        name, 'dist-tags': { latest: version }, versions: { [version]: metadata },
+        time: { [version]: new Date(timestamp * 1000).toISOString() },
+      }))
+      files.set('/' + name + '/' + version, document(metadata))
+      files.set('/' + name + '/latest', document(metadata))
+      files.set('/' + filename, archive)
+      archives.set('/' + filename, name)
+      downloads.set(name, 0)
+    }
+    return { server, url: registry + 'index.json', registry, downloads }
   } catch (error) {
     server.close()
     throw error
