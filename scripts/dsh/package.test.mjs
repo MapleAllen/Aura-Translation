@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { indexPath, indexUrl, marketIndex, npmRegistry, repository } from './market.mjs'
-import { inspectPreview, previewVersion, root, stagePackage, stageSplit } from './package.mjs'
+import { indexPath, indexUrl, marketIndex, npmRegistry, repository } from './market-index.mjs'
+import { preview, previewArtifact } from './market.mjs'
+import { inspectPreview, packSplit, previewVersion, root, stagePackage, stageSplit } from './package.mjs'
 import { proposeNpmIndex, publishPreview } from './publish.mjs'
 import { checkArchives, prepareArchives } from './npm-preview.mjs'
 import { filename, publishMissing, sri } from './npm-registry.mjs'
@@ -68,6 +70,66 @@ test('the developer package is single-architecture and resolves a local SDK with
 })
 
 const json = async path => JSON.parse(await readFile(path, 'utf8'))
+
+test('the development registry still serves private packages and counts GET bodies only', async t => {
+  const { cwd, binaries } = await fixture(t)
+  const main = await stageSplit(cwd, binaries)
+  const packed = packSplit(cwd)
+  const { server, registry, url, downloads } = await preview(cwd)
+  t.after(() => server.close())
+  const index = await (await fetch(url)).json()
+  assert.equal(index.plugins[0].versions[0].version, main.version)
+  const metadata = await (await fetch(registry + main.name)).json()
+  const { tarball } = metadata.versions[main.version].dist
+  assert.equal((await fetch(tarball, { method: 'HEAD' })).status, 200)
+  assert.equal(downloads.get(main.name), 0)
+  const bytes = await (await fetch(tarball)).arrayBuffer()
+  assert.equal(bytes.byteLength, packed.find(item => item.name === main.name).size)
+  assert.equal(downloads.get(main.name), bytes.byteLength)
+  assert.equal((await fetch(registry + 'package.json')).status, 404)
+})
+
+test('a pinned Actions ZIP serves its own metadata and exact archives, never a broken set',
+  { skip: process.platform !== 'win32' }, async t => {
+    const { cwd, binaries, directory } = await fixture(t)
+    const origin = { source: 'a'.repeat(40), run: '12' }
+    await stagePackage(directory, binaries, origin)
+    const stage = join(cwd, 'npm')
+    const { packages, receipt } = await prepareArchives(stage, directory, origin)
+    const zip = join(cwd, 'reviewed preview.zip')
+    const files = [...packages.map(filename), 'receipt.json']
+    const makeZip = async entries => {
+      execFileSync(join(process.env.SystemRoot, 'System32', 'tar.exe'),
+        ['--format=zip', '-cf', zip, ...entries], { cwd: stage, windowsHide: true })
+      return 'sha256:' + createHash('sha256').update(await readFile(zip)).digest('hex')
+    }
+    const digest = await makeZip(files)
+    await assert.rejects(previewArtifact(zip, '0'.repeat(64)), /differs from the Actions artifact/)
+    const { server, registry, url, downloads } = await previewArtifact(zip, digest)
+    t.after(() => server.close())
+    const main = packages.at(-1)
+    const { plugins } = await (await fetch(url)).json()
+    assert.equal(plugins.length, 1)
+    assert.equal(plugins[0].name, main.name)
+    assert.match(plugins[0].title.zh, /未签名/)
+    assert.deepEqual(plugins[0].versions[0].source, { type: 'npm', registry })
+    assert.equal(plugins[0].versions[0].version, main.version)
+    assert.deepEqual(plugins[0].versions[0].engines, main.engines)
+    for (const pkg of packages) {
+      const { dist, ...metadata } = await (await fetch(registry + pkg.name + '/' + pkg.version)).json()
+      assert.deepEqual(metadata, pkg)
+      assert.equal(dist.integrity, receipt.integrity[pkg.name])
+      if (pkg.cpu.length === 1 && pkg.cpu[0] === 'arm64') continue
+      const data = Buffer.from(await (await fetch(dist.tarball)).arrayBuffer())
+      assert.deepEqual(data, await readFile(join(stage, filename(pkg))))
+      assert.equal(downloads.get(pkg.name), data.length)
+    }
+    assert.equal(downloads.get(nativeName(main.name, 'arm64')), 0)
+    assert.equal((await fetch(registry + 'receipt.json')).status, 404)
+    await assert.rejects(previewArtifact(zip, await makeZip(files.slice(1))), /Unexpected preview ZIP contents/)
+    await appendFile(join(stage, filename(packages[1])), 'changed')
+    await assert.rejects(previewArtifact(zip, await makeZip(files)), /Archive differs from the receipt/)
+  })
 
 test('split packages pin one version and link only the host architecture', async t => {
   const { cwd, binaries, directory } = await fixture(t)

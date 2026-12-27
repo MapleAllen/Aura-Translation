@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { repository } from './market.mjs'
+import { repository } from './market-index.mjs'
 import { arches, binaryDigest, nativeName } from '../../packages/host-sdk/native.js'
 
 export const root = fileURLToPath(new URL('../../', import.meta.url))
