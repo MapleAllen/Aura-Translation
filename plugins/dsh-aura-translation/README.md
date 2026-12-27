@@ -14,10 +14,10 @@
 
 **Aura 桌面翻译** 是一款适用于 Windows 的 DeepSeek Harness（DSH）插件。选中一句话，在指针旁读译文。想看整段上下文时，打开双语窗口。无需另装 Aura，也不用填写 API Key。
 
-Rust 桌面组件随插件启停，复用系统 WebView2，不添加独立开机启动项。Git 预览版 `0.1.0-preview.2` 的 **双架构压缩包约 8.13 MB**，解压后文件合计约 21.89 MB。
+Rust 桌面组件随插件启停，复用系统 WebView2，不添加独立开机启动项。Git 包内含两种架构，只启动与 Harness 匹配的一份。
 
 > [!IMPORTANT]
-> [公开索引](https://github.com/MapleAllen/Aura-Translation/blob/main/distribution/dsh/index.json)提供的 `0.1.0-preview.2` 是 **Windows x64 / ARM64 未签名预览版**。需要登录 DSH 桌面版。支持 `0.3.0-rc.2` 及之后的 0.3 系列，**不支持 0.4**。授权后调用 DeepSeek Flash，可能扣减账号余额。
+> **Windows x64 / ARM64 未签名预览版**。`0.1.0-preview.4` 适配 DSH `0.4.0-rc.1`，并保留对 0.3 系列（从 `0.3.0-rc.2` 起）及 `0.4.0-alpha.1` 的兼容声明。翻译需要登录 DSH 桌面版，授权后调用 DeepSeek Flash，可能扣减账号余额。
 
 ## 安装插件
 
@@ -28,7 +28,7 @@ Rust 桌面组件随插件启停，复用系统 WebView2，不添加独立开机
    https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/distribution/dsh/index.json
    ~~~
 
-3. 打开「Aura 桌面翻译（未签名预览版）」，核对版本和[固定的 Git 提交](https://github.com/MapleAllen/Aura-Translation/tree/ac2cfbb673fe14f6d5c1bfb79d69e1359bf44604)。包内附 `SHA256SUMS.txt` 与 `provenance.json`。程序未做 Authenticode 签名，未使用 SignPath 证书。**若无法确认来源或组织要求签名，请勿安装或绕过安全提示。**
+3. 打开「Aura 桌面翻译（未签名预览版）」，在[项目索引](https://github.com/MapleAllen/Aura-Translation/blob/main/distribution/dsh/index.json)中找到所选版本，核对 `source.commit` 指向的 Git 提交。包内附 `SHA256SUMS.txt` 与 `provenance.json`。程序未做 Authenticode 签名，未使用 SignPath 证书。**若无法确认来源或组织要求签名，请勿安装或绕过安全提示。**
 4. 安装并启用插件，按 Harness 的提示重载或重启。首次打开 Aura 时先查看「服务连接」中的计费说明。
 
 ## 第一次翻译
