@@ -33,6 +33,7 @@
 
 1. 确认维护者有权发布 `dsh-aura-translation-win32-x64`、`dsh-aura-translation-win32-arm64` 和 `dsh-aura-translation`。包名查询返回 404 不能证明归属或保证可注册。仓库中的源清单保持私有，禁止从源码目录直接发布。
 2. 从 [DSH npm 工作流](https://github.com/MapleAllen/Aura-Translation/actions/workflows/dsh-npm.yml) 选择 `main`，填入第 4 步的构建编号，保留默认 `check-only`。它检查当前提交和构建来源，复用两份原生文件，校验三个归档的内容清单，生成 `dsh-npm-preview` 产物。核对 `receipt.json` 中的源码、运行编号和三份 SHA-512，确认组件包各含一份程序，主包不含程序。此操作没有发布权限。
+   如需在发布前试用，直接将该次运行的 ZIP 与 GitHub 记录的摘要交给[本机预览服务](dsh-development.md#直接试用-ci-的三个原始包)。不必重编译、另造开发包或更改公开索引。
 3. 按 [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) 为三个包分别配置 GitHub Actions，仓库为 `MapleAllen/Aura-Translation`，工作流文件名为 `dsh-npm.yml`，环境为 `npm-preview`，允许直接发布。建议为该 GitHub 环境配置人工审批并限制到 `main`。不向构建或发布作业提供长期令牌、桌面签名凭据。
 4. 若新包还不能绑定可信发布者，先取得公开发布授权，由维护者在交互式 npm 会话使用检查过的归档完成首次发布。对每个包执行 `npm publish <归档.tgz> --ignore-scripts --registry https://registry.npmjs.org/ --access public --tag preview`。先两个平台包，确认精确版本及归档内容都能回读，再发主包。不要将登录信息写入仓库。回到步骤 3 配置后续发布。手动首次发布不具备 Actions OIDC 来源证明。
 

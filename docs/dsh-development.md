@@ -4,6 +4,26 @@
 
 开发包仅用于本机验证。公开安装请查阅[自定义索引](../distribution/dsh/index.json)，索引与仓库里的[开发版本](../plugins/dsh-aura-translation/package.json)可能不同。
 
+## 直接试用 CI 的三个原始包
+
+已有 `dsh-npm-preview` 产物时，可以跳过本机构建。准备 Windows、Node.js 24 和本仓库源码即可。使用系统自带的 `tar.exe` 读取 ZIP，不用解压、重新组包或登录 npm。
+
+1. 从本仓库的 [DSH npm 工作流](https://github.com/MapleAllen/Aura-Translation/actions/workflows/dsh-npm.yml) 中选择已审核的 `prepare` 作业，下载 **dsh-npm-preview.zip**。保留原始 ZIP。不要选双架构 Git 包 `dsh-unsigned-preview`。
+2. 从同一运行的上传步骤获取 GitHub 给出的 **ZIP SHA-256**。也可以用 `gh api repos/MapleAllen/Aura-Translation/actions/artifacts/<产物编号> --jq .digest` 查询。以可信的 GitHub 记录为准，不能用下载文件自算的摘要替代。
+3. 在仓库根目录运行以下命令，替换两个示例值。
+
+```powershell
+$zip = "D:\Downloads\dsh-npm-preview.zip"
+$digest = "sha256:<GitHub 给出的 64 位十六进制摘要>"
+node scripts/dsh/market.mjs --artifact $zip $digest
+```
+
+把输出的本机地址添加到 Harness 的「插件 → 发现」，只安装 `dsh-aura-translation`。安装完成后移除临时索引，按 Ctrl+C 停止服务。若已有同名插件，优先用独立的测试 profile，避免切换现有安装来源。
+
+预览服务仅监听 `127.0.0.1`。它校验 ZIP 和包内 `receipt.json` 记录的三个归档，使用归档自己的图标、文案、版本与依赖。即使当前源码已经前进，也不会重新生成或改写这三个包。摘要校验不能代替 Windows 发布者签名，预览版仍未签名。
+
+如需在隔离环境检查同一个 ZIP 的下载量及启停，在下文的 `check-runtime.mjs` 后使用参数 `<新建测试目录> --artifact $zip $digest --install --smoke`。它与开发包共用同一次安装检查，无需再运行 `split-dev`。运行前请阅读下文对本机数据目录的限制。
+
 ## 本机构建
 
 准备 PowerShell 7、Windows Rust MSVC 工具链、Node.js 和 npm。在仓库根目录用 `npm ci` 安装依赖后运行以下命令。

@@ -8,7 +8,8 @@ import { once } from 'node:events'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdir, mkdtemp, readFile } from 'node:fs/promises'
-import { indexUrl, npmRegistry, preview, repository } from './market.mjs'
+import { indexUrl, npmRegistry, repository } from './market-index.mjs'
+import { preview, previewArtifact } from './market.mjs'
 import { inspectPreview, previewManifest, provenance, splitManifest, verifySources } from './package.mjs'
 import { arches, nativeName, resolveNative } from '../../packages/host-sdk/native.js'
 
@@ -27,8 +28,15 @@ const { marketInstallTarget, parseMarketIndex } = await import('@deepseek-ai/dsh
 const publicNpm = process.argv.includes('--public-npm')
 const publicAt = process.argv.indexOf(publicNpm ? '--public-npm' : '--public')
 const published = publicAt > 0
+const artifactAt = process.argv.indexOf('--artifact')
+const fromArtifact = artifactAt > 0
+const install = process.argv.includes('--install')
+if (fromArtifact) {
+  assert.ok(!published && install && artifactAt > 2 && process.argv[artifactAt + 2],
+    'Use <scratch directory> --artifact <ZIP> <SHA-256> --install for a local preview.')
+}
 const smoke = process.argv.includes('--smoke')
-if (smoke) assert.ok(!published && process.argv.includes('--install'), 'Use --smoke with --install on a local split preview.')
+if (smoke) assert.ok(!published && install, 'Use --smoke with --install on a local split preview.')
 const parameters = process.argv.slice(publicAt + 1)
 const expectedCommit = published && !publicNpm ? parameters.shift() : null
 const [source, run] = parameters
@@ -36,7 +44,11 @@ if (published && !publicNpm) assert.match(expectedCommit, /^[a-f0-9]{40}$/)
 await mkdir(stage, { recursive: true })
 let directory = join(stage, 'package')
 let home
-const { server, url, registry, downloads } = published ? { url: indexUrl, registry: publicNpm ? npmRegistry : undefined } : await preview(stage)
+const { server, url, registry, downloads } = published
+  ? { url: indexUrl, registry: publicNpm ? npmRegistry : undefined }
+  : fromArtifact
+    ? await previewArtifact(process.argv[artifactAt + 1], process.argv[artifactAt + 2])
+    : await preview(stage)
 const split = publicNpm || downloads?.size > 1
 try {
   const response = await fetch(url, { redirect: 'error' })
@@ -68,7 +80,7 @@ try {
     assert.equal((await fetch(url, { method: 'POST' })).status, 404)
     console.log('DSH market schema and local tarball route passed')
   }
-  if (published || process.argv.includes('--install')) {
+  if (published || install) {
     // Keep all pnpm state and the newly-created test profile inside the stage.
     home = await mkdtemp(join(stage, 'check-'))
     const env = {
@@ -102,9 +114,12 @@ try {
       assert.equal(manifest.version, latest.version)
       console.log('Verified installed code, preview origin and checksums for both Windows architectures')
     } else if (split) {
+      const installedMain = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
+      assert.equal(installedMain.name, entry.name)
+      assert.equal(installedMain.version, latest.version)
       const bytes = Object.fromEntries(downloads)
       const host = JSON.parse(await readFile(new URL('node_modules/@deepseek-ai/dsh-desktop-host/package.json', anchor), 'utf8'))
-      console.log('DSH', host.version, process.arch, 'cold archive GET bytes', bytes)
+      console.log('DSH', host.version, process.arch, entry.name + '@' + latest.version, 'cold archive GET bytes', bytes)
       assert.ok(bytes[entry.name] > 0)
       for (const arch of arches) {
         const count = bytes[nativeName(entry.name, arch)]
