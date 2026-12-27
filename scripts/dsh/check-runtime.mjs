@@ -36,7 +36,7 @@ if (fromArtifact) {
     'Use <scratch directory> --artifact <ZIP> <SHA-256> --install for a local preview.')
 }
 const smoke = process.argv.includes('--smoke')
-if (smoke) assert.ok(!published && install, 'Use --smoke with --install on a local split preview.')
+if (smoke) assert.ok(!publicNpm && (published || install), 'Use --smoke with --install or a pinned --public Git preview.')
 const parameters = process.argv.slice(publicAt + 1)
 const expectedCommit = published && !publicNpm ? parameters.shift() : null
 const [source, run] = parameters
@@ -81,6 +81,8 @@ try {
     console.log('DSH market schema and local tarball route passed')
   }
   if (published || install) {
+    const host = JSON.parse(await readFile(new URL('node_modules/@deepseek-ai/dsh-desktop-host/package.json', anchor), 'utf8'))
+    console.log('DSH', host.version, process.arch, entry.name + '@' + latest.version)
     // Keep all pnpm state and the newly-created test profile inside the stage.
     home = await mkdtemp(join(stage, 'check-'))
     const env = {
@@ -112,14 +114,14 @@ try {
     } else if (published) {
       const { manifest } = await inspectPreview(directory, { source, run })
       assert.equal(manifest.version, latest.version)
+      assert.deepEqual(manifest.engines, latest.engines)
       console.log('Verified installed code, preview origin and checksums for both Windows architectures')
     } else if (split) {
       const installedMain = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
       assert.equal(installedMain.name, entry.name)
       assert.equal(installedMain.version, latest.version)
       const bytes = Object.fromEntries(downloads)
-      const host = JSON.parse(await readFile(new URL('node_modules/@deepseek-ai/dsh-desktop-host/package.json', anchor), 'utf8'))
-      console.log('DSH', host.version, process.arch, entry.name + '@' + latest.version, 'cold archive GET bytes', bytes)
+      console.log('Cold archive GET bytes', bytes)
       assert.ok(bytes[entry.name] > 0)
       for (const arch of arches) {
         const count = bytes[nativeName(entry.name, arch)]
@@ -147,17 +149,19 @@ let calls = 0
 let lookups = 0
 let catalog = [{ id: model }]
 let finish = 'stop'
-let watching = 0
+let statusListener
 const fiber = { state: 2 }
 fiber.ctx = { fiber }
 const options = { id: 'account', name: '@deepseek-ai/dsh-llm-deepseek-account' }
 const ctx = {
   sessionData: {},
   loader: { entries: () => [{ options, fiber }] },
-  on(name) {
+  on(name, listener, options) {
     assert.equal(name, 'internal/status')
-    watching++
-    return () => watching--
+    assert.deepEqual(options, { global: true })
+    assert.equal(statusListener, undefined)
+    statusListener = listener
+    return () => { statusListener = undefined }
   },
   llm: {
     listProviders: () => [{ id: provider }],
@@ -183,9 +187,9 @@ const ctx = {
   },
 }
 if (smoke) {
-  assert.ok(split)
   const { smokeInstalled } = await import('./smoke-installed.mjs')
-  await smokeInstalled(plugin, ctx, home, nativeName('dsh-aura-translation', process.arch))
+  const expectedDir = split ? nativeName('dsh-aura-translation', process.arch) : 'win32-' + process.arch
+  await smokeInstalled(plugin, ctx, home, expectedDir)
   assert.equal(calls, 0)
   assert.equal(lookups, 0)
   console.log('Installed plugin: UI ready, idle model calls 0, outstanding child processes 0')
@@ -209,10 +213,29 @@ options.name = 'custom-llm'
 await assert.rejects(adapter.translate(request, signal, assert.fail), { message: 'account' })
 options.name = official
 await assert.rejects(adapter.translate(request, AbortSignal.abort(), assert.fail), { name: 'AbortError' })
+const prepare = ctx.llm.prepareCall
+for (const code of ['ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_TOKEN_INVALID']) {
+  ctx.llm.prepareCall = async () => { throw Object.assign(new Error('private detail'), { code }) }
+  await assert.rejects(adapter.translate(request, signal, assert.fail), { message: 'account' })
+}
+for (const change of [{ provider: 'other' }, { model: 'deepseek-pro' }, { reasoningEffort: 'high' }]) {
+  ctx.llm.prepareCall = async config => ({ config: { ...config, ...change }, stream: assert.fail })
+  await assert.rejects(adapter.translate(request, signal, assert.fail), { message: 'model' })
+}
+// A provider can be withdrawn while the host is preparing a call.
+ctx.llm.prepareCall = async (config, guard) => {
+  fiber.state = 0
+  statusListener(fiber, 2)
+  guard.throwIfAborted()
+  assert.fail('Account withdrawal must abort dispatch.')
+}
+await assert.rejects(adapter.translate(request, signal, assert.fail), { name: 'AbortError' })
+fiber.state = 2
+ctx.llm.prepareCall = prepare
 assert.equal(calls, 1)
 finish = 'max-tokens'
 await assert.rejects(adapter.translate(request, signal, () => {}), { message: 'limit' })
-assert.equal(watching, 0)
+assert.equal(statusListener, undefined)
 assert.equal(calls, 2)
 console.log('DSH in-memory sessions, block assembly, Flash-only dispatch and failure boundaries passed')
 

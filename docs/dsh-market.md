@@ -6,20 +6,25 @@
 
 [投稿规则](https://github.com/polang233/dsh-plugin-index/blob/main/.github/CONTRIBUTING.md) · [新建收录申请](https://github.com/polang233/dsh-plugin-index/issues/new?template=plugin-add.yml)
 
-以下草稿对应已公开的 Git 版 `0.1.0-preview.2`。换版时同步更新安装提交、构建记录、兼容范围和实测数据。没有新版实测时删去数字。若已切换到 npm，改为提供经过验证的主包名和精确版本，不要提交两个平台包。
+### 投稿前核对
+
+1. 在 [DSH Open 索引](https://dshopen.org/index.json)和[已有申请](https://github.com/polang233/dsh-plugin-index/issues?q=is%3Aissue%20%22dsh-aura-translation%22)中查找 `dsh-aura-translation`。已有条目时按社区的更新流程办理。
+2. 在[项目公开索引](../distribution/dsh/index.json)中选择要投稿的版本。对 Git 版本，记录同一条记录的 `version`、`engines.dsh` 和完整的 `source.commit`。可安装包在该提交的根目录，含 `package.json`、`cordis.patch.yml` 和双架构桌面程序。请勿把源码子目录填作安装路径。
+3. 从该包的 `provenance.json` 取出源码提交和构建记录，按[公开安装验证步骤](dsh-distribution.md#验证公开安装入口)检查同一版本。提交时附上构建记录、`SHA256SUMS.txt`、实测宿主版本及架构，区分实机运行、交叉构建和模拟账号的结果。
+4. 在收录申请中使用下方文案和[真实界面截图](#页面截图)。GitHub 链接固定到对应提交。收录后核对社区索引中的包名、版本与安装提交。
+
+### 收录申请
 
 **标题**　[plugin-add] Aura 桌面翻译 · Windows 划词浮窗、双语对照与个人术语库
 
-**插件地址**　[0.1.0-preview.2 可安装包根目录](https://github.com/MapleAllen/Aura-Translation/tree/ac2cfbb673fe14f6d5c1bfb79d69e1359bf44604)，固定提交 `ac2cfbb673fe14f6d5c1bfb79d69e1359bf44604`。安装路径为此提交的根目录，源码另见 [该版本的插件子目录](https://github.com/MapleAllen/Aura-Translation/tree/0f02ec515ab50e87bebe8b1d18c938592207ad97/plugins/dsh-aura-translation)。
+**插件地址**　`https://github.com/MapleAllen/Aura-Translation/tree/<source.commit>`。将占位符替换为 40 位**包提交**。供审查的适配器源码位于独立的**源码提交**下的 `plugins/dsh-aura-translation`。
 
-**简短说明**　在浏览器里划词看浮窗，在编辑器里按快捷键翻译。长句可双语对照，专业词汇用自己的术语库。Rust 桌面组件随插件启停，无需另装 Aura 或填写 API Key，授权后按 Harness 账号计费。
+**简短说明**　在 Windows 应用中划词看浮窗，按快捷键打开双语对照，按应用选择翻译方案和个人术语库。无需另装 Aura 或填写 API Key，明确授权后按 Harness 账号计费。
 
 **补充信息**
 
-- **双架构压缩包不到 10 MB**。该版 GitHub `tar.gz` 约 8.13 MB，解压后文件合计约 21.89 MB。界面复用系统 WebView2，包内无需附带浏览器内核。
-- [Windows 11 x64 托盘实测](https://github.com/MapleAllen/Aura-Translation/blob/main/docs/dsh-footprint.md)中，Rust 主进程私有工作集中位数为 **8.31 MB**，含 WebView2 子进程合计 **93.50 MB**。一次隔离运行采样 5 次，未计入 DSH 本体。空闲时没有模型调用，停用后组件及其子进程均退出。
-- MIT 许可。[构建记录](https://github.com/MapleAllen/Aura-Translation/actions/runs/51705484465)与包内来源及校验清单可供核对。这个 Git 版本面向 DSH `>=0.3.0-rc.2 <0.4.0-0`，需要 WebView2。包含未签名的 Windows x64 和 ARM64 原生程序，只启动匹配宿主架构的一份。
-- 启用时在本机启动桌面组件，经私有管道通信。按用户设置使用选区、剪贴板、快捷键和托盘，停用插件时取消请求并退出。自动读取默认关闭，数据保存在本机，卸载后保留。
+- MIT 许可。Windows x64 / ARM64 未签名预览版，需要 WebView2。启用时只启动匹配宿主架构的 Rust 桌面组件，经私有管道通信。停用时取消请求并退出。
+- 按用户设置使用选区、剪贴板、快捷键、通知和托盘。自动读取默认关闭，本地配置和历史在卸载后保留。
 - 用户明确同意后，原文、翻译指令和相关术语会通过已登录的 Harness 账号发送至 DeepSeek Flash，可能扣减账号余额。只查询连接状态不会发起翻译。没有其他模型或 API Key 回退路径。
 
 ## Awesome DSH Plugin / DSH Market

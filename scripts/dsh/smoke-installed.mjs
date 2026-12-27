@@ -22,7 +22,7 @@ async function isolate(home, variable) {
   }
 }
 
-export async function smokeInstalled(plugin, ctx, home, expectedPackage) {
+export async function smokeInstalled(plugin, ctx, home, expectedDir) {
   const cleanup = []
   const spawn = childProcess.spawn
   const review = process.argv.includes('--review-ui')
@@ -33,7 +33,7 @@ export async function smokeInstalled(plugin, ctx, home, expectedPackage) {
     // Test-only tracing and a fresh WebView profile never enter the SDK.
     const tracked = mock.method(childProcess, 'spawn', (file, args, options) => {
       assert.equal(child, undefined)
-      assert.equal(basename(dirname(file)), expectedPackage)
+      assert.equal(basename(dirname(file)), expectedDir)
       assert.equal(basename(file), 'aura-dsh.exe')
       assert.deepEqual(args, ['--aura-companion'])
       child = spawn(file, args, {

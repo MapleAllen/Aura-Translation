@@ -8,7 +8,7 @@ import profile from './adapter.json' with { type: 'json' }
 
 const { provider, model } = profile
 const owner = '@deepseek-ai/dsh-llm-deepseek-account'
-// Cordis 4.2 inlines FiberState.ACTIVE as a TypeScript const enum.
+// Cordis 4.2 and 4.3 inline FiberState.ACTIVE as a TypeScript const enum.
 // It is not a JavaScript export. Fail closed for every other state.
 const activeState = 2
 const responseLimit = 1024 * 1024
@@ -59,7 +59,9 @@ async function accountCall(task) {
   try {
     return await task()
   } catch (error) {
-    if (error?.code === 'ACCOUNT_SIGN_IN_REQUIRED') throw new Failure('account')
+    if (error?.code === 'ACCOUNT_SIGN_IN_REQUIRED' || error?.code === 'ACCOUNT_TOKEN_INVALID') {
+      throw new Failure('account')
+    }
     throw error
   }
 }

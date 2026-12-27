@@ -50,5 +50,5 @@ node scripts/dsh/market.mjs artifacts/dsh/split-local
 
 - `node --test scripts/dsh/host.test.mjs` 覆盖私有协议、并发、取消和脱敏。
 - 在仓库根目录将 `ELECTRON_RUN_AS_NODE` 临时设为 `1`，使用已安装的 `DeepSeek Harness.exe` 运行 `--expose-internals scripts/dsh/check-runtime.mjs <local-... 目录> --install`。该检查使用宿主自带的市场校验器、Session、流组装器和模拟模型。可选的 `--install` 仅将市场目标安装到开发包旁新建的隔离 profile。完成后恢复原环境变量。
-- 要检查拆分包的启停行为，把目录改为上面的 `artifacts/dsh/split-local`，保留 `--install` 并追加 `--smoke`。在没有 Aura 插件用户数据的 Windows 测试机上退出独立版后运行。脚本会报告三个归档的请求字节，启用安装后的入口，等待设置页就绪，验证空闲时没有模型调用、停用后子进程正常退出。测试会在两个全新的 `aura-translation-dsh` 路径临时创建目录联接以隔离配置和日志，已有同名目录时拒绝运行。
+- 在 `--install` 后追加 `--smoke` 可检查随包组件的启停。要检查拆分包，请改用 `artifacts/dsh/split-local`，脚本还会报告三个归档的请求字节。在没有 Aura 插件用户数据的 Windows 测试机上退出独立版后运行。测试会在两个全新的 `aura-translation-dsh` 路径临时创建目录联接以隔离配置和日志，已有同名目录时拒绝运行。它会启用安装后的入口，等待设置页就绪，验证空闲时没有模型调用、停用后子进程正常退出。
 - 双架构程序由项目的 [DSH 工作流](https://github.com/MapleAllen/Aura-Translation/actions/workflows/dsh.yml) 从主分支构建。未签名预览包独立于 Windows 安装包和更新通道。参见[发布手册](dsh-distribution.md)。

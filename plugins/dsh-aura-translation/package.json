@@ -1,7 +1,7 @@
 {
   "name": "dsh-aura-translation",
   "private": true,
-  "version": "0.1.0-preview.3",
+  "version": "0.1.0-preview.4",
   "description": "Translate selections in a popup or bilingual editor with a Rust desktop companion for DeepSeek Harness. Unsigned Windows x64/ARM64 preview. Translation uses your Harness account balance after consent.",
   "author": "MapleAllen",
   "license": "MIT",
@@ -45,14 +45,14 @@
     "arm64"
   ],
   "engines": {
-    "dsh": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1"
+    "dsh": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1 || 0.4.0-rc.1"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.2.0 || 4.2.2-alpha.3",
-    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1",
-    "@deepseek-ai/dsh-session": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1",
-    "@deepseek-ai/dsh-session-data": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1",
-    "@deepseek-ai/dsh-session-store": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1"
+    "@deepseek-ai/cordis": "~4.2.0 || 4.2.2-alpha.3 || 4.3.0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1 || 0.4.0-rc.1",
+    "@deepseek-ai/dsh-session": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1 || 0.4.0-rc.1",
+    "@deepseek-ai/dsh-session-data": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1 || 0.4.0-rc.1",
+    "@deepseek-ai/dsh-session-store": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1 || 0.4.0-rc.1"
   },
   "dsh": {
     "bundle": {
