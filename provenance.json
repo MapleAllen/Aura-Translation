@@ -1,0 +1,6 @@
+{
+  "channel": "unsigned-preview",
+  "authenticode": false,
+  "source": "https://github.com/MapleAllen/Aura-Translation/tree/a48c1d20c7871cd4b6f1fb071b5cf35cc72abb0d",
+  "build": "https://github.com/MapleAllen/Aura-Translation/actions/runs/52093398149"
+}

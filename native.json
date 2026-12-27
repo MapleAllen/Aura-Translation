@@ -1,0 +1,20 @@
+{
+  "host": "dsh",
+  "layout": "bundled",
+  "targets": {
+    "x64": {
+      "name": "dsh-aura-translation",
+      "version": "0.1.0-preview.4",
+      "os": "win32",
+      "cpu": "x64",
+      "sha256": "53b4478ada9306828cc4075a7ffd414c4020ee40ad64c31470634c947989e9dc"
+    },
+    "arm64": {
+      "name": "dsh-aura-translation",
+      "version": "0.1.0-preview.4",
+      "os": "win32",
+      "cpu": "arm64",
+      "sha256": "3f446fc0d0647b163a5f61d86f261e73957bf8306bb9b252975247033b081015"
+    }
+  }
+}
