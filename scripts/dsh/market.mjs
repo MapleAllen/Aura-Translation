@@ -1,64 +1,55 @@
-// Generate the Discover index. Only the development preview opens a local
-// server. Neither mode ships this script or handles translation requests.
-import { createHash } from 'node:crypto'
+// Loopback-only preview of either a private development stage or an
+// integrity-pinned Actions ZIP. Neither path runs plugin code here.
 import { readFile, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { once } from 'node:events'
 import { arches, nativeName } from '../../packages/host-sdk/native.js'
+import { indexFromFiles } from './market-index.mjs'
+import { filename as tarball, sri } from './npm-registry.mjs'
+import { readArtifact } from './preview-artifact.mjs'
 
-async function json(file) {
-  return JSON.parse(await readFile(file, 'utf8'))
-}
+// Preserve the existing index helpers for consumers of this entry point.
+export { indexPath, indexUrl, marketIndex, npmRegistry, repository } from './market-index.mjs'
 
-export const repository = 'https://github.com/MapleAllen/Aura-Translation'
-export const indexPath = 'distribution/dsh/index.json'
-export const indexUrl = 'https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/' + indexPath
-export const npmRegistry = 'https://registry.npmjs.org/'
-
-export async function marketIndex(directory, manifest, publishTimestamp, { registry, commit }) {
-  if (commit !== undefined) {
-    if (registry || !/^[a-f0-9]{40}$/.test(commit)) throw new Error('Expected a pinned Git package.')
-  } else if (registry !== npmRegistry && !/^http:\/\/127\.0\.0\.1:\d+\/$/.test(registry)) {
-    throw new Error('Unexpected npm registry.')
-  }
-  const texts = await Promise.all(['en', 'zh'].map(async lang =>
-    (await json(join(directory, 'locale', lang + '.json'))).meta))
-  const localize = key => ({ en: texts[0][key], zh: texts[1][key] })
-  const icon = await readFile(join(directory, 'icon.svg'), 'base64')
-  return {
-    format: 1,
-    title: registry && registry !== npmRegistry ? { en: 'Aura local preview', zh: 'Aura 本机预览' } :
-      { en: 'Aura Translation · unsigned preview', zh: 'Aura Translation · 未签名预览版' },
-    plugins: [{
-      name: manifest.name,
-      title: localize('title'),
-      description: localize('description'),
-      author: manifest.author,
-      keywords: manifest.keywords,
-      icon: 'data:image/svg+xml;base64,' + icon,
-      homepage: manifest.homepage,
-      repository: { url: manifest.homepage, directory: manifest.repository.directory },
-      versions: [{
-        version: manifest.version,
-        publishTimestamp,
-        source: registry ? { type: 'npm', registry } : { type: 'git', url: repository, commit },
-        engines: manifest.engines,
-      }],
-    }],
-  }
-}
-
-export async function preview(stage, port = 0) {
-  const directory = join(stage, 'package')
-  const manifest = await json(join(directory, 'package.json'))
+async function development(stage) {
+  const read = file => readFile(join(stage, 'package', file))
+  const manifest = JSON.parse(await read('package.json'))
   const { name, version } = manifest
   if (name !== 'dsh-aura-translation' || !/^\d+\.\d+\.\d+-dev\.\d+$/.test(version) || manifest.private !== true) {
     throw new Error('Select a local Aura development package.')
   }
-  const file = name + '-' + version + '.tgz'
-  const timestamp = Math.floor((await stat(join(stage, file))).mtimeMs / 1000)
+  const timestamp = Math.floor((await stat(join(stage, tarball(manifest)))).mtimeMs / 1000)
+  const manifests = [manifest]
+  if (manifest.optionalDependencies) {
+    for (const arch of arches) {
+      const component = JSON.parse(await readFile(join(stage, 'win32-' + arch, 'package.json')))
+      if (component.name !== nativeName(name, arch) || component.version !== version ||
+          manifest.optionalDependencies[component.name] !== version || component.private !== true) {
+        throw new Error('Invalid local component.')
+      }
+      manifests.push(component)
+    }
+  }
+  const packages = []
+  for (const pkg of manifests) {
+    const archive = await readFile(join(stage, tarball(pkg)))
+    packages.push({ manifest: pkg, archive, integrity: sri(archive) })
+  }
+  return { read, packages, timestamp }
+}
+
+export async function preview(stage, port = 0) {
+  return serve(await development(stage), port)
+}
+
+export async function previewArtifact(file, digest) {
+  return serve(await readArtifact(file, digest), 0)
+}
+
+async function serve({ read, packages, timestamp }, port) {
+  const { manifest } = packages[0]
   const files = new Map()
   const downloads = new Map()
   const archives = new Map()
@@ -82,25 +73,12 @@ export async function preview(stage, port = 0) {
   await once(server, 'listening')
   try {
     const registry = 'http://127.0.0.1:' + server.address().port + '/'
-    const index = await marketIndex(directory, manifest, timestamp, { registry })
+    const index = await indexFromFiles(read, manifest, timestamp, { registry })
     const document = value => Buffer.from(JSON.stringify(value))
     files.set('/index.json', document(index))
-    const packages = [manifest]
-    if (manifest.optionalDependencies) {
-      for (const arch of arches) {
-        const component = await json(join(stage, 'win32-' + arch, 'package.json'))
-        if (component.name !== nativeName(name, arch) || component.version !== version ||
-            manifest.optionalDependencies[component.name] !== version || component.private !== true) {
-          throw new Error('Invalid local component.')
-        }
-        packages.push(component)
-      }
-    }
-    for (const pkg of packages) {
-      const name = pkg.name
-      const filename = name + '-' + version + '.tgz'
-      const archive = await readFile(join(stage, filename))
-      const integrity = 'sha512-' + createHash('sha512').update(archive).digest('base64')
+    for (const { manifest: pkg, archive, integrity } of packages) {
+      const { name, version } = pkg
+      const filename = tarball(pkg)
       const metadata = { ...pkg, dist: { tarball: registry + filename, integrity } }
       files.set('/' + name, document({
         name, 'dist-tags': { latest: version }, versions: { [version]: metadata },
@@ -120,9 +98,12 @@ export async function preview(stage, port = 0) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const stage = process.argv[2]
-  if (!stage) throw new Error('Provide the local-* directory printed by build.ps1.')
-  const { url } = await preview(resolve(stage))
+  const [stage, file, digest, ...extra] = process.argv.slice(2)
+  const artifact = stage === '--artifact'
+  if (!stage || extra.length || (artifact ? !file || !digest : file)) {
+    throw new Error('Provide a development directory or --artifact <dsh-npm-preview.zip> <SHA-256>.')
+  }
+  const { url } = artifact ? await previewArtifact(resolve(file), digest) : await preview(resolve(stage))
   console.log('DSH / 插件 / 发现 / 添加索引源\n' + url)
   console.log('安装完成后按 Ctrl+C 停止本地预览。')
 }

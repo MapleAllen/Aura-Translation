@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
-import { indexPath, marketIndex, npmRegistry, repository } from './market.mjs'
+import { indexPath, marketIndex, npmRegistry, repository } from './market-index.mjs'
 import { checkReceipt, missingPackages, releasePackages } from './npm-registry.mjs'
 import { plugin, previewManifest, previewVersion, provenance, root } from './package.mjs'
 

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { inspectPreview, plugin, root } from './package.mjs'
-import { indexPath, indexUrl, marketIndex, npmRegistry, repository } from './market.mjs'
+import { indexPath, indexUrl, marketIndex, npmRegistry, repository } from './market-index.mjs'
 import { git, main, newer, proposalPrefix, remoteRefs, tagPrefix, versionsAt } from './verify-index.mjs'
 
 async function commitFiles(cwd, files, parent, message) {

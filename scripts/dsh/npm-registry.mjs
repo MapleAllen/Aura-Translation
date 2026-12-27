@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { arches, nativeName } from '../../packages/host-sdk/native.js'
-import { npmRegistry } from './market.mjs'
+import { npmRegistry } from './market-index.mjs'
 import { componentManifest, previewManifest, provenance, splitManifest } from './package.mjs'
 
 export const sri = bytes => 'sha512-' + createHash('sha512').update(bytes).digest('base64')
