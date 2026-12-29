@@ -1,16 +1,22 @@
-<h1 align="center">
-  <picture>
-    <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/docs/images/selection-narrow.webp">
-    <img src="https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/docs/images/selection.webp" width="100%" alt="Aura 桌面翻译 · DeepSeek Harness 未签名预览版。选中英文句子，指针旁浮现中文译文。">
-  </picture>
-</h1>
+<div align="center">
 
-<p align="center">
+<picture>
+  <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/docs/images/selection-narrow.webp">
+  <img src="https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/docs/images/selection.webp" width="100%" alt="Aura 桌面翻译 · DeepSeek Harness 未签名预览版。选中英文句子，指针旁浮现中文译文。">
+</picture>
+
+<br />
+
+[![开放插件市场](https://img.shields.io/endpoint?url=https%3A%2F%2Fdshopen.polang.workers.dev%2Fbadge%2Fdsh-aura-translation.json&style=flat-square)](https://dshopen.org/zh/plugins/dsh-aura-translation/)
+
+<p>
   <a href="#安装插件"><strong>安装插件</strong></a> ·
   <a href="#第一次翻译"><strong>账号计费</strong></a> ·
   <a href="#体积与内存"><strong>体积与内存</strong></a> ·
   <a href="#数据与权限"><strong>隐私</strong></a>
 </p>
+
+</div>
 
 **Aura 桌面翻译** 是一款适用于 Windows 的 DeepSeek Harness（DSH）插件。选中一句话，在指针旁读译文。想看整段上下文时，打开双语窗口。无需另装 Aura，也不用填写 API Key。
 
@@ -21,15 +27,27 @@ Rust 桌面组件随插件启停，复用系统 WebView2，不添加独立开机
 
 ## 安装插件
 
-1. 确认已安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。如果独立版 Aura 正在运行，请从托盘退出。两者共用单实例保护，仅关闭设置窗口仍可能保留进程。
-2. 在「插件 → 实验性插件」启用「自定义插件索引」。到「发现 → 添加索引源」粘贴以下地址。此源由 Aura 项目维护，需[手动添加](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md)。
+1. 确认已安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。如果独立版 Aura 正在运行，请从托盘退出（两者共用单实例保护，仅关闭设置窗口仍可能保留进程）。
+2. 通过 [DSH Open 开放插件市场](https://dshopen.org/zh/plugins/dsh-aura-translation/)安装（推荐）：运行以下命令添加开放市场插件，或在「插件 → 实验性插件 → 自定义插件索引」添加索引源 `https://dshopen.org/index.json`：
 
-   ~~~text
+   ```sh
+   dsh plugin --profile desktop add dsh-open-market
+   ```
+
+3. 在「开放市场」或「发现」中搜索 **`dsh-aura-translation`**（Aura 桌面翻译），安装并启用插件，按 Harness 提示重载或重启。首次打开 Aura 时请先阅读「服务连接」中的计费说明。
+
+<details>
+<summary>备选：通过项目自维护索引源安装与手动核对</summary>
+
+1. 在「插件 → 实验性插件」启用「自定义插件索引」，到「发现 → 添加索引源」粘贴项目维护的索引地址（需[手动添加](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md)）：
+
+   ```text
    https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/distribution/dsh/index.json
-   ~~~
+   ```
 
-3. 打开「Aura 桌面翻译（未签名预览版）」，在[项目索引](https://github.com/MapleAllen/Aura-Translation/blob/main/distribution/dsh/index.json)中找到所选版本，核对 `source.commit` 指向的 Git 提交。包内附 `SHA256SUMS.txt` 与 `provenance.json`。程序未做 Authenticode 签名，未使用 SignPath 证书。**若无法确认来源或组织要求签名，请勿安装或绕过安全提示。**
-4. 安装并启用插件，按 Harness 的提示重载或重启。首次打开 Aura 时先查看「服务连接」中的计费说明。
+2. 打开「Aura 桌面翻译（未签名预览版）」，在[项目索引](https://github.com/MapleAllen/Aura-Translation/blob/main/distribution/dsh/index.json)中找到所选版本，核对 `source.commit` 指向的 Git 提交。包内附 `SHA256SUMS.txt` 与 `provenance.json`。程序未做 Authenticode 签名，未使用 SignPath 证书。**若无法确认来源或组织要求签名，请勿安装或绕过安全提示。**
+
+</details>
 
 ## 第一次翻译
 
