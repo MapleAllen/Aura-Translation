@@ -1,8 +1,8 @@
 <div align="center">
 
 <picture>
-  <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/docs/images/selection-narrow.webp">
-  <img src="https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/docs/images/selection.webp" width="100%" alt="Aura 桌面翻译 · DeepSeek Harness 未签名预览版。选中英文句子，指针旁浮现中文译文。">
+  <source media="(max-width: 860px)" srcset="https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/docs/images/selection-narrow.webp">
+  <img src="https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/docs/images/selection.webp" width="100%" alt="Aura Translation · 选中英文句子，指针旁浮现中文译文">
 </picture>
 
 <br />
@@ -18,40 +18,54 @@
 
 </div>
 
-**Aura 桌面翻译** 是一款适用于 Windows 的 DeepSeek Harness（DSH）插件。选中一句话，在指针旁读译文。想看整段上下文时，打开双语窗口。无需另装 Aura，也不用填写 API Key。
-
-Rust 桌面组件随插件启停，复用系统 WebView2，不添加独立开机启动项。Git 包内含两种架构，只启动与 Harness 匹配的一份。
+**Aura 桌面翻译** 让你在 Windows 上通过 DeepSeek Harness（DSH）账号翻译选中文字、对照整段原文，无需另装 Aura 或填写 API Key。
 
 > [!IMPORTANT]
-> **Windows x64 / ARM64 未签名预览版**。`0.1.0-preview.4` 适配 DSH `0.4.0-rc.1`，并保留对 0.3 系列（从 `0.3.0-rc.2` 起）及 `0.4.0-alpha.1` 的兼容声明。翻译需要登录 DSH 桌面版，授权后调用 DeepSeek Flash，可能扣减账号余额。
+> **Windows x64 / ARM64 未签名预览版**。若组织要求代码签名，请勿安装。
+>
+> 授权后，原文、提示词和相关术语会发送至 DeepSeek Flash。试译、手动翻译、自动翻译和重试均可能扣减 Harness 账号余额。自动读取默认关闭。
 
 ## 安装插件
 
-1. 确认已安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。如果独立版 Aura 正在运行，请从托盘退出（两者共用单实例保护，仅关闭设置窗口仍可能保留进程）。
-2. 通过 [DSH Open 开放插件市场](https://dshopen.org/zh/plugins/dsh-aura-translation/)安装（推荐）：运行以下命令添加开放市场插件，或在「插件 → 实验性插件 → 自定义插件索引」添加索引源 `https://dshopen.org/index.json`：
+`0.1.0-preview.4` 支持 DSH 0.3 系列（从 `0.3.0-rc.2` 起）及 `0.4.0-alpha.1`、`0.4.0-rc.1`。请安装 [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)，登录 DSH 桌面版。如正在运行独立版 Aura，请从托盘退出。只关闭设置窗口可能仍会保留进程。
 
-   ```sh
-   dsh plugin --profile desktop add dsh-open-market
-   ```
+已添加 [DSH Open](https://dshopen.org/zh/plugins/dsh-aura-translation/) 的用户可直接从第 3 步开始。
 
-3. 在「开放市场」或「发现」中搜索 **`dsh-aura-translation`**（Aura 桌面翻译），安装并启用插件，按 Harness 提示重载或重启。首次打开 Aura 时请先阅读「服务连接」中的计费说明。
+1. 在「插件 → 实验性插件」开启「自定义插件索引」。
+2. 在「发现 → 添加索引源」粘贴 `https://dshopen.org/index.json`。
+3. 在「开放市场」或「发现」搜索 `dsh-aura-translation`，核对插件名「Aura 桌面翻译」和作者 `MapleAllen`。
+4. 确认安装来源后，安装并启用插件，按 Harness 提示重载或重启。
 
 <details>
-<summary>备选：通过项目自维护索引源安装与手动核对</summary>
+<summary>可选：用命令添加开放市场</summary>
 
-1. 在「插件 → 实验性插件」启用「自定义插件索引」，到「发现 → 添加索引源」粘贴项目维护的索引地址（需[手动添加](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md)）：
+```sh
+dsh plugin --profile desktop add dsh-open-market
+```
+
+该命令会添加市场索引和「开放市场」标签。仍需在市场中搜索并安装 Aura。
+
+</details>
+
+<details>
+<summary>备选：通过项目自维护索引安装与核对来源</summary>
+
+1. 按 [Harness 插件索引指南](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md#turn-on)开启「自定义插件索引」，到「发现 → 添加索引源」粘贴以下地址。
 
    ```text
    https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/distribution/dsh/index.json
    ```
 
-2. 打开「Aura 桌面翻译（未签名预览版）」，在[项目索引](https://github.com/MapleAllen/Aura-Translation/blob/main/distribution/dsh/index.json)中找到所选版本，核对 `source.commit` 指向的 Git 提交。包内附 `SHA256SUMS.txt` 与 `provenance.json`。程序未做 Authenticode 签名，未使用 SignPath 证书。**若无法确认来源或组织要求签名，请勿安装或绕过安全提示。**
+2. 选择「Aura 桌面翻译（未签名预览版）」的 `0.1.0-preview.4` 版本，对照[项目索引](https://github.com/MapleAllen/Aura-Translation/blob/main/distribution/dsh/index.json)的 `source.commit` 核对安装确认框中的 Git 提交。
+3. 确认来源后安装并启用插件，按提示重载或重启。
+
+包内附 `SHA256SUMS.txt` 与 `provenance.json`，可核对文件和构建来源。程序没有 Authenticode 签名，也未使用 SignPath 证书。**若无法确认来源或组织要求签名，请勿安装或绕过安全提示。**
 
 </details>
 
 ## 第一次翻译
 
-在「服务连接」选择「允许账号翻译」并确认后，插件才能使用已登录的账号。你可以随时在这里暂停新的翻译请求。
+从托盘打开 Aura 的「服务连接」，阅读计费说明，选择「允许账号翻译」并确认。你可以随时在这里暂停新的翻译请求。
 
 | 操作 | 会请求翻译吗？ |
 | --- | --- |
@@ -61,16 +75,16 @@ Rust 桌面组件随插件启停，复用系统 WebView2，不添加独立开机
 
 <a href="https://github.com/MapleAllen/Aura-Translation/blob/main/plugins/dsh-aura-translation/screenshots/harness.jpg"><img src="https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/plugins/dsh-aura-translation/screenshots/harness.jpg" width="100%" alt="服务连接页面展示 Harness 账号翻译授权、服务和模型信息"></a>
 
-从托盘打开设置，在「触发与显示」中只启用你需要的方式。自动读取默认关闭。想先手动试用，可以在双语窗口输入一小段非敏感文字，确认语言后点击「翻译」。
+先在双语窗口输入一句不含敏感信息的话，确认语言后点击「翻译」。需要自动翻译时，再到「触发与显示」开启划词或复制翻译。也可以只设置全局快捷键。
 
 ## 按应用选择翻译方式
 
 - **读网页时**，启用划词翻译，在选区旁看译文。查单词时可以显示释义和音标。
-- **写代码时**，为编辑器单独设置快捷键触发。选中注释再按键，平时复制代码不触发翻译。
+- **写代码时**，在「应用管理」关闭编辑器的自动翻译。选中注释后按全局快捷键，平时复制代码不会触发翻译。
 - **读专业文档时**，为常用应用指定翻译方案，保存语言、提示词和术语。打开双语窗口，边对照边修改原文。
 
 <picture>
-  <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/docs/images/bilingual-narrow.webp">
+  <source media="(max-width: 860px)" srcset="https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/docs/images/bilingual-narrow.webp">
   <img src="https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/docs/images/bilingual.webp" width="100%" alt="双语窗口同时显示原文与译文。可在下方选择翻译方案，修改原文后重新翻译。">
 </picture>
 
@@ -92,7 +106,12 @@ Rust 桌面组件随插件启停，复用系统 WebView2，不添加独立开机
 
 ## 体积与内存
 
-以下是 Git 预览版 `0.1.0-preview.2` 的[一次实测](https://github.com/MapleAllen/Aura-Translation/blob/main/docs/dsh-footprint.md)。插件只启动与 Harness 进程架构匹配的一份程序。
+Rust 桌面组件复用系统 WebView2，随插件启停，不添加独立开机启动项。Git 包里有两种架构的程序，只启动与 Harness 进程架构匹配的一份。
+
+<details>
+<summary>查看历史实测（0.1.0-preview.2 · Windows 11 x64）</summary>
+
+以下数据来自[公开 Git 预览版实测](https://github.com/MapleAllen/Aura-Translation/blob/main/docs/dsh-footprint.md#公开-git-预览版)，当前市场版为 `0.1.0-preview.4`，占用可能不同。
 
 | 双架构文件 | 大小 |
 | --- | ---: |
@@ -105,6 +124,8 @@ Rust 桌面组件随插件启停，复用系统 WebView2，不添加独立开机
 | 桌面组件合计，含 WebView2 子进程 | **93.50 MB** |
 
 在 Windows 11 x64 上空闲采样 5 次，未计入 Harness 本体。翻译时的峰值和 ARM64 设备上的占用可能不同。
+
+</details>
 
 ## 数据与权限
 
