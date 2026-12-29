@@ -1,24 +1,22 @@
 <div align="center">
 
 <picture>
-  <source media="(max-width: 600px)" srcset="docs/images/selection-narrow.webp">
+  <source media="(max-width: 860px)" srcset="docs/images/selection-narrow.webp">
   <img src="docs/images/selection.webp" width="100%" alt="Aura Translation · 选中英文句子，指针旁浮现中文译文">
 </picture>
 
 <br />
 
-**Windows 桌面翻译工具 · 划词即译，整段双语对照。支持 DeepSeek Harness 插件与独立桌面版。**
+**Windows 桌面翻译工具，可作为 DeepSeek Harness 插件或独立应用运行。**
 
 [![开放插件市场](https://img.shields.io/endpoint?url=https%3A%2F%2Fdshopen.polang.workers.dev%2Fbadge%2Fdsh-aura-translation.json&style=flat-square)](https://dshopen.org/zh/plugins/dsh-aura-translation/)
 [![Release](https://img.shields.io/github/v/release/MapleAllen/Aura-Translation?style=flat-square&label=Release&color=0f766e)](https://github.com/MapleAllen/Aura-Translation/releases/latest)
-![Windows](https://img.shields.io/badge/Windows-x64%20%7C%20ARM64-123d38?style=flat-square)
+![Windows 插件架构](https://img.shields.io/badge/Windows%20%28DSH%29-x64%20%7C%20ARM64-123d38?style=flat-square)
 [![License](https://img.shields.io/github/license/MapleAllen/Aura-Translation?style=flat-square&label=License&color=475569)](LICENSE)
 
 <p>
   <a href="#安装-dsh-插件"><strong>安装 DSH 插件</strong></a> ·
   <a href="#安装-windows-独立版"><strong>下载独立版</strong></a> ·
-  <a href="#核心特性与界面"><strong>界面预览</strong></a> ·
-  <a href="#开发与文档"><strong>文档</strong></a> ·
   <a href="README.en.md"><strong>English</strong></a>
 </p>
 
@@ -26,20 +24,19 @@
 
 ## 核心特性与界面
 
-- **划词浮窗 & 双语对照** — 短句在指针旁即看译文；需要上下文时打开双语窗口，直接修改原文或切换方案重译。
-- **按应用控制触发** — 浏览器划词即译，代码编辑器只走快捷键，日常复制代码不误触翻译。
-- **翻译方案与术语库** — 为论文、技术文档或常用应用绑定独立语言、提示词与个人术语库，保持专业用词一致。
-- **轻量原生，随宿主启停** — Rust + 系统 WebView2 构建；DSH 插件无需另装客户端或填写 API Key，停用即彻底退出（[磁盘与内存实测](docs/dsh-footprint.md)）。
+- **阅读外文**　划词后在指针旁看译文。需要上下文时，打开双语窗口对照整段，修改原文后重新翻译。
+- **编写代码**　浏览器里划词即译，在「应用管理」关闭编辑器的自动翻译，需要时再按全局快捷键。
+- **统一术语**　为论文和技术文档分别保存语言、提示词与术语库，给常用应用指定对应的翻译方案。
 
 <picture>
-  <source media="(max-width: 600px)" srcset="docs/images/bilingual-narrow.webp">
+  <source media="(max-width: 860px)" srcset="docs/images/bilingual-narrow.webp">
   <img src="docs/images/bilingual.webp" width="100%" alt="Aura 双语窗口同时显示原文与译文，支持编辑原文、切换语言与翻译方案">
 </picture>
 
-*以上展示 Aura 划词气泡与双语窗口组件，示例文字为演示文本。*
+*划词浮窗与双语窗口使用固定示例文本。设置截图来自使用模拟账号的 Windows x64 开发版。*
 
 <details>
-<summary>查看更多界面截图（服务连接 / 触发与显示 / 翻译方案）</summary>
+<summary>查看设置截图（服务连接、触发与显示、翻译方案）</summary>
 
 <br />
 
@@ -47,7 +44,7 @@
 
 <img src="plugins/dsh-aura-translation/screenshots/harness.jpg" width="100%" alt="服务连接页面展示 Harness 账号翻译授权与模型信息">
 
-**触发与显示（按应用控制划词、复制与快捷键）**
+**触发与显示（划词、复制与全局快捷键）**
 
 <img src="plugins/dsh-aura-translation/screenshots/triggers.jpg" width="100%" alt="触发与显示设置页面">
 
@@ -59,50 +56,59 @@
 
 ## 安装与上手
 
-| 版本 | 适用场景 | 翻译服务与费用 | 当前状态 |
-| --- | --- | --- | --- |
-| **DSH 插件**（推荐） | 已使用 DeepSeek Harness | 授权后直连 DeepSeek Flash，按 Harness 账号计费 | 已上架 [DSH Open](https://dshopen.org/zh/plugins/dsh-aura-translation/) · 未签名预览版 |
-| **Windows 独立版** | 自配模型或纯本地离线 | Ollama / OpenAI 兼容接口 / MCP（无内置模型） | [`v0.4.0`](https://github.com/MapleAllen/Aura-Translation/releases/latest) x64 稳定版（`1.0.0-rc.1` 验证中） |
-
 ### 安装 DSH 插件
 
+登录 DeepSeek Harness（DSH）桌面版后，可授权 Aura 使用你的账号翻译，无需另装客户端或填写 API Key。停用插件时，Aura 随之退出。
+
 > [!IMPORTANT]
-> **Windows x64 / ARM64 未签名预览版**，适配 DSH `0.3.0-rc.2+`、`0.4.0-alpha.1` 与 `0.4.0-rc.1`，需系统已安装 [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)。自动读取默认关闭；授权后发起的试译、自动翻译与重试均可能扣减 Harness 账号余额。若组织要求代码签名，请勿安装。
+> **Windows x64 / ARM64 未签名预览版**，需安装 [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)。组织要求代码签名时请勿安装。
+>
+> 授权后，原文、提示词和相关术语会发送至 DeepSeek Flash。试译、手动翻译、自动翻译和重试均可能扣减 Harness 账号余额。自动读取默认关闭。
 
-**通过 [DSH Open 开放插件市场](https://dshopen.org/zh/plugins/dsh-aura-translation/)安装（推荐）：**
+支持 DSH 0.3 系列（从 `0.3.0-rc.2` 起）及 `0.4.0-alpha.1`、`0.4.0-rc.1`。如正在运行独立版 Aura，请先从托盘退出。
 
-1. 若正在运行独立版 Aura，请先从托盘退出。安装开放市场插件（或在 Harness 的「插件 → 实验性插件 → 自定义插件索引」中添加索引源 `https://dshopen.org/index.json`）：
+**首次使用 [DSH Open](https://dshopen.org/zh/plugins/dsh-aura-translation/) 时**，先在「插件 → 实验性插件」开启「自定义插件索引」，再到「发现 → 添加索引源」粘贴 `https://dshopen.org/index.json`。
 
-   ```sh
-   dsh plugin --profile desktop add dsh-open-market
-   ```
-
-2. 在「开放市场」或「发现」中搜索 **`dsh-aura-translation`**（Aura 桌面翻译）并安装启用。
-3. 打开 Aura 设置：在「服务连接」阅读计费提示并按需选择「允许账号翻译」，再于「触发与显示」开启划词或快捷键。
+1. 在「开放市场」或「发现」搜索 `dsh-aura-translation`。
+2. 安装并启用「Aura 桌面翻译」，按 Harness 提示重载或重启。
+3. 从托盘打开 Aura 的「服务连接」，阅读计费说明后选择「允许账号翻译」。先在双语窗口手动翻译一句话，再按需到「触发与显示」开启划词或设置快捷键。
 
 <details>
-<summary>备选：通过项目自维护索引源安装</summary>
+<summary>可选：用命令添加开放市场</summary>
 
-1. 在 Harness 的「插件 → 实验性插件」中开启「自定义插件索引」。
-2. 前往「发现 → 添加索引源」，粘贴项目维护的索引地址：
+```sh
+dsh plugin --profile desktop add dsh-open-market
+```
+
+该命令会添加市场索引和「开放市场」标签。仍需在市场中搜索并安装 Aura。
+
+</details>
+
+<details>
+<summary>备选：通过项目自维护索引安装</summary>
+
+1. 在「插件 → 实验性插件」开启「自定义插件索引」。
+2. 在「发现 → 添加索引源」粘贴以下地址。
 
    ```text
    https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/distribution/dsh/index.json
    ```
 
-3. 选择「Aura 桌面翻译（未签名预览版）」的 `0.1.0-preview.4` 版本安装启用。安装前可在[项目索引](distribution/dsh/index.json)核对来源提交。
+3. 在[项目索引](distribution/dsh/index.json)核对来源提交，安装并启用「Aura 桌面翻译（未签名预览版）」的 `0.1.0-preview.4` 版本。按提示重载或重启，再到「服务连接」授权。
 
 </details>
 
-[插件完整说明与权限隐私](plugins/dsh-aura-translation/README.md) · [DSH Open 详情页](https://dshopen.org/zh/plugins/dsh-aura-translation/) · [磁盘与内存实测](docs/dsh-footprint.md)
+[插件使用、计费与隐私](plugins/dsh-aura-translation/README.md) · [磁盘与内存实测](docs/dsh-footprint.md)
 
 ### 安装 Windows 独立版
 
-1. 从 [GitHub Releases](https://github.com/MapleAllen/Aura-Translation/releases/latest) 下载 `v0.4.0` x64 安装包并[核对 SHA-256](#code-signing-policy)。确认已退出旧版 Aura 或停用 DSH 插件，且已安装 [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)。
-2. 打开「服务连接」，配置 Ollama、OpenAI 兼容接口或 MCP 服务并测试连接；如需纯本地离线翻译，可在「隐私与安全」中勾选「仅在本机翻译」。
-3. 打开「触发与显示」，按需启用划词、复制或快捷键（默认关闭）。左击托盘图标可随时返回设置。
+适合使用本机模型或自有翻译服务的用户。支持 Ollama、OpenAI 兼容接口和 MCP，不附带模型或密钥。
 
-[Windows 使用与排障指南](docs/windows-guide.md) · [v0.4.0 使用说明](https://github.com/MapleAllen/Aura-Translation/blob/v0.4.0/README.md) · [发布记录](https://github.com/MapleAllen/Aura-Translation/releases)
+1. 下载 [v0.4.0 x64 安装包](https://github.com/MapleAllen/Aura-Translation/releases/download/v0.4.0/Aura-Translation_0.4.0_x64-setup.exe)。此版本没有 Windows 发布者签名，请先[核对 SHA-256](#code-signing-policy)。退出旧版 Aura 或停用 DSH 插件，确认已安装 [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)，再运行安装包。
+2. 在「服务连接」配置并测试翻译服务。要在本机翻译，请选择可信的本机模型，在「隐私与安全」开启「仅在本机翻译」。本机服务仍可能自行转发文本。
+3. 在「触发与显示」按需启用划词、复制或全局快捷键，三者默认关闭。单击托盘图标可返回设置。
+
+[v0.4.0 使用说明](https://github.com/MapleAllen/Aura-Translation/blob/v0.4.0/README.md) · [Windows 使用与排障指南（开发版）](docs/windows-guide.md) · [发布记录](https://github.com/MapleAllen/Aura-Translation/releases)
 
 ## 开发与文档
 

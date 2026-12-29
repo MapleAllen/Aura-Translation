@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400;6..72,500&family=Outfit:wght@780&family=Plus+Jakarta+Sans:wght@300;400;600;700&display=swap" rel="stylesheet">
+<style>
+@font-face {
+  font-family: 'Noto Sans SC';
+  src: local('Noto Sans SC');
+  font-weight: 100 900;
+}
+:root {
+  --font-body: 'Plus Jakarta Sans', 'Noto Sans SC', sans-serif !important;
+  --font-display: var(--font-body) !important;
+  font-synthesis: none;
+}
+body {
+  margin: 0;
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+.hero .editor-wrap, .editor .cover { display: none; }
+.cover {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  width: 100vw;
+  height: 100vh;
+  border-radius: 19px;
+  color: white;
+}
+.cover canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+.brand {
+  position: absolute;
+  left: 5.2%;
+  top: 50%;
+  transform: translateY(-52%);
+  color: white;
+}
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  margin: 0 0 14px;
+}
+.mark {
+  display: block;
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  filter: drop-shadow(0 6px 16px rgba(0, 18, 28, 0.42));
+}
+.wordmark {
+  display: flex;
+  gap: 11px;
+  align-items: baseline;
+  font-family: 'Outfit', sans-serif;
+  font-weight: 780;
+  font-size: 49px;
+  line-height: 1.08;
+  letter-spacing: -0.025em;
+  margin: 0;
+  color: #ffffff;
+  text-shadow: 0 2px 24px rgba(0, 20, 30, 0.28);
+}
+.wordmark span {
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-weight: 300;
+  letter-spacing: -0.015em;
+  color: rgba(235, 253, 249, 0.90);
+}
+.tagline {
+  font-family: 'Noto Sans SC', sans-serif;
+  font-weight: 400;
+  font-size: 20px;
+  line-height: 1.6;
+  letter-spacing: 0.08em;
+  color: rgba(226, 249, 244, 0.88);
+}
+:lang(en).tagline {
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  letter-spacing: 0;
+}
+.folio {
+  position: absolute;
+  top: 15.5%;
+  right: 5.8%;
+  width: 452px;
+}
+.page {
+  position: relative;
+  padding: 30px 35px 58px;
+  background: linear-gradient(118deg, #fbfaf2, #f4faf6);
+  border-radius: 14px;
+  color: #162e34;
+  box-shadow: 0 18px 70px #00162748, 0 1px 2px #02262c30;
+}
+.rubric {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  color: #2e6b72;
+  font-family: 'Plus Jakarta Sans', sans-serif;
+  font-weight: 600;
+  font-size: 11.5px;
+  line-height: 1;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+.rubric .route {
+  height: 1px;
+  flex: 1;
+  background: #c2d6cf;
+}
+.mast {
+  font-family: 'Newsreader', 'Palatino Linotype', Georgia, serif;
+  font-weight: 500;
+  font-size: 36px;
+  line-height: 1.12;
+  margin: 22px 0 14px;
+  letter-spacing: -0.015em;
+  color: #132c31;
+}
+.excerpt {
+  font-family: 'Newsreader', 'Palatino Linotype', Georgia, serif;
+  font-weight: 400;
+  font-size: 21px;
+  line-height: 1.65;
+  color: #3f585e;
+  letter-spacing: 0;
+}
+.excerpt mark {
+  margin-left: -4px;
+  color: #0e3839;
+  padding: 2px 5px;
+  background: #a9eed8;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+#pop {
+  position: absolute;
+  top: 175px;
+  right: -16px;
+  filter: drop-shadow(0px 10px 18px rgba(3, 19, 23, 0.38));
+  z-index: 2;
+}
+#pop .body, #pop .aura-passage {
+  font-family: 'Noto Sans SC', 'Plus Jakarta Sans', sans-serif !important;
+  font-weight: 400 !important;
+  letter-spacing: 0.02em;
+}
+.arrow {
+  position: absolute;
+  width: 25px;
+  filter: drop-shadow(0 2px 3px #0a171d55);
+  z-index: 3;
+}
+.editor-wrap {
+  width: 100vw;
+  height: 100vh;
+  display: grid;
+  align-items: center;
+  justify-items: center;
+  background: linear-gradient(138deg, #d9efeb, #b6dbd4 62%, #91bfc0);
+  position: relative;
+  border-radius: 18px;
+  overflow: hidden;
+}
+#translation {
+  width: calc(100% - 92px);
+  height: calc(100% - 80px);
+  position: relative;
+  filter: drop-shadow(0 12px 15px #183c4150);
+}
+@media (max-width: 599px) {
+  .cover { border-radius: 16px; }
+  .brand {
+    left: 7.5%;
+    top: 10.5%;
+    transform: none;
+  }
+  .title-row {
+    gap: 11px;
+    margin: 0 0 10px;
+  }
+  .mark {
+    width: 36px;
+    height: 36px;
+  }
+  .wordmark {
+    font-size: 35px;
+    gap: 8px;
+  }
+  .tagline {
+    font-size: 18px;
+    letter-spacing: 0.06em;
+    color: rgba(226, 249, 244, 0.95);
+  }
+  .folio {
+    width: 84%;
+    top: 35%;
+    right: 8%;
+  }
+  .page { padding: 22px 24px 48px; }
+  .rubric { font-size: 10.5px; }
+  .mast { font-size: 30px; margin: 18px 0 12px; }
+  .excerpt { font-size: 18px; }
+  #pop { top: 145px; right: -12px; }
+  .arrow { width: 23px; }
+  #translation {
+    width: calc(100% - 36px);
+    height: calc(100% - 48px);
+    filter: drop-shadow(0 6px 8px #183c4130);
+  }
+}
+</style>
+</head>
+<body>
+<div class="cover">
+  <canvas></canvas>
+  <div class="brand">
+    <div class="title-row">
+      <img class="mark" src="/aura.svg" alt="" />
+      <div class="wordmark">Aura <span>Translation</span></div>
+    </div>
+    <div class="tagline">划词即译，整段双语对照。</div>
+  </div>
+  <div class="folio">
+    <div class="page">
+      <div class="rubric">Field Notes <span class="route"></span>66° N</div>
+      <div class="mast">Northern Lights</div>
+      <div class="excerpt"><mark>The sky turns green above the pines.</mark></div>
+    </div>
+    <svg class="arrow" viewBox="0 0 27 34"><path d="M2.6 2.2L24.2 18l-9.4 1 5.8 10-5.2 3L9.9 21.7l-7.8 7z" fill="#13282c" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg>
+    <div id="pop"></div>
+  </div>
+</div>
+<div class="editor-wrap"><div id="translation"></div></div>
+<script type="module">
+  import('./demo.js').catch(error => { document.body.dataset.error = String(error) })
+</script>
+</body>
+</html>

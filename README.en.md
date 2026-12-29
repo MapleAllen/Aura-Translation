@@ -1,24 +1,22 @@
 <div align="center">
 
 <picture>
-  <source media="(max-width: 600px)" srcset="docs/images/selection-narrow.webp">
-  <img src="docs/images/selection.webp" width="100%" alt="Aura Translation · Instant selection popup and side-by-side bilingual editor on Windows">
+  <source media="(max-width: 860px)" srcset="docs/images/selection-narrow-en.webp">
+  <img src="docs/images/selection-en.webp" width="100%" alt="Aura Translation · A Chinese translation appears beside the selected English sentence">
 </picture>
 
 <br />
 
-**A local-first Windows desktop translator — instant selection popups and side-by-side bilingual editing, available as a DeepSeek Harness plugin or standalone app.**
+**Translate on Windows with DeepSeek Harness or the standalone app.**
 
 [![DSH Open](https://img.shields.io/endpoint?url=https%3A%2F%2Fdshopen.polang.workers.dev%2Fbadge%2Fdsh-aura-translation.json%3Flang%3Den&style=flat-square)](https://dshopen.org/plugins/dsh-aura-translation/)
 [![Release](https://img.shields.io/github/v/release/MapleAllen/Aura-Translation?style=flat-square&label=Release&color=0f766e)](https://github.com/MapleAllen/Aura-Translation/releases/latest)
-![Windows](https://img.shields.io/badge/Windows-x64%20%7C%20ARM64-123d38?style=flat-square)
+![DSH plugin for Windows](https://img.shields.io/badge/Windows%20%28DSH%29-x64%20%7C%20ARM64-123d38?style=flat-square)
 [![License](https://img.shields.io/github/license/MapleAllen/Aura-Translation?style=flat-square&label=License&color=475569)](LICENSE)
 
 <p>
-  <a href="#install-as-a-dsh-plugin"><strong>DSH Plugin</strong></a> ·
-  <a href="#install-standalone-for-windows"><strong>Standalone App</strong></a> ·
-  <a href="#features-and-preview"><strong>Preview</strong></a> ·
-  <a href="#development-and-docs"><strong>Docs</strong></a> ·
+  <a href="#install-as-a-dsh-plugin"><strong>DSH plugin</strong></a> ·
+  <a href="#install-standalone-for-windows"><strong>Standalone</strong></a> ·
   <a href="README.md"><strong>简体中文</strong></a>
 </p>
 
@@ -26,32 +24,31 @@
 
 ## Features and preview
 
-- **Selection popup & bilingual editor** — Read translations right beside your cursor, or open the side-by-side editor to refine paragraphs and switch profiles.
-- **Per-app trigger rules** — Auto-translate selections in browsers while keeping IDEs hotkey-only so copying code never triggers unwanted popups.
-- **Profiles & personal glossaries** — Save language pairs, custom prompts, and domain glossaries per app for consistent terminology.
-- **Native Rust companion** — Built with Rust and system WebView2. The DSH plugin requires no separate Aura install or API key and exits cleanly when disabled ([measured disk & memory footprint](docs/dsh-footprint.md)).
+- **Read in context.** See translations beside your cursor. Open the bilingual editor to compare full paragraphs, edit the source, and translate again.
+- **Choose when to translate.** Translate selections automatically in your browser. In *Apps*, turn off automatic translation for your code editor and use the global shortcut instead.
+- **Keep terminology consistent.** Save language pairs, prompts, and glossaries in profiles for different subjects. Assign a profile to each app.
 
 <picture>
-  <source media="(max-width: 600px)" srcset="docs/images/bilingual-narrow.webp">
-  <img src="docs/images/bilingual.webp" width="100%" alt="Aura bilingual window showing source text and translation side by side">
+  <source media="(max-width: 860px)" srcset="docs/images/bilingual-narrow.webp">
+  <img src="docs/images/bilingual.webp" width="100%" alt="Aura’s bilingual editor showing the English source and Chinese translation">
 </picture>
 
-*Hero and bilingual preview images render Aura's native UI components with sample text.*
+*The pop-up and editor show sample text. The settings screenshots use a test account in a Windows x64 development build.*
 
 <details>
-<summary>More UI screenshots (Service Connection / Triggers & Display / Translation Profiles)</summary>
+<summary>View settings screenshots (Chinese interface)</summary>
 
 <br />
 
-**Service Connection (DeepSeek Harness account consent)**
+**Services (服务连接) — DeepSeek Harness account access**
 
-<img src="plugins/dsh-aura-translation/screenshots/harness.jpg" width="100%" alt="Service connection view showing DeepSeek Harness account authorization">
+<img src="plugins/dsh-aura-translation/screenshots/harness.jpg" width="100%" alt="Services panel showing DeepSeek Harness account authorization">
 
-**Triggers & Display (per-app selection, clipboard, and hotkey rules)**
+**Triggers & display (触发与显示) — selection, clipboard, and global shortcut**
 
-<img src="plugins/dsh-aura-translation/screenshots/triggers.jpg" width="100%" alt="Triggers and display settings view">
+<img src="plugins/dsh-aura-translation/screenshots/triggers.jpg" width="100%" alt="Selection, clipboard, and global shortcut settings">
 
-**Translation Profiles (languages, custom prompts, and glossary)**
+**Translation profiles (翻译方案) — languages, prompts, and glossary**
 
 <img src="plugins/dsh-aura-translation/screenshots/profiles.jpg" width="100%" alt="Translation profiles and glossary settings view">
 
@@ -59,50 +56,59 @@
 
 ## Installation
 
-| Edition | Best for | Translation backend | Status |
-| --- | --- | --- | --- |
-| **DSH Plugin** (Recommended) | DeepSeek Harness users | DeepSeek Flash via your signed-in Harness account (billed after consent) | Listed on [DSH Open](https://dshopen.org/plugins/dsh-aura-translation/) · Unsigned preview |
-| **Windows Standalone** | Custom providers or local-only workflows | Ollama / OpenAI-compatible APIs / MCP (bring your own model) | [`v0.4.0`](https://github.com/MapleAllen/Aura-Translation/releases/latest) x64 stable (`1.0.0-rc.1` in verification) |
-
 ### Install as a DSH Plugin
 
+Sign in to the DeepSeek Harness (DSH) desktop app to translate with your account. You don’t need a separate Aura installation or an API key. Disabling the plugin closes Aura.
+
 > [!IMPORTANT]
-> **Unsigned Windows x64 / ARM64 preview**, compatible with DSH `0.3.0-rc.2+`, `0.4.0-alpha.1`, and `0.4.0-rc.1` (requires [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)). Automatic triggers are off by default. After you opt in, sample runs, translations, and retries may draw from your Harness account balance. Do not install if your organization requires signed binaries.
+> **Unsigned preview for Windows x64 and ARM64.** Requires [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/). Skip this preview if your organization requires signed software.
+>
+> Once you opt in, Aura sends source text, instructions, and relevant glossary terms to DeepSeek Flash. Each translation may incur a charge, including samples, automatic translations, and retries. Automatic triggers are off by default.
 
-**Install from [DSH Open](https://dshopen.org/plugins/dsh-aura-translation/) (recommended):**
+Supports DSH 0.3.x starting with `0.3.0-rc.2`, plus `0.4.0-alpha.1` and `0.4.0-rc.1`. If standalone Aura is running, quit it from the system tray first.
 
-1. Quit standalone Aura from the system tray if it is running. Add the DSH Open marketplace plugin (or add `https://dshopen.org/index.json` under Harness *Plugins → Experimental → Custom Plugin Index*):
+**New to [DSH Open](https://dshopen.org/plugins/dsh-aura-translation/)?** Enable *Custom plugin indexes* under *Plugins → Experimental plugins*. Then open *Discover → Add index source* and paste `https://dshopen.org/index.json`.
 
-   ```sh
-   dsh plugin --profile desktop add dsh-open-market
-   ```
-
-2. Search for **`dsh-aura-translation`** in the marketplace, install, and enable it.
-3. Open Aura settings: review the billing notice and enable account translation under *Service Connection*, then enable selection or hotkey triggers under *Triggers & Display*.
+1. Search for `dsh-aura-translation` in *Open Market* or *Discover*.
+2. Install and enable **Aura Translation**. Reload or restart Harness if prompted.
+3. Open Aura from the system tray. In *Services*, review the billing notice and select *Enable account translation*. Try a sentence in the bilingual editor. To translate selections or set a shortcut, open *Triggers & display*.
 
 <details>
-<summary>Alternative: install via the project-maintained index</summary>
+<summary>Optional: add Open Market from the command line</summary>
 
-1. Enable *Custom Plugin Index* in Harness (*Plugins → Experimental*).
-2. Add the repository index URL under *Discover → Add Index*:
+```sh
+dsh plugin --profile desktop add dsh-open-market
+```
+
+This adds the market index and the *Open Market* tab. Search for Aura there to install it.
+
+</details>
+
+<details>
+<summary>Alternative: install from the project’s own index</summary>
+
+1. Turn on *Custom plugin indexes* under *Plugins → Experimental plugins*.
+2. Open *Discover → Add index source* and paste this URL.
 
    ```text
    https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/distribution/dsh/index.json
    ```
 
-3. Install and enable `dsh-aura-translation` (`0.1.0-preview.4`). You can inspect the pinned source commit in [distribution/dsh/index.json](distribution/dsh/index.json).
+3. Check the source commit against the [project index](distribution/dsh/index.json). Install and enable **Aura Translation (unsigned preview)** `0.1.0-preview.4`. Reload or restart if prompted, then enable account translation in *Services*.
 
 </details>
 
-[Plugin Guide & Privacy (ZH)](plugins/dsh-aura-translation/README.md) · [DSH Open Listing](https://dshopen.org/plugins/dsh-aura-translation/) · [Footprint Measurements (ZH)](docs/dsh-footprint.md)
+[Plugin guide, billing, and privacy (Chinese)](plugins/dsh-aura-translation/README.md) · [Disk and memory usage (Chinese)](docs/dsh-footprint.md)
 
 ### Install Standalone for Windows
 
-1. Download the `v0.4.0` x64 installer from [GitHub Releases](https://github.com/MapleAllen/Aura-Translation/releases/latest) and [verify its SHA-256 checksum](#code-signing-policy). Quit any running Aura instance or disable the DSH plugin, and ensure [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) is installed.
-2. Open *Service Connection* to configure Ollama, an OpenAI-compatible endpoint, or an MCP server and test the connection. For offline-only translation, enable local-only mode under *Privacy & Security*.
-3. Open *Triggers & Display* to opt in to selection, clipboard, or global hotkey triggers (all off by default). Click the tray icon anytime to reopen settings.
+Choose this edition to use a local model or your own translation service. Aura supports Ollama, OpenAI-compatible APIs, and MCP. Bring your own model or credentials.
 
-[Windows Guide (ZH)](docs/windows-guide.md) · [Releases](https://github.com/MapleAllen/Aura-Translation/releases)
+1. Download the [v0.4.0 x64 installer](https://github.com/MapleAllen/Aura-Translation/releases/download/v0.4.0/Aura-Translation_0.4.0_x64-setup.exe). This release has no Windows publisher signature. [Verify its SHA-256 checksum](#code-signing-policy), quit any running copy of Aura or disable the DSH plugin, and check that [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) is installed before running the installer.
+2. In the Chinese interface, open **服务连接** (Services) to configure and test your provider. For local translation, choose a trusted local model and enable **仅在本机翻译** (Local translation only) under **隐私与安全** (Privacy & security). A local service can still forward text elsewhere.
+3. Under **触发与显示** (Triggers & display), turn on selection or clipboard translation, or set a global shortcut. All three are off by default. Click the tray icon to reopen settings.
+
+[v0.4.0 guide (Chinese)](https://github.com/MapleAllen/Aura-Translation/blob/v0.4.0/README.md) · [Windows development build guide (Chinese)](docs/windows-guide.md) · [Releases](https://github.com/MapleAllen/Aura-Translation/releases)
 
 ## Development and docs
 
@@ -114,9 +120,9 @@
 | Platform | Scope |
 | --- | --- |
 | Windows x64 | NSIS installer, system tray, per-app rules, selection capture, and optional update checks (selection capture depends on each app's accessibility API). |
-| Windows ARM64 | Cross-compiled installer and separate update channel; awaiting on-device verification. |
-| macOS | Source includes menu bar, accessibility, and Keychain support; no prebuilt packages yet. |
-| Linux | Source supports X11 clipboard and optional hotkeys; manual input on Wayland; no prebuilt packages yet. |
+| Windows ARM64 | Cross-compiled installer and separate update channel. On-device verification is pending. |
+| macOS | Source supports the menu bar, accessibility, and Keychain. No prebuilt packages yet. |
+| Linux | X11 supports clipboard access and optional shortcuts. Use manual input on Wayland. No prebuilt packages yet. |
 
 </details>
 
