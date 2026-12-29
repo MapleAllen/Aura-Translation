@@ -37,7 +37,7 @@
 4. 确认安装来源后，安装并启用插件，按 Harness 提示重载或重启。
 
 <details>
-<summary>可选：用命令添加开放市场</summary>
+<summary>用命令添加开放市场（可选）</summary>
 
 ```sh
 dsh plugin --profile desktop add dsh-open-market
@@ -48,7 +48,7 @@ dsh plugin --profile desktop add dsh-open-market
 </details>
 
 <details>
-<summary>备选：通过项目自维护索引安装与核对来源</summary>
+<summary>通过项目自维护索引安装并核对来源（备选）</summary>
 
 1. 按 [Harness 插件索引指南](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md#turn-on)开启「自定义插件索引」，到「发现 → 添加索引源」粘贴以下地址。
 
@@ -79,9 +79,7 @@ dsh plugin --profile desktop add dsh-open-market
 
 ## 按应用选择翻译方式
 
-- **读网页时**，启用划词翻译，在选区旁看译文。查单词时可以显示释义和音标。
-- **写代码时**，在「应用管理」关闭编辑器的自动翻译。选中注释后按全局快捷键，平时复制代码不会触发翻译。
-- **读专业文档时**，为常用应用指定翻译方案，保存语言、提示词和术语。打开双语窗口，边对照边修改原文。
+开启划词翻译后，可在「应用管理」中允许浏览器自动翻译，关闭代码编辑器的自动翻译。写代码时，选中注释再按全局快捷键。阅读专业文档时，可为应用指定带有个人术语库的翻译方案。
 
 <picture>
   <source media="(max-width: 860px)" srcset="https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/docs/images/bilingual-narrow.webp">
@@ -91,14 +89,9 @@ dsh plugin --profile desktop add dsh-open-market
 *封面和双语窗口使用 Aura 界面组件与固定示例文本。设置截图来自 Windows x64 隔离开发包，使用 DSH 0.3.0-rc.5 运行时与模拟账号，未授权付费翻译。*
 
 <details>
-<summary>查看「触发与显示」设置</summary>
+<summary>查看「触发与显示」和「翻译方案」设置</summary>
 
 <a href="https://github.com/MapleAllen/Aura-Translation/blob/main/plugins/dsh-aura-translation/screenshots/triggers.jpg"><img src="https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/plugins/dsh-aura-translation/screenshots/triggers.jpg" width="100%" alt="触发与显示页面中的划词、复制和快捷键设置"></a>
-
-</details>
-
-<details>
-<summary>查看「翻译方案」设置</summary>
 
 <a href="https://github.com/MapleAllen/Aura-Translation/blob/main/plugins/dsh-aura-translation/screenshots/profiles.jpg"><img src="https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/plugins/dsh-aura-translation/screenshots/profiles.jpg" width="100%" alt="翻译方案页面中的语言、翻译指令和术语配置"></a>
 
@@ -106,34 +99,15 @@ dsh plugin --profile desktop add dsh-open-market
 
 ## 体积与内存
 
-Rust 桌面组件复用系统 WebView2，随插件启停，不添加独立开机启动项。Git 包里有两种架构的程序，只启动与 Harness 进程架构匹配的一份。
-
-<details>
-<summary>查看历史实测（0.1.0-preview.2 · Windows 11 x64）</summary>
-
-以下数据来自[公开 Git 预览版实测](https://github.com/MapleAllen/Aura-Translation/blob/main/docs/dsh-footprint.md#公开-git-预览版)，当前市场版为 `0.1.0-preview.4`，占用可能不同。
-
-| 双架构文件 | 大小 |
-| --- | ---: |
-| GitHub `tar.gz` 压缩包 | **8.13 MB** |
-| 解压后的全部文件 | 21.89 MB |
-
-| 收起设置窗口后留在托盘的进程 | 私有工作集中位数 |
-| --- | ---: |
-| Rust 主进程 | 8.31 MB |
-| 桌面组件合计，含 WebView2 子进程 | **93.50 MB** |
-
-在 Windows 11 x64 上空闲采样 5 次，未计入 Harness 本体。翻译时的峰值和 ARM64 设备上的占用可能不同。
-
-</details>
+`0.1.0-preview.4` 的 Git 压缩包约 **8.13 MB**，包含 x64 和 ARM64 程序。插件只启动匹配 Harness 架构的一份，复用系统 WebView2，不添加独立开机启动项。[查看包体积与历史内存实测](https://github.com/MapleAllen/Aura-Translation/blob/main/docs/dsh-footprint.md#公开-git-预览版)
 
 ## 数据与权限
 
 - **账号和费用**　按 [Harness 用户协议](https://www.deepseek.com/harness/terms-of-use/)，官方模型使用开放平台预充值余额。原文、翻译指令和相关术语会发送至 DeepSeek。请先确认允许自动读取的应用范围。远端服务另有数据处理规则。
-- **模型调用**　插件通过宿主的 [LLM 服务](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/llm/llm/README.zh.md)和[账号提供方](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/llm/llm-deepseek-account/README.zh.md)调用 `deepseek-account / deepseek-flash`，关闭思考，不提供工具。每次请求使用独立的内存会话，仅含待译文本和当前翻译指令，不读写聊天记录。账号、模型或认证不可用时停止，不改用 API Key、其他模型或其他网站。
+- **模型调用**　Aura 不读写聊天记录。若账号、模型或认证不可用，翻译会停止，不会改用 API Key、其他模型或其他网站。
 - **本地数据**　历史默认仅保存手动翻译，可在「隐私与安全」关闭。配置、方案和历史位于 `%APPDATA%\aura-translation-dsh`，诊断日志位于 `%LOCALAPPDATA%\aura-translation-dsh\logs`。
 - **导入方案**　导入独立版的脱敏备份会保留语言、提示词和术语。**原本使用本机模型的方案，导入后也会通过 Harness 账号调用 DeepSeek Flash。** 导入前会提示，新增应用规则默认停用，独立版的配置与凭据不变。
-- **桌面权限**　组件按需使用 Windows 选区、剪贴板、热键、通知和托盘。它通过宿主提供的私有标准输入和输出管道通信，不开放 HTTP 接口。只有插件在宿主内部调用模型。
+- **桌面权限**　Aura 按需使用 Windows 选区、剪贴板、热键、通知和托盘。模型请求由 Harness 发起。
 
 ## 停用与卸载
 

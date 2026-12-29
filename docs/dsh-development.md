@@ -4,6 +4,12 @@
 
 开发包仅用于本机验证。公开安装请查阅[自定义索引](../distribution/dsh/index.json)，索引与仓库里的[开发版本](../plugins/dsh-aura-translation/package.json)可能不同。
 
+## 账号与模型调用
+
+插件通过宿主的 [LLM 服务](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/llm/llm/README.zh.md)和[账号提供方](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/llm/llm-deepseek-account/README.zh.md)调用 `deepseek-account / deepseek-flash`，关闭思考，不提供工具。每次翻译使用独立的内存会话，仅包含待译文本、当前指令和相关术语，不读写聊天记录。测试连接只查询模型目录。
+
+桌面组件通过宿主提供的私有标准输入和输出管道通信，不开放 HTTP 接口。账号、模型或认证不可用时终止请求，不切换账号、模型或接口。协议与进程生命周期见[宿主适配说明](architecture.md#接入另一个宿主)。
+
 ## 直接试用 CI 的三个原始包
 
 已有 `dsh-npm-preview` 产物时，可以跳过本机构建。准备 Windows、Node.js 24 和本仓库源码即可。使用系统自带的 `tar.exe` 读取 ZIP，不用解压、重新组包或登录 npm。
