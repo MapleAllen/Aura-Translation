@@ -2,7 +2,9 @@
 
 [单架构开发版](#单架构开发版) · [公开 Git 预览版](#公开-git-预览版) · [返回首页](../README.md)
 
-以下是 2026 年 12 月 26 日在 Windows 11 x64 上的两次独立测量。开发版只安装 x64 组件，打开双语窗口完成试译。公开版安装包包含两种架构，只打开过设置页。两次的窗口使用情况不同，不能把内存差异归因于安装方式。下文 1 MB 等于 1,000,000 字节。
+下文 1 MB 等于 1,000,000 字节。压缩包大小、安装后的磁盘占用和运行时内存分别统计。
+
+2026 年 12 月 26 日的两次运行测量均在 Windows 11 x64 上完成。单架构开发版打开双语窗口完成试译，双架构 Git 预览版 `0.1.0-preview.2` 只打开过设置页。两次的窗口使用情况不同，不能把内存差异归因于安装方式。
 
 ## 单架构开发版
 
@@ -39,20 +41,24 @@ DSH 从本机预览源获取主包 12,780 字节和 x64 包 4,251,150 字节，�
 
 ## 公开 Git 预览版
 
-[Git 预览版 `0.1.0-preview.2`](https://github.com/MapleAllen/Aura-Translation/tree/ac2cfbb673fe14f6d5c1bfb79d69e1359bf44604) 使用以下分发方式。
-
 ### 一个压缩包，两种 Windows 架构
+
+[DSH Open](https://dshopen.org/zh/plugins/dsh-aura-translation/) 和[项目索引](../distribution/dsh/index.json)中的 `0.1.0-preview.4` 指向同一份 [GitHub 固定提交压缩包](https://codeload.github.com/MapleAllen/Aura-Translation/tar.gz/f10c9ac7983effd5849d8bbffe1a00758d732d5c)。
 
 | 测量对象 | 大小 |
 | --- | ---: |
-| GitHub `tar.gz` 压缩包 | 8.13 MB |
-| 解压后的全部 15 个文件 | 21.89 MB |
+| GitHub `tar.gz` 压缩包 | **8.13 MB** |
+| 解压后的全部 17 个文件 | 21.90 MB |
 
-测量使用 [GitHub 固定提交压缩包](https://codeload.github.com/MapleAllen/Aura-Translation/tar.gz/ac2cfbb673fe14f6d5c1bfb79d69e1359bf44604)。响应正文为 8,133,672 字节，归档中所有普通文件的长度合计 21,891,827 字节。DSH 通过 Git 安装时的传输量和磁盘占用还会受缓存、依赖和文件系统影响。
+压缩包响应正文为 8,134,094 字节，归档中所有普通文件的长度合计 21,899,544 字节。DSH 通过 Git 安装时的传输量和磁盘占用还会受缓存、依赖和文件系统影响。
 
 包内有 x64 和 ARM64 两份 Rust 桌面程序，插件只启动与 Harness 进程架构匹配的一份。界面使用系统 WebView2。上表不含宿主、系统运行时、缓存或用户数据。
 
+作为对照，[旧版 `0.1.0-preview.2` 压缩包](https://codeload.github.com/MapleAllen/Aura-Translation/tar.gz/ac2cfbb673fe14f6d5c1bfb79d69e1359bf44604)为 8,133,672 字节，解压后 15 个文件合计 21,891,827 字节。
+
 ### 收起设置窗口后
+
+以下为 [`0.1.0-preview.2`](https://github.com/MapleAllen/Aura-Translation/tree/ac2cfbb673fe14f6d5c1bfb79d69e1359bf44604) 的历史数据。`0.1.0-preview.4` 只测量了归档，未测量运行时内存。
 
 在 Windows 11 x64 上启动插件，确认设置页已加载后关闭窗口，让组件留在托盘。一次运行中，从第 10 秒起每隔 5 秒读取一次 Windows 进程计数器 `WorkingSetPrivate`，共取 5 个样本。每次先按进程树汇总，再计算各列的中位数。
 

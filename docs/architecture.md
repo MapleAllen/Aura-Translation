@@ -17,14 +17,20 @@
 
 共享库不能依赖 Tauri、Svelte、宿主账号或网络服务。编辑器要求逐行填写术语，原生层继续接受旧配置中没有分隔符的备注。原文只作为独立消息传递，提示词由指令和用户选定的术语组成。
 
+## 平台支持
+
+| 平台 | 独立版支持范围 |
+| --- | --- |
+| Windows x64 | 提供安装包，支持系统托盘、应用管理、划词与可选更新检查。取词能力取决于目标应用的辅助功能接口。 |
+| Windows ARM64 | 支持交叉编译安装包和独立更新通道，尚待真机验收。详见 [Windows 验收记录](windows-ga-verification.md)。 |
+| macOS | 源码包含菜单栏、辅助功能和钥匙串支持，暂无预编译安装包。 |
+| Linux | 源码支持 X11 复制与可选快捷键，Wayland 以手动输入为主，暂无预编译安装包。 |
+
+[DSH 插件](../plugins/dsh-aura-translation/README.md#安装插件)单独分发，支持 Windows x64 和 ARM64。
+
 ## 修改与验证
 
-在仓库根目录执行 `npm ci` 建立本地包链接。修改共享规则时可单独运行以下检查。
-
-```powershell
-cargo test --locked --manifest-path src-tauri/Cargo.toml -p aura-core
-npm test -- ui/lib/translationCore.test.ts ui/lib/dashboard.test.ts
-```
+本地运行和各模块的测试命令见[贡献指南](../CONTRIBUTING.md#验证改动)。
 
 添加 Rust 工作区成员时，同步维护 `scripts/windows-signing.ps1` 的临时打包目录清单，确保 Cargo 能发现每个成员的清单和入口文件。仅在发布流程中制作安装器。
 
