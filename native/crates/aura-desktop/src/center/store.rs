@@ -1,6 +1,6 @@
 //! Profile mutations are serialized by a single owner. Only the editable
 //! fields, service labels and application summaries cross into Rune.
-use super::{PROFILES, rules};
+use super::{PROFILES, archive, preferences, rules};
 use aura_runtime::{
     ConfigState, ProfilesState,
     config::{ApiKeyStorage, AppConfig, Provider},
@@ -126,6 +126,9 @@ pub(super) struct Snapshot {
     pub active: usize,
     pub selected: usize,
     pub warning: Option<&'static str>,
+    pub managed: bool,
+    pub settings: preferences::Settings,
+    pub history: Option<archive::View>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Origin {
@@ -142,6 +145,8 @@ pub(super) enum Change {
     Activate(String),
     Delete(String),
     Apps(rules::Request),
+    History(archive::Action),
+    Setting(preferences::Field, usize),
 }
 pub(super) type Outcome = Result<Snapshot, &'static str>;
 
@@ -151,6 +156,29 @@ pub(super) struct Book {
     version: Option<SettingsVersion>,
     revision: u64,
     catalog: rules::Catalog,
+    archive: Option<archive::Archive>,
+}
+pub(super) fn service_label(provider: &Provider, model: &str) -> String {
+    let name = match provider {
+        Provider::DeepSeek => "DeepSeek",
+        Provider::OpenRouter => "OpenRouter",
+        Provider::Compatible => "OpenAI Compatible",
+        Provider::Ollama => "Ollama",
+        Provider::Mcp => "MCP",
+        #[cfg(feature = "dsh-companion")]
+        Provider::Host => "DeepSeek Harness",
+    };
+    if model.is_empty()
+        || model.len() > 128
+        || model.chars().any(char::is_control)
+        || model.contains(['?', '#', '@', '\\'])
+        || model.contains("://")
+        || model.starts_with("stdio:")
+    {
+        name.into()
+    } else {
+        format!("{name} · {model}")
+    }
 }
 impl Book {
     fn new(
@@ -165,6 +193,7 @@ impl Book {
         };
         Self {
             catalog,
+            archive: None,
             config: Arc::new(RwLock::new(config)),
             profiles: Arc::new(RwLock::new(profiles)),
             version,
@@ -184,7 +213,20 @@ impl Book {
             store.profiles.push(p);
         }
         store.active_profile_id = store.profiles[0].id.clone();
-        Self::new(config, store, None)
+        let archive = archive::Archive::examples(&store);
+        let mut book = Self::new(config, store, None);
+        book.archive = Some(archive);
+        book
+    }
+    pub fn management() -> Result<Self, String> {
+        let mut book = Self::open()?;
+        book.archive = Some(archive::Archive::default());
+        Ok(book)
+    }
+    pub fn forget_history(&mut self) {
+        if self.version.is_some() && self.archive.is_some() {
+            self.archive = Some(archive::Archive::default());
+        }
     }
     // The caller claims the native instance lock and binds NativeDev before
     // opening storage. Never initialize over a broken or orphaned profile file.
@@ -268,20 +310,7 @@ impl Book {
                 service: if self.version.is_none() {
                     "DeepSeek Harness · DeepSeek Flash".into()
                 } else {
-                    let name = match p.provider {
-                        Provider::DeepSeek => "DeepSeek",
-                        Provider::OpenRouter => "OpenRouter",
-                        Provider::Compatible => "OpenAI Compatible",
-                        Provider::Ollama => "Ollama",
-                        Provider::Mcp => "MCP",
-                        #[cfg(feature = "dsh-companion")]
-                        Provider::Host => "DeepSeek Harness",
-                    };
-                    if p.model.is_empty() {
-                        name.into()
-                    } else {
-                        format!("{name} · {}", p.model)
-                    }
+                    service_label(&p.provider, &p.model)
                 },
                 bound: config.desktop.rules.values().any(|r| r.profile == p.id),
                 blocked: self.version.is_some()
@@ -291,6 +320,9 @@ impl Book {
             .collect();
         Snapshot {
             entries,
+            settings: preferences::Settings::read(&config),
+            managed: self.version.is_some() && self.archive.is_some(),
+            history: None,
             rules: self
                 .catalog
                 .summary(&config.desktop, config.aura_mode_enabled),
@@ -370,17 +402,48 @@ impl Book {
         snapshot.warning = warning;
         Ok(snapshot)
     }
-    pub fn apply(&mut self, change: Change) -> Outcome {
-        if let Change::Apps(request) = change {
-            return self.apps(request);
+    fn setting(&mut self, field: preferences::Field, index: usize) -> Outcome {
+        if self.archive.is_none() || self.version.is_none() {
+            return Err(CHANGED);
         }
+        self.check_revision()?;
+        let mut updated = self.config.read().unwrap().clone();
+        field.apply(index, &mut updated)?;
+        self.check_revision()?;
+        // Never compact history as a side effect of a preference write.
+        aura_runtime::persist_global_config_change(&self.config, &mut self.revision, |current| {
+            *current = updated
+        })
+        .map_err(|_| "无法保存设置，已保留原值。")?;
+        self.forget_history();
+        let warning = self.advance_revision();
+        let mut snapshot = self.snapshot();
+        snapshot.warning = warning;
+        Ok(snapshot)
+    }
+    fn history(&mut self, action: archive::Action) -> Outcome {
+        self.check_revision()?;
+        let history = self.archive.as_mut().ok_or(archive::UNAVAILABLE)?.apply(
+            action,
+            &self.config.read().unwrap(),
+            &self.profiles.read().unwrap(),
+        )?;
+        let mut snapshot = self.snapshot();
+        snapshot.history = Some(history);
+        Ok(snapshot)
+    }
+    pub fn apply(&mut self, change: Change) -> Outcome {
+        let id = match change {
+            Change::Apps(request) => return self.apps(request),
+            Change::Setting(field, index) => return self.setting(field, index),
+            Change::History(action) => return self.history(action),
+            Change::Save { ref base, .. }
+            | Change::Activate(ref base)
+            | Change::Delete(ref base) => base,
+        };
         let current = self.config.read().unwrap().clone();
         let mut config = current.clone();
         let mut next = self.profiles.read().unwrap().snapshot();
-        let id = match &change {
-            Change::Save { base, .. } | Change::Activate(base) | Change::Delete(base) => base,
-            Change::Apps(_) => unreachable!(),
-        };
         let mut selected = next
             .profiles
             .iter()
@@ -388,7 +451,7 @@ impl Book {
             .ok_or(MISSING)?;
         let deleting = matches!(change, Change::Delete(_));
         match change {
-            Change::Apps(_) => unreachable!(),
+            Change::Apps(_) | Change::History(_) | Change::Setting(..) => unreachable!(),
             Change::Save { origin, fields, .. } => {
                 let create = origin != Origin::Existing;
                 fields.validate()?;

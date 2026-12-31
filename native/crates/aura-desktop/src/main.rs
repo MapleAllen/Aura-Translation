@@ -202,15 +202,18 @@ mod i18n;
 
 fn main() -> Result<(), String> {
     // Management windows run without desktop triggers or translation services.
-    // Only --profiles binds development storage. A companion must handshake first.
+    // Only explicit development modes bind storage. A companion must handshake first.
     #[cfg(feature = "standalone")]
     match std::env::args_os()
         .nth(1)
         .as_deref()
         .and_then(std::ffi::OsStr::to_str)
     {
-        Some("--center-preview") => return center::run(std::env::args().skip(2), false),
-        Some("--profiles") => return center::run(std::env::args().skip(2), true),
+        Some("--center-preview") => {
+            return center::run(std::env::args().skip(2), center::Mode::Preview);
+        }
+        Some("--profiles") => return center::run(std::env::args().skip(2), center::Mode::Profiles),
+        Some("--manage") => return center::run(std::env::args().skip(2), center::Mode::Manage),
         _ => {}
     }
     #[cfg(all(debug_assertions, feature = "standalone"))]

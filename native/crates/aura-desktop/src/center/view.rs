@@ -160,10 +160,10 @@ fn footer(s: &Center, p: &Style) -> El {
             )
             .child(gap())
             .child(label(
-                if s.page == Page::Apps {
-                    "Ctrl+F"
-                } else {
-                    "Ctrl+N  /  Ctrl+S"
+                match s.page {
+                    Page::Apps | Page::History => "Ctrl+F",
+                    Page::Profiles => "Ctrl+N  /  Ctrl+S",
+                    _ => "Ctrl+2–5",
                 },
                 12.,
                 450.,
@@ -215,7 +215,8 @@ pub(super) fn render(s: &Center, cx: &mut Cx<Center>) -> El {
         Page::Overview => overview::body(s, &p),
         Page::Profiles => pages::profiles(s, &p),
         Page::Apps => apps::body(s, &p),
-        Page::History => pages::history(s, &p),
+        Page::History => history::body(s, &p),
+        Page::Settings if s.managed => preferences::body(s, &p),
         Page::Settings => pages::settings(s, &p),
     };
     let mut root = row()

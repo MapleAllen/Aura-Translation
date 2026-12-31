@@ -19,6 +19,8 @@ pub(super) enum Next {
     Copy,
     Close,
     Apps(Option<rules::Edit>),
+    History(archive::Action),
+    Setting(preferences::Field),
 }
 
 pub(super) struct Draft {
@@ -136,6 +138,7 @@ impl Center {
                     || self.draft.terms.is_composing()
             }
             Page::Apps => self.search.is_composing(),
+            Page::History => self.recent.query.is_composing(),
             _ => false,
         }
     }
@@ -221,21 +224,35 @@ impl Center {
                 tx.focus("profile-name", true);
             }
             Next::Page(page) => {
+                if self.page == Page::History {
+                    self.recent = history::Recent::default();
+                    if let Source::Development(send) = &self.source {
+                        let _ = send.send(Some(Change::History(archive::Action::Leave)));
+                    }
+                }
                 self.page = page;
+                if page == Page::History {
+                    self.history_action(archive::Action::Open, tx);
+                }
                 tx.focus(page.id(), tx.focus_visible());
             }
             Next::Close => tx.close_window(),
-            Next::Apps(_) => unreachable!("app actions have no profile draft"),
+            Next::Apps(_) | Next::History(_) | Next::Setting(_) => {
+                unreachable!("management actions have no profile draft")
+            }
         }
         tx.instant();
     }
-    pub(super) fn reset_examples(&mut self) {
+    pub(super) fn reset_examples(&mut self, tx: &mut Tx) {
         if self.persistent() {
             return;
         }
         let mut fresh = Self::new_examples(self.appearance);
         fresh.page = self.page;
         *self = fresh;
+        if self.page == Page::History {
+            self.history_action(archive::Action::Open, tx);
+        }
     }
     pub(super) fn new_examples(appearance: Appearance) -> Self {
         let book = Book::examples(appearance.english);
@@ -332,6 +349,26 @@ impl Center {
         };
         if let Next::Apps(edit) = next {
             self.apps_saved(edit, result, tx);
+            return;
+        }
+        if let Next::History(action) = next {
+            self.history_updated(action, result, tx);
+            return;
+        }
+        if let Next::Setting(f) = next {
+            match result {
+                Ok(data) => {
+                    self.entries = data.entries;
+                    self.state.rules = data.rules;
+                    self.settings = data.settings;
+                    self.notice = Some(
+                        data.warning
+                            .map_or(("设置已保存", false), |warning| (warning, true)),
+                    );
+                }
+                Err(error) => self.notice = Some((error, true)),
+            }
+            tx.focus(f.anchor(), tx.focus_visible());
             return;
         }
         match result {

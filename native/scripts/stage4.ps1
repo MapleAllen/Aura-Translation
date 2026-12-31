@@ -1,7 +1,7 @@
 #Requires -Version 7.2
 [CmdletBinding()]
 param(
-    [ValidateSet('Test','Manual','Profiles')][string]$Step='Manual',
+    [ValidateSet('Test','Manual','Profiles','Manage')][string]$Step='Manual',
     [ValidateSet('Dark','Light','System')][string]$Theme='Dark',
     [ValidateSet('zh-CN','en')][string]$Language='zh-CN'
 )
@@ -45,12 +45,12 @@ try {
     foreach($key in 'TEMP','TMP'){
         $info.Environment[$key]=(New-Item -ItemType Directory -Path "$dir/env/$key").FullName
     }
-    if($Step -eq 'Profiles'){
+    if($Step -in 'Profiles','Manage'){
         foreach($key in 'APPDATA','LOCALAPPDATA','USERPROFILE'){
             $info.Environment[$key]=[Environment]::GetEnvironmentVariable($key)
         }
-        $info.ArgumentList.Add('--profiles')
-        Write-Host '[2/2] 打开原生开发版方案与应用管理。配置目录：%APPDATA%\aura-translation-native-dev。'
+        $info.ArgumentList.Add("--$($Step.ToLowerInvariant())")
+        Write-Host '[2/2] 打开原生开发版管理窗口。配置目录：%APPDATA%\aura-translation-native-dev。'
     }else{
         foreach($key in 'APPDATA','LOCALAPPDATA','USERPROFILE'){
             $info.Environment[$key]=(New-Item -ItemType Directory -Path "$dir/env/$key").FullName
@@ -69,18 +69,21 @@ try {
             if($start.IsCompletedSuccessfully -and $start.Result -like '*already running*'){
                 throw '另一原生开发版正在运行，请先从其托盘退出或关闭方案窗口。'
             }
-            if($Step -eq 'Profiles'){
+            if($Step -in 'Profiles','Manage'){
                 if($start.IsCompletedSuccessfully -and $start.Result -like '*settings and active profile disagree*'){
                     throw '原生开发版的配置与当前方案不一致。为避免覆盖设置，已停止打开。请检查 config.json 和 profiles.json。'
                 }
-                throw '方案管理未能打开，请检查原生开发目录的配置、方案文件及访问权限。'
+                throw '管理窗口未能打开，请检查原生开发目录的配置、方案文件及访问权限。'
             }
             throw '管理中心未能正常启动。'
         }
         $drain=$child.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
-        if($Step -eq 'Profiles'){
+        if($Step -in 'Profiles','Manage'){
             Write-Host "方案管理已就绪（PID $($child.Id)）。Ctrl+2 方案与术语库，Ctrl+3 应用管理。Ctrl+N 新建，Ctrl+S 保存。"
             Write-Host '方案名称、提示词、术语及应用规则路径以明文保存。应用页点刷新才识别当前可见应用。'
+            if($Step -eq 'Manage'){
+                Write-Host 'Ctrl+4 读取开发版历史，Ctrl+5 设置。历史可能包含明文原文及译文。复制译文会写入系统剪贴板。'
+            }
             Write-Host '启用后下次启动原生开发版翻译时生效。此窗口不运行桌面监听或翻译服务。'
         }else{
             Write-Host "管理中心已就绪（PID $($child.Id)）。仅使用示例数据，不连接账号、不读取选区，也不监听剪贴板。"

@@ -175,6 +175,68 @@ impl TranslationHistoryStore {
             .collect()
     }
 
+    /// Build a read-only management view. Unlike set_policy, opening a page
+    /// must never compact the backing file. A new view is loaded for each visit.
+    pub fn review(&mut self, prefs: &crate::desktop::Preferences) -> Result<(), String> {
+        if self.load_error.is_some() {
+            return Err("无法加载近期翻译记录。".into());
+        }
+        self.recording = prefs.records(false);
+        (self.keep, self.days) = if self.recording {
+            (prefs.keep.clamp(1, 100), prefs.days)
+        } else {
+            (usize::MAX, 0)
+        };
+        Ok(())
+    }
+
+    /// Delete exactly the reviewed record, or the complete reviewed file on
+    /// explicit confirmation. Retention-hidden rows survive a single deletion.
+    /// Recheck the entire file, including other entries, before every replace.
+    pub fn remove_reviewed(&mut self, id: Option<&str>) -> Result<(), String> {
+        const STALE: &str = "记录或配置已变更，请取消后重试。";
+        if self.load_error.is_some() {
+            return Err(STALE.into());
+        }
+        if let Some(id) = id {
+            if id.trim().is_empty()
+                || self.entries.iter().filter(|e| e.id == id).count() != 1
+                || self.for_replay(id).is_none()
+            {
+                return Err(STALE.into());
+            }
+        }
+        let remaining: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|e| id.is_some_and(|id| e.id != id))
+            .collect();
+        if let Some(path) = &self.path {
+            let mut changed = false;
+            crate::config::write_json_checked(path, &remaining, || {
+                if read_json::<Vec<TranslationHistoryEntry>>(path)
+                    .ok()
+                    .flatten()
+                    .as_ref()
+                    != Some(&self.entries)
+                {
+                    changed = true;
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                Ok(())
+            })
+            .map_err(|_| {
+                if changed {
+                    STALE
+                } else {
+                    "无法更新历史记录。"
+                }
+            })?;
+        }
+        self.entries.retain(|e| id.is_some_and(|id| e.id != id));
+        Ok(())
+    }
+
     pub fn record_success(
         &mut self,
         source_text: &str,
@@ -357,6 +419,50 @@ mod tests {
         config.recipe.args = vec!["a.js".into(), "--private=synthetic".into()];
         config.recipe.env_name = "FIXTURE_CREDENTIAL".into();
         config
+    }
+
+    #[test]
+    fn reviewing_does_not_prune_and_deleting_one_preserves_hidden_rows() {
+        let fixture = HistoryFixture::new();
+        let mut store = fixture.load();
+        record_sample(&mut store, 1).unwrap();
+        record_sample(&mut store, 2).unwrap();
+        let before = fs::read(&fixture.path).unwrap();
+        let mut prefs = crate::desktop::Preferences {
+            keep: 1,
+            ..Default::default()
+        };
+        store.review(&prefs).unwrap();
+        assert_eq!(store.list().len(), 1);
+        assert_eq!(fs::read(&fixture.path).unwrap(), before);
+        let id = store.list()[0].id.clone();
+        store.remove_reviewed(Some(&id)).unwrap();
+        assert_eq!(fixture.load().list()[0].source_text, "source 1");
+        prefs.history = "none".into();
+        store.review(&prefs).unwrap();
+        assert_eq!(store.list().len(), 1);
+        store.remove_reviewed(None).unwrap();
+        assert!(fixture.load().list().is_empty());
+    }
+
+    #[test]
+    fn reviewed_deletion_never_erases_an_unseen_write_or_an_ambiguous_id() {
+        let fixture = HistoryFixture::new();
+        let mut store = fixture.load();
+        record_sample(&mut store, 1).unwrap();
+        let entry = store.list().pop().unwrap();
+        let mut other = fixture.load();
+        record_sample(&mut other, 2).unwrap();
+        let before = fs::read(&fixture.path).unwrap();
+        assert!(store.remove_reviewed(Some(&entry.id)).is_err());
+        assert!(store.remove_reviewed(None).is_err());
+        assert_eq!(fs::read(&fixture.path).unwrap(), before);
+        write_json(&fixture.path, &[&entry, &entry]).unwrap();
+        assert!(fixture.load().remove_reviewed(Some(&entry.id)).is_err());
+        assert_eq!(fixture.load().list().len(), 2);
+        fs::remove_file(&fixture.path).unwrap();
+        assert!(store.remove_reviewed(None).is_err());
+        assert!(!fixture.path.exists());
     }
 
     #[test]

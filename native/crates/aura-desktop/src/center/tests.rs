@@ -1,5 +1,6 @@
 use super::*;
 use rune::{Env, Ime, Mods, Runtime};
+mod history_flow;
 mod management;
 
 fn window(size: (f32, f32), theme: Theme, english: bool) -> Runtime<Center> {

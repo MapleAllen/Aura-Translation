@@ -2,7 +2,7 @@
 use super::{controls::*, icons::*, style::*, *};
 use rune::{Align, El, col, el, icon, row, text_input};
 
-fn index(p: &Style, entries: El, heading: &str) -> El {
+pub(super) fn index(p: &Style, entries: El, heading: &str) -> El {
     col()
         .w(if p.compact { 202. } else { 246. })
         .h_full()
@@ -13,7 +13,7 @@ fn index(p: &Style, entries: El, heading: &str) -> El {
         .child(row().px(10.).child(label(heading, 13., 550., p.dim)))
         .child(entries)
 }
-fn item(
+pub(super) fn item(
     p: &Style,
     key: String,
     name: &str,
@@ -32,7 +32,7 @@ fn item(
         b
     }
 }
-fn detail(p: &Style) -> El {
+pub(super) fn detail(p: &Style) -> El {
     col().w(0.).grow(1.).h_full().px(p.inset).py(22.).gap(14.)
 }
 pub(super) fn profiles(s: &Center, p: &Style) -> El {
@@ -116,71 +116,6 @@ pub(super) fn app_search(s: &Center, p: &Style) -> El {
         .focus_within_ring(1.5, 0., p.accent)
         .child(icon(&SEARCH, 16.).color(p.dim))
         .child(search)
-}
-
-pub(super) fn history(s: &Center, p: &Style) -> El {
-    let mut entries = scroll("history-index").gap(4.);
-    for (i, v) in PROFILES.iter().enumerate() {
-        let selected = i == s.history;
-        entries = entries.child(
-            item(
-                p,
-                format!("record-{i}"),
-                &format!("{} {}", v.original, s.tr(v.name)),
-                selected,
-                move |s, _| s.history = i,
-            )
-            .h(68.)
-            .help(v.original)
-            .child(
-                col()
-                    .w_full()
-                    .gap(6.)
-                    .child(
-                        label(
-                            v.original,
-                            14.,
-                            500.,
-                            if selected { p.active_ink } else { p.ink },
-                        )
-                        .w_full()
-                        .truncate(),
-                    )
-                    .child(label(s.tr(v.name), 12., 400., p.dim)),
-            ),
-        );
-    }
-    let v = &PROFILES[s.history];
-    let mut body = scroll("entry-body").gap(12.);
-    for (name, passage) in [("原文", v.original), ("译文", v.result)] {
-        body = body
-            .child(label(s.tr(name), 13., 550., p.subtle))
-            .child(
-                label(passage, 16., 400., p.ink)
-                    .w_full()
-                    .wrap()
-                    .selection_color(p.selection)
-                    .selectable(true),
-            )
-            .child(el().h(12.));
-    }
-    row()
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .child(index(p, entries, s.tr("近期翻译")))
-        .child(
-            detail(p)
-                .child(label(s.direction(v), 18., 650., p.ink))
-                .child(label(
-                    format!("{}  ·  DeepSeek Flash", s.tr(v.name)),
-                    13.,
-                    450.,
-                    p.dim,
-                ))
-                .child(line(p))
-                .child(body),
-        )
 }
 
 pub(super) fn settings(s: &Center, p: &Style) -> El {

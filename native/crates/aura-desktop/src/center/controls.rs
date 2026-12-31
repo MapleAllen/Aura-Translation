@@ -115,6 +115,7 @@ pub(super) fn selector(s: &Center, p: &Style, menu: Menu, value: &str) -> El {
 }
 pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
     let trigger_names;
+    let options;
     let names: Vec<&str> = match menu {
         Menu::Theme => Theme::ALL.map(|v| s.tr(v.label())).to_vec(),
         Menu::Pause => PAUSES.map(|v| s.tr(v)).to_vec(),
@@ -122,6 +123,15 @@ pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
         Menu::Shortcut => KEYS.map(|v| s.tr(v)).to_vec(),
         Menu::Profile => s.entries.iter().map(|v| v.fields.name.as_str()).collect(),
         Menu::Filter => apps::FILTERS.map(|label| s.tr(label)).to_vec(),
+        Menu::RecordStatus => history::STATUS.map(|v| s.tr(v)).to_vec(),
+        Menu::Setting(_) | Menu::LanguagePair => {
+            options = if let Menu::Setting(f) = menu {
+                f.options(s)
+            } else {
+                s.history_pairs()
+            };
+            options.iter().map(String::as_str).collect()
+        }
         Menu::Trigger(_) => {
             trigger_names = s.trigger_names();
             trigger_names.iter().map(String::as_str).collect()
@@ -142,7 +152,7 @@ pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
         .anchored(menu.anchor(), Side::Bottom, Align::End, 5.)
         .w(match menu {
             Menu::Profile | Menu::Binding(_) => 328.,
-            Menu::Selection | Menu::Trigger(_) => 238.,
+            Menu::Selection | Menu::Trigger(_) | Menu::Setting(_) | Menu::LanguagePair => 238.,
             _ => 184.,
         })
         .fill(p.popup)
@@ -230,6 +240,11 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
             "正式启用后，Aura 会自动读取允许应用中的复制内容并交给对应方案翻译。此次预览仅模拟开关。",
             Some("确认启用"),
         ),
+        Dialog::Help if s.managed => (
+            "键盘操作",
+            "Ctrl + 2　翻译方案\nCtrl + 3　应用管理\nCtrl + 4　历史记录\nCtrl + 5　设置\nCtrl + F　搜索应用或历史\nCtrl + N　新建方案\nCtrl + S　保存方案\nEsc　关闭菜单或对话框",
+            None,
+        ),
         Dialog::Help if s.persistent() => (
             "键盘操作",
             "Ctrl + 2　翻译方案\nCtrl + 3　应用管理\nCtrl + F　搜索应用\nCtrl + N　新建方案\nCtrl + S　保存方案\nTab / Shift + Tab　移动焦点\nEsc　关闭菜单或对话框",
@@ -246,6 +261,24 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
             Some("还原示例"),
         ),
         Dialog::Sample => ("浮窗预览", "", None),
+        Dialog::Setting(f, i) => (f.label(), f.explanation(i), Some("确认更改")),
+        Dialog::History(archive::Action::Inspect(_)) => {
+            ("核对目的地", "仅核对目的地和本机策略，未发送原文。", None)
+        }
+        Dialog::History(archive::Action::Delete(_)) => {
+            ("删除这条记录？", "删除后无法撤销。", Some("确认删除"))
+        }
+        Dialog::History(archive::Action::Clear) => (
+            "清空历史",
+            "将永久删除全部历史，包括搜索结果以外和已隐藏的记录。",
+            Some("确认清空全部"),
+        ),
+        Dialog::History(archive::Action::Repair) => (
+            "修复历史记录",
+            "将备份损坏的历史文件并重建空列表。备份可能包含私人文本，请妥善保管。",
+            Some("修复历史记录"),
+        ),
+        Dialog::History(_) => unreachable!("only destructive history actions require confirmation"),
         Dialog::Rule(edit) => (
             "保存应用规则？",
             match edit {
@@ -336,6 +369,19 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
         if let Dialog::Rule(edit) = dialog {
             box_ = box_.child(apps::confirmation(s, p, edit));
         }
+        if let Dialog::Setting(f, i) = dialog {
+            box_ = box_.child(label(&f.options(s)[i], 15., 550., p.accent).w_full().wrap());
+        }
+        if let Dialog::History(archive::Action::Inspect(i)) = dialog {
+            box_ = box_.child(history::destinations(s, p, i));
+        }
+        if let Dialog::History(archive::Action::Delete(i)) = dialog {
+            box_ = box_.child(
+                label(&s.recent.view.records[i].source, 14., 500., p.ink)
+                    .w_full()
+                    .truncate(),
+            );
+        }
         if matches!(dialog, Dialog::Delete | Dialog::Activate) {
             let entry = &s.entries[s.browsing];
             box_ = box_.child(label(&entry.fields.name, 15., 500., p.ink).w_full().wrap());
@@ -400,12 +446,14 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
             match dialog {
                 Dialog::Clipboard => s.state.clipboard = true,
                 Dialog::Reset => {
-                    s.reset_examples();
+                    s.reset_examples(tx);
                     tx.focus("reset", false);
                     return;
                 }
                 Dialog::Delete | Dialog::Activate => return s.confirm_profile(dialog, tx),
                 Dialog::Rule(edit) => return s.apply_rule(edit, tx),
+                Dialog::History(action) => return s.history_action(action, tx),
+                Dialog::Setting(f, i) => return s.commit_setting(f, i, tx),
                 Dialog::Unsaved(Next::Close) if !s.persistent() => {
                     return s.discard(Next::Close, tx);
                 }

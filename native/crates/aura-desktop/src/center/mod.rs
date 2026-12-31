@@ -1,11 +1,14 @@
 //! The five-page preview is in memory. The explicit profile editor binds the
 //! development store separately and never starts translation or desktop events.
 mod apps;
+mod archive;
 mod controls;
 mod edit;
+mod history;
 mod icons;
 mod overview;
 mod pages;
+mod preferences;
 mod profile_view;
 mod rules;
 mod store;
@@ -122,6 +125,9 @@ enum Menu {
     Filter,
     Trigger(usize),
     Binding(usize),
+    Setting(preferences::Field),
+    RecordStatus,
+    LanguagePair,
 }
 impl Menu {
     fn anchor(self) -> String {
@@ -136,6 +142,9 @@ impl Menu {
             Self::Filter => "app-filter",
             Self::Trigger(i) => return format!("trigger-{i}"),
             Self::Binding(i) => return format!("binding-{i}"),
+            Self::Setting(f) => return f.anchor(),
+            Self::RecordStatus => "history-status",
+            Self::LanguagePair => "history-pair",
         }
         .into()
     }
@@ -151,6 +160,9 @@ impl Menu {
             Self::Filter => "筛选应用",
             Self::Trigger(_) => "应用划词方式",
             Self::Binding(_) => "应用翻译方案",
+            Self::Setting(f) => f.label(),
+            Self::RecordStatus => "状态",
+            Self::LanguagePair => "语言对",
         }
     }
 }
@@ -164,6 +176,8 @@ enum Dialog {
     Delete,
     Activate,
     Rule(rules::Edit),
+    Setting(preferences::Field, usize),
+    History(archive::Action),
 }
 impl Dialog {
     fn anchor(self) -> &'static str {
@@ -176,6 +190,11 @@ impl Dialog {
             Self::Delete => "delete",
             Self::Activate => "activate",
             Self::Rule(_) => "search",
+            Self::Setting(..) => "settings",
+            Self::History(archive::Action::Delete(_)) => "delete-record",
+            Self::History(archive::Action::Repair) => "repair-history",
+            Self::History(archive::Action::Inspect(_)) => "inspect-record",
+            Self::History(_) => "clear-history",
         }
     }
 }
@@ -317,6 +336,9 @@ struct Center {
     saving: Option<Next>,
     notice: Option<(&'static str, bool)>,
     history: usize,
+    recent: history::Recent,
+    managed: bool,
+    settings: preferences::Settings,
     search: TextEdit,
     filter: usize,
 }
@@ -344,6 +366,9 @@ impl Center {
             saving: None,
             notice: None,
             history: 0,
+            recent: history::Recent::default(),
+            managed: data.managed,
+            settings: data.settings,
             search: TextEdit::default(),
             filter: 0,
         }
@@ -358,9 +383,6 @@ impl Center {
             key,
         )
     }
-    fn direction(&self, p: &Profile) -> String {
-        format!("{}  →  {}", self.lang(p.from), self.lang(p.to))
-    }
     fn go(&mut self, page: Page, tx: &mut Tx) {
         if self.layer.is_some() || !self.has_page(page) || self.page == page {
             return;
@@ -368,7 +390,9 @@ impl Center {
         self.leave(Next::Page(page), tx)
     }
     fn has_page(&self, page: Page) -> bool {
-        !self.persistent() || matches!(page, Page::Profiles | Page::Apps)
+        !self.persistent()
+            || matches!(page, Page::Profiles | Page::Apps)
+            || self.managed && matches!(page, Page::History | Page::Settings)
     }
     fn open_menu(&mut self, menu: Menu, tx: &mut Tx) {
         if self.composing() || self.saving.is_some() {
@@ -396,6 +420,7 @@ impl Center {
                 match layer {
                     Layer::Menu(m) => m.anchor(),
                     Layer::Dialog(Dialog::Rule(edit)) => edit.anchor(),
+                    Layer::Dialog(Dialog::Setting(f, _)) => f.anchor(),
                     Layer::Dialog(d) => d.anchor().into(),
                 },
                 tx.focus_visible(),
@@ -415,6 +440,9 @@ impl Center {
                 .iter()
                 .position(|(code, _)| *code == self.draft.language(menu)),
             Menu::Filter => Some(self.filter),
+            Menu::Setting(f) => self.settings.selected(f),
+            Menu::RecordStatus => Some(self.recent.status),
+            Menu::LanguagePair => Some(self.recent.pair),
             Menu::Trigger(i) => rules::TRIGGERS
                 .iter()
                 .position(|&key| key == self.state.rules.items[i].rule.trigger),
@@ -458,6 +486,15 @@ impl Center {
             Menu::Selection => self.state.selection = index,
             Menu::Shortcut => self.state.shortcut = index,
             Menu::Theme => self.appearance.theme = Theme::ALL[index],
+            Menu::Setting(f) => self.change_setting(f, index, tx),
+            Menu::RecordStatus | Menu::LanguagePair => {
+                if menu == Menu::RecordStatus {
+                    self.recent.status = index;
+                } else {
+                    self.recent.pair = index;
+                }
+                self.filter_history(tx);
+            }
             Menu::Filter => {
                 self.filter = index;
                 tx.scroll_to("app-list", 0., 0.);
@@ -504,6 +541,18 @@ impl Center {
             tx.focus("search", true);
             return true;
         }
+        if self.page == Page::History {
+            if event.is_command('f') {
+                tx.focus("history-search", true);
+                return true;
+            }
+            if event.key == Key::Escape && !self.recent.query.text.is_empty() {
+                self.recent.query = TextEdit::default();
+                self.filter_history(tx);
+                tx.focus("history-search", false);
+                return true;
+            }
+        }
         if event.key == Key::Escape && self.page == Page::Apps && !self.search.text.is_empty() {
             self.search = TextEdit::default();
             tx.focus("search", false);
@@ -520,7 +569,9 @@ fn application(appearance: Appearance) -> App<Center> {
     build(Center::new_examples(appearance))
 }
 fn build(center: Center) -> App<Center> {
-    let title = if center.persistent() {
+    let title = if center.managed {
+        "Aura Translation · Management (Native Dev)"
+    } else if center.persistent() {
         "Aura Translation · Profiles & Apps (Native Dev)"
     } else {
         "Aura Translation · Preview"
@@ -537,14 +588,24 @@ fn build(center: Center) -> App<Center> {
         .on_ready(|_| eprintln!("AURA_CENTER_READY"))
 }
 #[cfg(feature = "standalone")]
-pub fn run(args: impl Iterator<Item = String>, persistent: bool) -> Result<(), String> {
+pub enum Mode {
+    Preview,
+    Profiles,
+    Manage,
+}
+#[cfg(feature = "standalone")]
+pub fn run(args: impl Iterator<Item = String>, mode: Mode) -> Result<(), String> {
     let appearance = Appearance::parse(args)?;
     rune::set_app_icon(MARK)?;
     rune::orderly_exit();
-    if persistent {
+    if !matches!(mode, Mode::Preview) {
         let _lock = crate::Instance::claim()?;
         aura_runtime::RuntimeScope::NativeDev.bind()?;
-        let mut book = store::Book::open()?;
+        let mut book = if matches!(mode, Mode::Manage) {
+            store::Book::management()?
+        } else {
+            store::Book::open()?
+        };
         let (send, rx) = std::sync::mpsc::channel();
         let app = build(Center::new(
             appearance,
@@ -553,9 +614,13 @@ pub fn run(args: impl Iterator<Item = String>, persistent: bool) -> Result<(), S
         ));
         let handle = app.handle();
         let worker = std::thread::Builder::new()
-            .name("aura-profiles".into())
+            .name("aura-management".into())
             .spawn(move || {
                 while let Ok(Some(change)) = rx.recv() {
+                    if matches!(change, store::Change::History(archive::Action::Leave)) {
+                        book.forget_history();
+                        continue;
+                    }
                     let result = book.apply(change);
                     handle.update(move |s, tx| s.saved(result, tx));
                 }
