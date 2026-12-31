@@ -6,7 +6,7 @@ pub(crate) mod benchmark;
 mod tests;
 mod view;
 
-use crate::{Event, Preferences, service::Buffer};
+use crate::{Event, Preferences, i18n::LANGUAGES, service::Buffer};
 pub(crate) use aura_runtime::history::TranslationHistoryEntry as Entry;
 use aura_runtime::{
     ReplayDestination,
@@ -26,19 +26,6 @@ use std::{
 
 const MIN: (f32, f32) = (670., 452.);
 const INITIAL: (f32, f32) = (920., 578.);
-const LANGUAGES: [(&str, &str); 11] = [
-    ("auto", "自动检测"),
-    ("Chinese", "中文"),
-    ("English", "英语"),
-    ("Japanese", "日语"),
-    ("Korean", "韩语"),
-    ("French", "法语"),
-    ("German", "德语"),
-    ("Spanish", "西班牙语"),
-    ("Russian", "俄语"),
-    ("Arabic", "阿拉伯语"),
-    ("Portuguese", "葡萄牙语"),
-];
 
 #[derive(Clone)]
 pub struct Choice {

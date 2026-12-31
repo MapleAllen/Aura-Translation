@@ -3,6 +3,22 @@
 use aura_runtime::i18n as catalog;
 pub use aura_runtime::i18n::{message as system_message, text};
 
+// Shared by profile editing and per-translation overrides. The first entry is
+// source-only, as in packages/translation-core.
+pub(crate) const LANGUAGES: [(&str, &str); 11] = [
+    ("auto", "自动检测"),
+    ("Chinese", "中文"),
+    ("English", "英语"),
+    ("Japanese", "日语"),
+    ("Korean", "韩语"),
+    ("French", "法语"),
+    ("German", "德语"),
+    ("Spanish", "西班牙语"),
+    ("Russian", "俄语"),
+    ("Arabic", "阿拉伯语"),
+    ("Portuguese", "葡萄牙语"),
+];
+
 #[cfg(test)]
 use catalog::Catalog;
 #[cfg(test)]

@@ -1,7 +1,7 @@
 #Requires -Version 7.2
 [CmdletBinding()]
 param(
-    [ValidateSet('Test','Manual')][string]$Step='Manual',
+    [ValidateSet('Test','Manual','Profiles')][string]$Step='Manual',
     [ValidateSet('Dark','Light','System')][string]$Theme='Dark',
     [ValidateSet('zh-CN','en')][string]$Language='zh-CN'
 )
@@ -17,7 +17,7 @@ foreach($key in 'PATH','LIB','INCLUDE','CARGO_PROFILE_DEV_DEBUG','CARGO_BUILD_JO
     $old[$key]=[Environment]::GetEnvironmentVariable($key)
 }
 Push-Location $native
-$preparing=$Step -eq 'Manual'
+$preparing=$Step -ne 'Test'
 try {
     if(Test-Path "$root/artifacts/sdk/Use-AuraWindowsToolchain.ps1"){& "$root/artifacts/sdk/Use-AuraWindowsToolchain.ps1"}
     $env:CARGO_TARGET_DIR=$env:CARGO_ENCODED_RUSTFLAGS=$env:RUSTFLAGS=$null
@@ -27,7 +27,7 @@ try {
         if($LASTEXITCODE -or !(Select-String "$dir/tests.log" -Pattern 'center::tests::.* \.\.\. ok')){throw 'Center tests failed'}
         return
     }
-    Write-Host '[1/2] 正在构建 Aura 管理中心预览。首次 Release 链接可能需要几分钟。'
+    Write-Host '[1/2] 正在构建 Aura 管理中心。首次 Release 链接可能需要几分钟。'
     cargo +1.99.1 build --release @app 2>&1 | Tee-Object "$dir/build.log" | ForEach-Object {Write-Host "$_"}
     if($LASTEXITCODE){throw 'Center build failed'}
     $exe=Join-Path $dir 'aura-desktop.exe'
@@ -42,27 +42,52 @@ try {
     $info.Environment.Clear()
     $info.Environment['SystemRoot']=$info.Environment['WINDIR']=$env:SystemRoot
     $info.Environment['PATH']=Join-Path $env:SystemRoot 'System32'
-    foreach($key in 'APPDATA','LOCALAPPDATA','TEMP','TMP','USERPROFILE'){
+    foreach($key in 'TEMP','TMP'){
         $info.Environment[$key]=(New-Item -ItemType Directory -Path "$dir/env/$key").FullName
     }
-    $info.ArgumentList.Add('--center-preview')
+    if($Step -eq 'Profiles'){
+        foreach($key in 'APPDATA','LOCALAPPDATA','USERPROFILE'){
+            $info.Environment[$key]=[Environment]::GetEnvironmentVariable($key)
+        }
+        $info.ArgumentList.Add('--profiles')
+        Write-Host '[2/2] 打开原生开发版翻译方案。仅操作 %APPDATA%\aura-translation-native-dev。'
+    }else{
+        foreach($key in 'APPDATA','LOCALAPPDATA','USERPROFILE'){
+            $info.Environment[$key]=(New-Item -ItemType Directory -Path "$dir/env/$key").FullName
+        }
+        $info.ArgumentList.Add('--center-preview')
+        Write-Host '[2/2] 正在打开预览窗口…'
+    }
     $info.ArgumentList.Add("--$($Theme.ToLowerInvariant())")
     if($Language -eq 'en'){$info.ArgumentList.Add('--en')}
-    Write-Host '[2/2] 正在打开预览窗口…'
     $preparing=$false
     $child=[Diagnostics.Process]::Start($info)
     try {
         $start=$child.StandardError.ReadLineAsync()
         if(!$start.Wait(30000) -or $start.Result -ne 'AURA_CENTER_READY' -or $child.HasExited){
             if(!$child.HasExited){$child.Kill()}
+            if($start.IsCompletedSuccessfully -and $start.Result -like '*already running*'){
+                throw '另一原生开发版正在运行，请先从其托盘退出或关闭方案窗口。'
+            }
+            if($Step -eq 'Profiles'){
+                if($start.IsCompletedSuccessfully -and $start.Result -like '*settings and active profile disagree*'){
+                    throw '原生开发版的配置与当前方案不一致。为避免覆盖设置，已停止打开。请检查 config.json 和 profiles.json。'
+                }
+                throw '方案管理未能打开，请检查原生开发目录的配置、方案文件及访问权限。'
+            }
             throw '管理中心未能正常启动。'
         }
         $drain=$child.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
-        Write-Host "管理中心已就绪（PID $($child.Id)）。仅使用示例数据，不连接账号、不读取选区，也不监听剪贴板。"
-        Write-Host 'Ctrl+1 至 Ctrl+5 切换页面。关闭窗口即结束试用，所有示例修改均不保存。'
+        if($Step -eq 'Profiles'){
+            Write-Host "方案管理已就绪（PID $($child.Id)）。Ctrl+N 新建，Ctrl+S 保存。方案名称和提示词以明文保存。"
+            Write-Host '启用后下次启动原生开发版翻译时生效。此窗口不运行桌面监听或翻译服务。'
+        }else{
+            Write-Host "管理中心已就绪（PID $($child.Id)）。仅使用示例数据，不连接账号、不读取选区，也不监听剪贴板。"
+            Write-Host 'Ctrl+1 至 Ctrl+5 切换页面。关闭窗口即结束试用，所有示例修改均不保存。'
+        }
         $child.WaitForExit()
         $null=$drain.GetAwaiter().GetResult()
-        if($child.ExitCode){throw "预览异常退出（$($child.ExitCode)）。"}
+        if($child.ExitCode){throw "管理窗口异常退出（$($child.ExitCode)）。"}
     } finally {
         $child.Dispose()
     }

@@ -1,15 +1,19 @@
-//! Stage 4A/B: Rune management surfaces. The visual trial deliberately has
-//! no transport, desktop permissions, account, settings paths or event sender.
+//! The five-page preview is in memory. The explicit profile editor binds the
+//! development store separately and never starts translation or desktop events.
 mod controls;
+mod edit;
 mod icons;
 mod overview;
 mod pages;
+mod profile_view;
+mod store;
 mod style;
 #[cfg(test)]
 mod tests;
 mod view;
 
-use rune::{App, AppSpec, CpuFirst, Key, KeyEvent, TextEdit, Titlebar, Tx};
+use edit::{Draft, Next, Source};
+use rune::{App, AppSpec, CloseResponse, CpuFirst, Key, KeyEvent, TextEdit, Titlebar, Tx};
 use std::time::{Duration, Instant};
 
 const INITIAL: (f32, f32) = (1040., 716.);
@@ -111,6 +115,8 @@ enum Menu {
     Selection,
     Shortcut,
     Theme,
+    From,
+    To,
 }
 impl Menu {
     fn anchor(self) -> &'static str {
@@ -120,6 +126,8 @@ impl Menu {
             Self::Selection => "selection",
             Self::Shortcut => "shortcut",
             Self::Theme => "theme",
+            Self::From => "from",
+            Self::To => "to",
         }
     }
     fn label(self) -> &'static str {
@@ -129,6 +137,8 @@ impl Menu {
             Self::Selection => "划词翻译",
             Self::Shortcut => "快捷键",
             Self::Theme => "主题",
+            Self::From => "原文语言",
+            Self::To => "首选语言",
         }
     }
 }
@@ -138,6 +148,9 @@ enum Dialog {
     Clipboard,
     Help,
     Reset,
+    Unsaved(Next),
+    Delete,
+    Activate,
 }
 impl Dialog {
     fn anchor(self) -> &'static str {
@@ -146,6 +159,9 @@ impl Dialog {
             Self::Clipboard => "clipboard",
             Self::Help => "help",
             Self::Reset => "reset",
+            Self::Unsaved(_) => "profile-name",
+            Self::Delete => "delete",
+            Self::Activate => "activate",
         }
     }
 }
@@ -199,24 +215,24 @@ struct Profile {
 const PROFILES: [Profile; 3] = [
     Profile {
         name: "日常阅读",
-        from: "英语",
-        to: "中文",
+        from: "English",
+        to: "Chinese",
         instruction: "用自然、简洁的表达，保留原文的语气。",
         original: "The first light of morning filtered through the pines, turning the mist above the lake a soft gold.",
         result: "晨光穿过松林，给湖面上的薄雾染上了一层淡淡的金色。",
     },
     Profile {
         name: "学术论文",
-        from: "中文",
-        to: "英语",
+        from: "Chinese",
+        to: "English",
         instruction: "使用正式书面语，保留引用和公式。",
         original: "研究结果表明，睡眠质量与长期记忆密切相关。",
         result: "The findings suggest a close association between sleep quality and long-term memory.",
     },
     Profile {
         name: "软件开发",
-        from: "日语",
-        to: "中文",
+        from: "Japanese",
+        to: "Chinese",
         instruction: "保留代码片段、文件名和命令行参数。",
         original: "変更を保存した後、アプリを再起動してください。",
         result: "请保存更改后重新启动应用。",
@@ -280,17 +296,35 @@ struct Center {
     page: Page,
     layer: Option<Layer>,
     browsing: usize,
+    entries: Vec<store::Entry>,
+    draft: Draft,
+    source: Source,
+    saving: Option<Next>,
+    notice: Option<(&'static str, bool)>,
     history: usize,
     search: TextEdit,
 }
 impl Center {
-    fn new(appearance: Appearance) -> Self {
+    fn new(appearance: Appearance, source: Source, data: store::Snapshot) -> Self {
+        let page = if matches!(source, Source::Development(_)) {
+            Page::Profiles
+        } else {
+            Page::Overview
+        };
         Self {
             appearance,
-            state: Preview::default(),
-            page: Page::Overview,
+            state: Preview {
+                active: data.active,
+                ..Preview::default()
+            },
+            page,
             layer: None,
-            browsing: 0,
+            browsing: data.selected,
+            draft: Draft::existing(&data.entries[data.selected].fields),
+            entries: data.entries,
+            source,
+            saving: None,
+            notice: None,
             history: 0,
             search: TextEdit::default(),
         }
@@ -306,23 +340,27 @@ impl Center {
         )
     }
     fn direction(&self, p: &Profile) -> String {
-        format!("{}  →  {}", self.tr(p.from), self.tr(p.to))
+        format!("{}  →  {}", self.lang(p.from), self.lang(p.to))
     }
     fn go(&mut self, page: Page, tx: &mut Tx) {
-        if self.layer.is_some() {
+        if self.layer.is_some() || self.persistent() || self.page == page {
             return;
         }
-        self.page = page;
-        tx.focus(page.id(), tx.focus_visible());
-        tx.instant();
+        self.leave(Next::Page(page), tx)
     }
     fn open_menu(&mut self, menu: Menu, tx: &mut Tx) {
+        if self.composing() || self.saving.is_some() {
+            return;
+        }
         self.layer = Some(Layer::Menu(menu));
         let selected = self.selected(menu).unwrap_or(0);
         tx.focus(format!("choice-{selected}"), tx.focus_visible());
         tx.instant();
     }
     fn dialog(&mut self, dialog: Dialog, tx: &mut Tx) {
+        if self.composing() || self.saving.is_some() {
+            return;
+        }
         self.layer = Some(Layer::Dialog(dialog));
         tx.focus("dismiss", tx.focus_visible());
         tx.instant();
@@ -346,6 +384,10 @@ impl Center {
             Menu::Shortcut => Some(self.state.shortcut),
             Menu::Theme => Theme::ALL.iter().position(|v| *v == self.appearance.theme),
             Menu::Pause => None,
+            Menu::From | Menu::To => self
+                .language_options(menu)
+                .iter()
+                .position(|(code, _)| *code == self.draft.language(menu)),
         }
     }
     fn choose(&mut self, menu: Menu, index: usize, tx: &mut Tx) {
@@ -368,8 +410,12 @@ impl Center {
                 };
             }
             Menu::Profile => {
-                self.state.active = index;
-                self.browsing = index;
+                self.activate(index, tx);
+            }
+            Menu::From | Menu::To => {
+                let code = self.language_options(menu)[index].0;
+                self.draft.set_language(menu, code);
+                self.notice = None;
             }
             Menu::Selection => self.state.selection = index,
             Menu::Shortcut => self.state.shortcut = index,
@@ -377,14 +423,30 @@ impl Center {
         }
     }
     fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        if (self.page == Page::Apps && self.search.is_composing())
-            || event.mods.alt
-            || event.mods.shift
-        {
+        if self.saving.is_some() {
+            return true;
+        }
+        if self.composing() || event.mods.alt || event.mods.shift {
             return false;
         }
         if self.layer.is_some() {
             return false;
+        }
+        if self.page == Page::Profiles {
+            if event.is_command('s') {
+                if self.dirty() {
+                    self.save(Next::Stay, tx)
+                }
+                return true;
+            }
+            if event.is_command('n') {
+                self.leave(Next::New, tx);
+                return true;
+            }
+            if event.key == Key::Escape && self.dirty() {
+                self.leave(Next::Stay, tx);
+                return true;
+            }
         }
         if let Some(page) = Page::ALL
             .into_iter()
@@ -411,21 +473,55 @@ impl Center {
 }
 
 fn application(appearance: Appearance) -> App<Center> {
-    let mut spec = AppSpec::without_init("Aura Translation · Preview", INITIAL, view::render);
+    build(Center::new_examples(appearance))
+}
+fn build(center: Center) -> App<Center> {
+    let title = if center.persistent() {
+        "Aura Translation · Profiles (Native Dev)"
+    } else {
+        "Aura Translation · Preview"
+    };
+    let mut spec = AppSpec::without_init(title, INITIAL, view::render);
     spec.min_size = Some(MIN);
     spec.poll = Some(Center::poll);
-    spec.with_state(Center::new(appearance))
+    spec.with_state(center)
         .args(vec![])
         .titlebar(Titlebar::new(style::HEADER))
         .cpu_first(CpuFirst::Only)
         .on_key_capture(Center::key)
+        .on_close_request(Center::close_request)
         .on_ready(|_| eprintln!("AURA_CENTER_READY"))
 }
 #[cfg(feature = "standalone")]
-pub fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
+pub fn run(args: impl Iterator<Item = String>, persistent: bool) -> Result<(), String> {
     let appearance = Appearance::parse(args)?;
     rune::set_app_icon(MARK)?;
     rune::orderly_exit();
+    if persistent {
+        let _lock = crate::Instance::claim()?;
+        aura_runtime::RuntimeScope::NativeDev.bind()?;
+        let mut book = store::Book::open()?;
+        let (send, rx) = std::sync::mpsc::channel();
+        let app = build(Center::new(
+            appearance,
+            Source::Development(send.clone()),
+            book.snapshot(),
+        ));
+        let handle = app.handle();
+        let worker = std::thread::Builder::new()
+            .name("aura-profiles".into())
+            .spawn(move || {
+                while let Ok(Some(change)) = rx.recv() {
+                    let result = book.apply(change);
+                    handle.update(move |s, tx| s.saved(result, tx));
+                }
+            })
+            .map_err(|_| "Cannot start profile storage")?;
+        let result = app.try_run();
+        let _ = send.send(None);
+        worker.join().map_err(|_| "Profile storage stopped")?;
+        return result.map_err(|_| "Profile management failed".into());
+    }
     application(appearance)
         .try_run()
         .map_err(|_| "Management preview failed".into())

@@ -91,7 +91,7 @@ fn title(s: &Center, p: &Style, trailing: f32) -> El {
     } else {
         ("EN", "English")
     };
-    row()
+    let mut bar = row()
         .key("titlebar")
         .w_full()
         .h(HEADER)
@@ -100,8 +100,11 @@ fn title(s: &Center, p: &Style, trailing: f32) -> El {
         .gap(12.)
         .fill(p.bar)
         .center_y()
-        .window_drag()
-        .child(label(s.tr(s.page.title()), 19., 650., p.ink))
+        .window_drag();
+    if s.persistent() {
+        bar = bar.child(logo(28.));
+    }
+    bar.child(label(s.tr(s.page.title()), 19., 650., p.ink))
         .child(separator())
         .child(label("Aura Translation", 14., 450., p.dim))
         .child(gap())
@@ -137,6 +140,27 @@ fn title(s: &Center, p: &Style, trailing: f32) -> El {
 }
 
 fn footer(s: &Center, p: &Style) -> El {
+    if s.persistent() {
+        return row()
+            .w_full()
+            .h(FOOTER)
+            .px(p.inset)
+            .gap(8.)
+            .fill(p.bar)
+            .center_y()
+            .child(icon(&SHIELD, 15.).color(p.accent))
+            .child(
+                label(
+                    s.tr("开发版 · 方案保存在本机，不启动翻译或桌面监听。"),
+                    12.,
+                    450.,
+                    p.dim,
+                )
+                .truncate(),
+            )
+            .child(gap())
+            .child(label("Ctrl+N  /  Ctrl+S", 12., 450., p.subtle));
+    }
     row()
         .w_full()
         .h(FOOTER)
@@ -185,21 +209,22 @@ pub(super) fn render(s: &Center, cx: &mut Cx<Center>) -> El {
         Page::History => pages::history(s, &p),
         Page::Settings => pages::settings(s, &p),
     };
-    let mut root = row()
-        .key("center")
-        .w_full()
-        .h_full()
-        .fill(p.canvas)
-        .child(rail(s, &p))
-        .child(
-            col()
-                .w(0.)
-                .grow(1.)
-                .h_full()
-                .child(title(s, &p, cx.chrome_insets().trailing))
-                .child(body)
-                .child(footer(s, &p)),
-        );
+    let mut root = row().key("center").w_full().h_full().fill(p.canvas);
+    if !s.persistent() {
+        root = root.child(rail(s, &p))
+    }
+    root = root.child(
+        col()
+            .w(0.)
+            .grow(1.)
+            .h_full()
+            .child(title(s, &p, cx.chrome_insets().trailing))
+            .child(body)
+            .child(footer(s, &p)),
+    );
+    if s.saving.is_some() {
+        return root.inert();
+    }
     if let Some(layer) = s.layer {
         root = root.child(match layer {
             Layer::Menu(menu) => choices(s, &p, menu),

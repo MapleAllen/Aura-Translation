@@ -101,7 +101,7 @@ pub(super) fn link(p: &Style, id: &str, name: &str, destination: Page) -> El {
 pub(super) fn selector(s: &Center, p: &Style, menu: Menu, value: &str) -> El {
     let open = s.layer == Some(Layer::Menu(menu));
     hit(p, menu.anchor(), value, move |s, tx| s.open_menu(menu, tx))
-        .description(s.tr(menu.label()))
+        .description(s.menu_name(menu))
         .expanded(open)
         .has_popup(HasPopup::Menu)
         .h(CONTROL)
@@ -109,24 +109,30 @@ pub(super) fn selector(s: &Center, p: &Style, menu: Menu, value: &str) -> El {
         .gap(10.)
         .fill(if open { p.active } else { p.field })
         .border(1., if open { p.accent } else { p.edge })
-        .child(label(value, 14., 500., p.ink))
+        .child(label(value, 14., 500., p.ink).max_w(230.).truncate())
+        .child(gap())
         .child(icon(&DOWN, 15.).color(p.dim))
 }
 pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
-    let names = match menu {
-        Menu::Theme => Theme::ALL.map(Theme::label).to_vec(),
-        Menu::Pause => PAUSES.to_vec(),
-        Menu::Selection => TRIGGERS.to_vec(),
-        Menu::Shortcut => KEYS.to_vec(),
-        Menu::Profile => PROFILES.iter().map(|v| v.name).collect(),
+    let names: Vec<&str> = match menu {
+        Menu::Theme => Theme::ALL.map(|v| s.tr(v.label())).to_vec(),
+        Menu::Pause => PAUSES.map(|v| s.tr(v)).to_vec(),
+        Menu::Selection => TRIGGERS.map(|v| s.tr(v)).to_vec(),
+        Menu::Shortcut => KEYS.map(|v| s.tr(v)).to_vec(),
+        Menu::Profile => s.entries.iter().map(|v| v.fields.name.as_str()).collect(),
+        Menu::From | Menu::To => s
+            .language_options(menu)
+            .iter()
+            .map(|(_, name)| s.tr(name))
+            .collect(),
     };
     let mut list = col()
         .key("choices")
         .role("menu")
-        .label(s.tr(menu.label()))
+        .label(s.menu_name(menu))
         .anchored(menu.anchor(), Side::Bottom, Align::End, 5.)
         .w(match menu {
-            Menu::Profile => 270.,
+            Menu::Profile => 328.,
             Menu::Selection => 228.,
             _ => 184.,
         })
@@ -148,9 +154,12 @@ pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
             }
             _ => false,
         });
+    if names.len() > 5 {
+        list = list.max_h(196.).scroll(ScrollSpec::default());
+    }
     for (index, key) in names.into_iter().enumerate() {
         let current = s.selected(menu) == Some(index);
-        let mut item = hit(p, format!("choice-{index}"), s.tr(key), move |s, tx| {
+        let mut item = hit(p, format!("choice-{index}"), key, move |s, tx| {
             s.choose(menu, index, tx)
         })
         .w_full()
@@ -165,18 +174,17 @@ pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
         if current {
             item = item.fill(p.active)
         }
-        item = item
-            .child(label(
-                s.tr(key),
-                14.,
-                500.,
-                if current { p.active_ink } else { p.ink },
-            ))
-            .child(gap());
+        item = item.child(
+            label(key, 14., 500., if current { p.active_ink } else { p.ink })
+                .w(0.)
+                .grow(1.)
+                .truncate(),
+        );
         if menu == Menu::Profile {
-            let direction = s.direction(&PROFILES[index]);
+            let direction = s.pair(&s.entries[index].fields);
             item = item
-                .label(format!("{} {direction}", s.tr(key)))
+                .label(format!("{key} {direction}"))
+                .help(key)
                 .child(label(direction, 12., 400., p.dim));
         }
         if menu != Menu::Pause {
@@ -200,15 +208,35 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
         ),
         Dialog::Help => (
             "键盘操作",
-            "Ctrl + 1–5　切换页面\nCtrl + F　搜索应用\nTab / Shift + Tab　移动焦点\n↑ / ↓　选择菜单项\nEnter　确认选择\nEsc　关闭菜单或对话框",
+            "Ctrl + 1–5　切换页面\nCtrl + F　搜索应用\nCtrl + N　新建方案\nCtrl + S　保存方案\nTab / Shift + Tab　移动焦点\n↑ / ↓　选择菜单项\nEnter　确认选择\nEsc　关闭菜单或对话框",
             None,
         ),
         Dialog::Reset => (
             "还原示例设置？",
-            "当前预览中的方案、触发方式和应用权限将重置。保留界面语言和主题。",
+            "当前预览中的方案、未保存的修改、触发方式和应用权限将重置。保留界面语言和主题。",
             Some("还原示例"),
         ),
         Dialog::Sample => ("浮窗预览", "", None),
+        Dialog::Unsaved(Next::Close) if !s.persistent() => (
+            "有未保存的更改",
+            "关闭后，所有示例和未保存的修改都会丢弃。",
+            Some("放弃并关闭"),
+        ),
+        Dialog::Unsaved(_) => ("有未保存的更改", "要先保存对方案的修改吗？", Some("保存")),
+        Dialog::Activate => (
+            "启用此方案？",
+            "下次启动翻译时将使用此方案及其服务。请先核对服务和语言方向。",
+            Some("启用"),
+        ),
+        Dialog::Delete => (
+            "删除此方案？",
+            if s.persistent() {
+                "同时移除此方案保存的系统凭据。"
+            } else {
+                "删除后无法撤销。"
+            },
+            Some("确认删除"),
+        ),
     };
     let mut box_ = col()
         .key("dialog")
@@ -223,7 +251,21 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
         .border(1., p.edge)
         .shadow(8., 24., p.shadow);
     if dialog == Dialog::Sample {
-        let profile = &PROFILES[s.state.active];
+        let profile = &s.entries[s.state.active].fields;
+        let result = match profile.to.as_str() {
+            "Chinese" if profile.from == "Japanese" => PROFILES[2].result,
+            "Chinese" => PROFILES[0].result,
+            "English" => PROFILES[1].result,
+            "Japanese" => "変更を保存した後、アプリを再起動してください。",
+            "Korean" => "변경 사항을 저장한 후 앱을 다시 시작하세요.",
+            "French" => "Enregistrez les modifications, puis redémarrez l’application.",
+            "German" => "Speichern Sie die Änderungen und starten Sie die App neu.",
+            "Spanish" => "Guarda los cambios y reinicia la aplicación.",
+            "Russian" => "Сохраните изменения и перезапустите приложение.",
+            "Arabic" => "احفظ التغييرات ثم أعد تشغيل التطبيق.",
+            "Portuguese" => "Salve as alterações e reinicie o aplicativo.",
+            _ => s.tr("浮窗预览"),
+        };
         box_ = box_
             .child(
                 row()
@@ -236,7 +278,7 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
                     .child(label(s.tr("浮窗预览"), 13., 450., p.subtle)),
             )
             .child(
-                label(profile.result, 17., 450., p.ink)
+                label(result, 17., 450., p.ink)
                     .font(rune::TextStyle::new(17., 450.).lh(28.))
                     .w_full()
                     .wrap()
@@ -244,21 +286,50 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
                     .selectable(true),
             )
     } else {
-        box_ = box_
-            .child(label(s.tr(title), 17., 650., p.ink))
-            .child(label(s.tr(detail), 14., 400., p.dim).w_full().wrap())
+        box_ = box_.child(label(s.tr(title), 17., 650., p.ink));
+        if matches!(dialog, Dialog::Delete | Dialog::Activate) {
+            let entry = &s.entries[s.browsing];
+            box_ = box_.child(label(&entry.fields.name, 15., 500., p.ink).w_full().wrap());
+            if dialog == Dialog::Activate {
+                box_ = box_.child(
+                    label(
+                        format!("{}   ·   {}", s.pair(&entry.fields), entry.service),
+                        14.,
+                        450.,
+                        p.dim,
+                    )
+                    .w_full()
+                    .truncate(),
+                );
+            }
+        }
+        box_ = box_.child(label(s.tr(detail), 14., 400., p.dim).w_full().wrap())
     }
     let mut bar = row().w_full().center_y().gap(8.);
     if dialog == Dialog::Sample {
-        bar = bar.child(label(
-            format!(
-                "{}  ·  {}",
-                s.direction(&PROFILES[s.state.active]),
-                s.tr(PROFILES[s.state.active].name)
-            ),
-            13.,
-            450.,
-            p.dim,
+        bar = bar.child(
+            label(
+                format!(
+                    "{}  ·  {}",
+                    s.pair(&s.entries[s.state.active].fields),
+                    s.entries[s.state.active].fields.name
+                ),
+                13.,
+                450.,
+                p.dim,
+            )
+            .truncate(),
+        )
+    }
+    if let Dialog::Unsaved(next) = dialog
+        && (next != Next::Close || s.persistent())
+    {
+        bar = bar.child(button(
+            p,
+            "discard",
+            s.tr("放弃更改"),
+            false,
+            move |s, tx| s.discard(next, tx),
         ))
     }
     bar = bar.child(gap()).child(button(
@@ -280,11 +351,15 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
             match dialog {
                 Dialog::Clipboard => s.state.clipboard = true,
                 Dialog::Reset => {
-                    s.state = Preview::default();
-                    s.browsing = 0;
-                    s.history = 0;
-                    s.search = TextEdit::default();
+                    s.reset_examples();
+                    tx.focus("reset", false);
+                    return;
                 }
+                Dialog::Delete | Dialog::Activate => return s.confirm_profile(dialog, tx),
+                Dialog::Unsaved(Next::Close) if !s.persistent() => {
+                    return s.discard(Next::Close, tx);
+                }
+                Dialog::Unsaved(next) => return s.save(next, tx),
                 _ => return,
             }
             s.dismiss(tx)

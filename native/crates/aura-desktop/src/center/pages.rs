@@ -1,6 +1,4 @@
-//! Navigation destinations for evaluating the shell, with shared, in-memory
-//! examples only. Full profile editing, history actions and account setup
-//! belong to the next acceptance steps.
+//! Profile list and sample destinations in the management shell.
 use super::{controls::*, icons::*, style::*, *};
 use rune::{Align, El, col, el, icon, row, text_input};
 
@@ -39,23 +37,28 @@ fn detail(p: &Style) -> El {
 }
 pub(super) fn profiles(s: &Center, p: &Style) -> El {
     let mut entries = scroll("profile-index").gap(4.);
-    for (i, v) in PROFILES.iter().enumerate() {
-        let browsing = s.browsing == i;
+    for (i, v) in s.entries.iter().enumerate() {
+        let browsing = !s.draft.creating() && s.browsing == i;
         let mut row = item(
             p,
             format!("profile-{i}"),
-            s.tr(v.name),
+            &v.fields.name,
             browsing,
-            move |s, _| s.browsing = i,
+            move |s, tx| s.leave(Next::Browse(i), tx),
         )
         .h(44.)
-        .child(label(
-            s.tr(v.name),
-            14.,
-            500.,
-            if browsing { p.active_ink } else { p.ink },
-        ))
-        .child(gap());
+        .help(&v.fields.name)
+        .child(
+            label(
+                &v.fields.name,
+                14.,
+                500.,
+                if browsing { p.active_ink } else { p.ink },
+            )
+            .w(0.)
+            .grow(1.)
+            .truncate(),
+        );
         if i == s.state.active {
             row = row
                 .description(s.tr("使用中"))
@@ -63,76 +66,22 @@ pub(super) fn profiles(s: &Center, p: &Style) -> El {
         }
         entries = entries.child(row);
     }
-    let selected = &PROFILES[s.browsing];
-    let mut heading = row().w_full().center_y().gap(10.).h(34.).child(label(
-        s.tr(selected.name),
-        19.,
-        650.,
-        p.ink,
-    ));
-    if s.state.active == s.browsing {
-        heading = heading.child(label(s.tr("使用中"), 13., 500., p.accent))
-    }
-    let mut foot = row()
-        .center_y()
-        .w_full()
-        .h(CONTROL)
-        .child(label(
-            format!(
-                "{} · {}",
-                s.tr("当前方案"),
-                s.tr(PROFILES[s.state.active].name)
-            ),
-            13.,
-            450.,
-            p.dim,
-        ))
-        .child(gap());
-    if s.state.active != s.browsing {
-        foot = foot.child(button(
-            p,
-            "activate",
-            s.tr("启用此方案"),
-            true,
-            |s, _| s.state.active = s.browsing,
-        ))
-    }
-    let fields = col()
-        .w_full()
-        .child(group(p, s.tr("翻译配置")))
-        .child(field(
-            p,
-            &LANGUAGES,
-            s.tr("语言方向"),
-            label(s.direction(selected), 14., 500., p.ink),
-        ))
-        .child(line(p))
-        .child(field(
-            p,
-            &SERVICE,
-            s.tr("翻译服务"),
-            label("DeepSeek Flash", 14., 500., p.ink),
-        ))
-        .child(el().h(20.))
-        .child(group(p, s.tr("自定义提示词")))
-        .child(
-            label(s.tr(selected.instruction), 14., 400., p.dim)
-                .w_full()
-                .wrap(),
-        );
+    let new = hit(p, "new", s.tr("新建方案"), |s, tx| {
+        s.leave(Next::New, tx)
+    })
+    .w_full()
+    .h(CONTROL)
+    .center()
+    .gap(6.)
+    .border(1., p.edge)
+    .child(icon(&PLUS, 16.).color(p.accent))
+    .child(label(s.tr("新建方案"), 14., 500., p.accent));
     row()
         .w_full()
         .grow(1.)
         .min_h(0.)
-        .child(index(p, entries, s.tr("全部方案")))
-        .child(
-            detail(p)
-                .child(heading)
-                .child(line(p))
-                .child(scroll("profile-fields").child(fields))
-                .child(line(p))
-                .child(foot),
-        )
+        .child(index(p, entries, s.tr("全部方案")).child(new))
+        .child(profile_view::editor(s, p))
 }
 
 pub(super) fn apps(s: &Center, p: &Style) -> El {
@@ -193,7 +142,7 @@ pub(super) fn apps(s: &Center, p: &Style) -> El {
         any = true;
         let enabled = s.state.allowed[i];
         let value = if enabled {
-            s.tr(PROFILES[s.state.active].name)
+            &s.entries[s.state.active].fields.name
         } else {
             "—"
         };
@@ -202,7 +151,12 @@ pub(super) fn apps(s: &Center, p: &Style) -> El {
                 table_row()
                     .h(p.row)
                     .child(label(name, 14., 500., p.ink).w(0.).grow(1.).truncate())
-                    .child(label(value, 14., 400., p.dim).w(168.))
+                    .child(
+                        label(value, 14., 400., p.dim)
+                            .w(168.)
+                            .truncate()
+                            .help(value),
+                    )
                     .child(
                         row()
                             .center_y()

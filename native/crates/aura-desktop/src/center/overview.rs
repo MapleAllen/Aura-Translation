@@ -111,15 +111,21 @@ fn shortcut(s: &Center, p: &Style) -> El {
 
 pub(super) fn body(s: &Center, p: &Style) -> El {
     let d = &s.state;
-    let profile = &PROFILES[d.active];
-    let from = label(s.tr(profile.from), 14., 500., p.ink);
-    let to = label(s.tr(profile.to), 14., 500., p.ink);
+    let profile = &s.entries[d.active].fields;
+    let two = !profile.second.is_empty();
+    let from = label(
+        s.lang(if two { &profile.second } else { &profile.from }),
+        14.,
+        500.,
+        p.ink,
+    );
+    let to = label(s.lang(&profile.to), 14., 500., p.ink);
     let direction = row()
         .center_y()
         .gap(10.)
         .pr(10.)
         .child(from)
-        .child(label("→", 16., 400., p.subtle))
+        .child(label(if two { "⇄" } else { "→" }, 16., 400., p.subtle))
         .child(to);
     let model = if d.service_paused {
         s.tr("已暂停")
@@ -199,7 +205,7 @@ pub(super) fn body(s: &Center, p: &Style) -> El {
             p,
             &LAYERS,
             s.tr("当前方案"),
-            selector(s, p, Menu::Profile, s.tr(profile.name)),
+            selector(s, p, Menu::Profile, &profile.name),
         ))
         .child(line(p))
         .child(field(p, &LANGUAGES, s.tr("语言方向"), direction))

@@ -1,0 +1,334 @@
+use super::{
+    store::{Book, Change, Fields, Origin, Outcome},
+    *,
+};
+use crate::i18n::LANGUAGES;
+use std::sync::mpsc::Sender;
+
+pub(super) enum Source {
+    Examples(Box<Book>),
+    Development(Sender<Option<Change>>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Next {
+    Stay,
+    Browse(usize),
+    Page(Page),
+    New,
+    Copy,
+    Close,
+}
+
+pub(super) struct Draft {
+    origin: Origin,
+    pub name: TextEdit,
+    pub prompt: TextEdit,
+    from: String,
+    to: String,
+    second: String,
+}
+impl Draft {
+    pub fn existing(f: &Fields) -> Self {
+        Self {
+            origin: Origin::Existing,
+            name: TextEdit::new(&f.name),
+            prompt: TextEdit::new(&f.prompt),
+            from: f.from.clone(),
+            to: f.to.clone(),
+            second: f.second.clone(),
+        }
+    }
+    fn fields(&self) -> Fields {
+        Fields {
+            name: self.name.text.clone(),
+            prompt: self.prompt.text.clone(),
+            from: self.from.clone(),
+            to: self.to.clone(),
+            second: self.second.clone(),
+        }
+    }
+    pub fn creating(&self) -> bool {
+        self.origin != Origin::Existing
+    }
+    pub fn two_way(&self) -> bool {
+        !self.second.is_empty()
+    }
+    pub fn toggle_two_way(&mut self) {
+        self.from = "auto".into();
+        self.second = if self.two_way() {
+            String::new()
+        } else if self.to == "English" {
+            "Chinese".into()
+        } else {
+            "English".into()
+        };
+    }
+    pub fn language(&self, menu: Menu) -> &str {
+        if menu == Menu::To {
+            &self.to
+        } else if self.two_way() {
+            &self.second
+        } else {
+            &self.from
+        }
+    }
+    pub fn set_language(&mut self, menu: Menu, code: &str) {
+        if menu == Menu::To {
+            self.to = code.into()
+        } else if self.two_way() {
+            self.second = code.into()
+        } else {
+            self.from = code.into()
+        }
+    }
+}
+
+impl Center {
+    pub(super) fn persistent(&self) -> bool {
+        matches!(self.source, Source::Development(_))
+    }
+    // A blank draft uses the active service without losing the user's place
+    // in the list. A duplicate takes its defaults from the browsed profile.
+    pub(super) fn draft_base(&self) -> &store::Entry {
+        &self.entries[if self.draft.origin == Origin::New {
+            self.state.active
+        } else {
+            self.browsing
+        }]
+    }
+    pub(super) fn lang<'a>(&self, code: &'a str) -> &'a str {
+        LANGUAGES
+            .iter()
+            .find(|(value, _)| *value == code)
+            .map_or(code, |(_, label)| self.tr(label))
+    }
+    pub(super) fn language_options(&self, menu: Menu) -> &'static [(&'static str, &'static str)] {
+        if menu == Menu::To || self.draft.two_way() {
+            &LANGUAGES[1..]
+        } else {
+            &LANGUAGES
+        }
+    }
+    pub(super) fn menu_name(&self, menu: Menu) -> &'static str {
+        self.tr(if menu == Menu::From && self.draft.two_way() {
+            "第二语言"
+        } else {
+            menu.label()
+        })
+    }
+    pub(super) fn pair(&self, f: &Fields) -> String {
+        if f.second.is_empty() {
+            format!("{}  →  {}", self.lang(&f.from), self.lang(&f.to))
+        } else {
+            format!("{}  ⇄  {}", self.lang(&f.second), self.lang(&f.to))
+        }
+    }
+    pub(super) fn composing(&self) -> bool {
+        match self.page {
+            Page::Profiles => self.draft.name.is_composing() || self.draft.prompt.is_composing(),
+            Page::Apps => self.search.is_composing(),
+            _ => false,
+        }
+    }
+    pub(super) fn dirty(&self) -> bool {
+        let d = &self.draft;
+        let f = &self.entries[self.browsing].fields;
+        d.creating()
+            || d.name.text != f.name
+            || d.prompt.text != f.prompt
+            || d.from != f.from
+            || d.to != f.to
+            || d.second != f.second
+    }
+    pub(super) fn close_request(&mut self, tx: &mut Tx) -> CloseResponse {
+        if self.saving.is_some() || self.composing() {
+            return CloseResponse::Defer;
+        }
+        if !self.dirty() {
+            return CloseResponse::Close;
+        }
+        self.dialog(Dialog::Unsaved(Next::Close), tx);
+        CloseResponse::Defer
+    }
+    pub(super) fn leave(&mut self, next: Next, tx: &mut Tx) {
+        if self.layer.is_some() || self.saving.is_some() || self.composing() {
+            return;
+        }
+        if next == Next::Browse(self.browsing) && !self.draft.creating() {
+            return;
+        }
+        if self.dirty() {
+            self.dialog(Dialog::Unsaved(next), tx)
+        } else {
+            self.proceed(next, tx)
+        }
+    }
+    fn load_entry(&mut self, index: usize) {
+        self.browsing = index;
+        self.draft = Draft::existing(&self.entries[index].fields);
+    }
+    pub(super) fn discard(&mut self, next: Next, tx: &mut Tx) {
+        self.layer = None;
+        self.load_entry(self.browsing);
+        self.notice = None;
+        self.proceed(next, tx);
+    }
+    fn proceed(&mut self, next: Next, tx: &mut Tx) {
+        if next != Next::Stay {
+            self.notice = None
+        }
+        match next {
+            Next::Stay => tx.focus(format!("profile-{}", self.browsing), tx.focus_visible()),
+            Next::Browse(i) => {
+                self.load_entry(i);
+                tx.focus(format!("profile-{i}"), tx.focus_visible());
+            }
+            Next::New | Next::Copy => {
+                let f = if next == Next::New {
+                    Fields::blank()
+                } else {
+                    let mut copy = self.entries[self.browsing].fields.clone();
+                    let prefix: String = copy.name.chars().take(48).collect();
+                    let base = format!("{prefix} · {}", self.tr("副本"));
+                    copy.name = base.clone();
+                    let mut i = 2;
+                    while self
+                        .entries
+                        .iter()
+                        .any(|e| e.fields.name.to_lowercase() == copy.name.to_lowercase())
+                    {
+                        copy.name = format!("{base} {i}");
+                        i += 1;
+                    }
+                    copy
+                };
+                self.draft = Draft::existing(&f);
+                self.draft.origin = if next == Next::New {
+                    Origin::New
+                } else {
+                    Origin::Duplicate
+                };
+                tx.focus("profile-name", true);
+            }
+            Next::Page(page) => {
+                self.page = page;
+                tx.focus(page.id(), tx.focus_visible());
+            }
+            Next::Close => tx.close_window(),
+        }
+        tx.instant();
+    }
+    pub(super) fn reset_examples(&mut self) {
+        if self.persistent() {
+            return;
+        }
+        let mut fresh = Self::new_examples(self.appearance);
+        fresh.page = self.page;
+        *self = fresh;
+    }
+    pub(super) fn new_examples(appearance: Appearance) -> Self {
+        let book = Book::examples(appearance.english);
+        let data = book.snapshot();
+        Self::new(appearance, Source::Examples(Box::new(book)), data)
+    }
+    pub(super) fn activate(&mut self, index: usize, tx: &mut Tx) {
+        if self.dirty() || self.composing() || self.saving.is_some() {
+            return;
+        }
+        if self.persistent() {
+            self.dialog(Dialog::Activate, tx)
+        } else {
+            self.submit(
+                Change::Activate(self.entries[index].id.clone()),
+                Next::Stay,
+                tx,
+            )
+        }
+    }
+    pub(super) fn save(&mut self, next: Next, tx: &mut Tx) {
+        if self.composing() || !self.dirty() || self.saving.is_some() {
+            return;
+        }
+        self.layer = None;
+        let fields = self.draft.fields();
+        if let Err(message) = fields.validate() {
+            self.notice = Some((message, true));
+            tx.focus(
+                match message {
+                    store::INVALID_NAME => "profile-name",
+                    store::INVALID_PROMPT => "profile-prompt",
+                    _ => "to",
+                },
+                true,
+            );
+            return;
+        }
+        self.submit(
+            Change::Save {
+                base: self.draft_base().id.clone(),
+                origin: self.draft.origin,
+                fields,
+            },
+            next,
+            tx,
+        )
+    }
+    pub(super) fn confirm_profile(&mut self, d: Dialog, tx: &mut Tx) {
+        if self.layer != Some(Layer::Dialog(d)) || self.dirty() || self.composing() {
+            return;
+        }
+        let id = self.entries[self.browsing].id.clone();
+        let change = match d {
+            Dialog::Delete => Change::Delete(id),
+            Dialog::Activate => Change::Activate(id),
+            _ => return,
+        };
+        self.layer = None;
+        self.submit(change, Next::Stay, tx)
+    }
+    fn submit(&mut self, change: Change, next: Next, tx: &mut Tx) {
+        if self.saving.is_some() {
+            return;
+        }
+        self.saving = Some(next);
+        self.notice = None;
+        match &mut self.source {
+            Source::Examples(book) => {
+                let result = book.apply(change);
+                self.saved(result, tx)
+            }
+            Source::Development(channel) => {
+                if channel.send(Some(change)).is_err() {
+                    self.saved(Err(store::FAILED), tx)
+                }
+            }
+        }
+    }
+    pub(super) fn saved(&mut self, result: Outcome, tx: &mut Tx) {
+        let Some(next) = self.saving.take() else {
+            return;
+        };
+        match result {
+            Ok(data) => {
+                self.entries = data.entries;
+                self.state.active = data.active;
+                self.load_entry(data.selected);
+                if self.page != Page::Profiles {
+                    tx.focus("profile", tx.focus_visible());
+                    return;
+                }
+                if let Some(warning) = data.warning {
+                    self.notice = Some((warning, true));
+                    return;
+                }
+                self.notice = Some(("已保存", false));
+                self.proceed(next, tx)
+            }
+            Err(message) => {
+                self.notice = Some((message, true));
+                tx.focus("profile-name", true)
+            }
+        }
+    }
+}

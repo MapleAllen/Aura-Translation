@@ -69,6 +69,8 @@ glyph!(PAUSE, "M6 4h4v16H6z M14 4h4v16h-4z");
 glyph!(PLAY, "M6 4l14 8-14 8z");
 glyph!(RESET, "M3 11a9 9 0 1 1 2 7 M3 5v6h6");
 glyph!(CHECK, "M20 6 9 17l-5-5");
+glyph!(PLUS, "M12 5v14M5 12h14");
+glyph!(TRASH, "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7");
 glyph!(DOWN, "m6 9 6 6 6-6");
 glyph!(RIGHT, "m9 18 6-6-6-6");
 glyph!(SEARCH, "M19 11a8 8 0 1 1-16 0 8 8 0 1 1 16 0 M17 17l5 5");

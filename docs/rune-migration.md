@@ -1,8 +1,8 @@
 # Aura 桌面端迁移到 Rust + Rune
 
-**当前：Stage 4A / 4B 管理中心视觉验收。** Stage 0–2 已手工验收，Stage 3 的编辑、草稿和历史回归已完成，输入法和读屏体验仍需实机确认。Windows 先交付无 WebView2 的 DSH 预览版，再切换独立版。现有 Tauri 版本继续维护。
+**当前：Stage 4C-1 翻译方案管理，待手工验收。** Stage 0–2 已手工验收，Stage 3 的编辑、草稿和历史回归已完成，输入法和读屏体验仍需实机确认。Stage 4A / 4B 已确定管理中心的布局与配色。Windows 先交付无 WebView2 的 DSH 预览版，再切换独立版。现有 Tauri 版本继续维护。
 
-在仓库根目录用 PowerShell 7 运行 `./native/scripts/stage4.ps1 -Step Manual`，打开[管理中心交互预览](#stage-4-管理中心与翻译浮窗)。此入口使用隔离的示例数据。
+在仓库根目录用 PowerShell 7 运行 `./native/scripts/stage4.ps1 -Step Profiles`，打开[本机开发版方案管理](#4c-1-翻译方案管理)。只想查看五页示例、不保存更改时，使用 `-Step Manual`。
 
 ## 架构边界与隔离
 
@@ -149,13 +149,36 @@ DSH 使用 `--no-default-features --features dsh-companion`。开发组件只在
 
 Ctrl+1 至 Ctrl+5 切换页面。下拉菜单可用方向键移动，Enter 确认，Esc 取消并还原焦点。`./native/scripts/stage4.ps1 -Step Test` 运行管理中心的 Rune Headless 测试。日志、隔离目录与程序副本保存在 `artifacts/rune-stage4/`。
 
+### 4C-1 翻译方案管理
+
+在 Windows x64 的仓库根目录运行，构建环境与预览相同。此窗口与原生独立开发版共用单实例锁。如果已有该开发版在运行，请先保存工作并退出。
+
+```powershell
+./native/scripts/stage4.ps1 -Step Profiles
+```
+
+独立版入口 `--profiles` 只打开方案页。它在 Windows 漫游应用数据目录的 `aura-translation-native-dev` 下读写 `config.json` 和 `profiles.json`，首次打开会初始化缺失的默认配置。**名称和提示词以明文保存，请勿填写密钥或敏感内容。** 不启动托盘、桌面监听、翻译服务或 MCP 进程，不加载或改写历史记录。主题和界面语言只在本次窗口中有效。DSH 组件仍要求宿主握手。
+
+| 操作 | 预期结果 |
+| --- | --- |
+| Ctrl+N 新建 | 填写名称、语言方向和自定义提示词。开启「智能双向」后选择第二语言和首选语言。空白或重复名称、冲突语言会提示修正。 |
+| Ctrl+S 保存 | 列表底色表示浏览项，勾号标出使用中的方案。保存新方案后勾号仍在原处。编辑使用中的方案会更新其当前配置。 |
+| 复制、修改 | 新建沿用当前生效方案的服务和模型；复制以浏览项为模板，保留语言、提示词、术语和输出偏好。新方案不继承密钥、MCP 地址、启动参数、凭据环境变量或执行授权。服务配置在此页只读。 |
+| 切换方案或关闭 | 未保存时可保存、放弃或取消。保存失败保留草稿。磁盘内容发生冲突时，先复制要保留的修改，再重开窗口。`Manual` 示例关闭后全部丢弃。 |
+| 启用、重启 | 在确认框核对服务、模型和语言，再次打开应保留勾号。下次启动原生开发版翻译时使用新配置。启用不会授予联网或启动程序的权限；需要密钥的服务仍须单独配置凭据。 |
+| 删除 | 先启用另一方案，再删除未被应用规则绑定的方案。确认后同时清理该方案在开发版凭据库中的条目。 |
+
+`-Step Test` 还会在隔离目录中检查保存与回滚、凭据隔离和历史保护，并用合成文本经本机回环验证已保存的提示词。方案管理验收后再进入术语库和应用规则。
+
 ### 交付顺序
 
 | 阶段 | 范围 |
 | --- | --- |
 | 4A | [原生视觉规范](../native/crates/aura-desktop/src/center/style.rs)与[通用控件](../native/crates/aura-desktop/src/center/controls.rs)：沿用 Workbench 的深石墨灰工作面 `#38414A`、浅蓝链接 `#8BC0FF` 和蓝色指示条 `#2880F0`。选中项叠加半透明蓝底，浅色主题加深链接文字。预览用图标和文字，确认操作用实色按钮，暂停和警告保留琥珀色。 |
 | 4B | [窗口和导航](../native/crates/aura-desktop/src/center/view.rs)、[概览](../native/crates/aura-desktop/src/center/overview.rs)、其余四个目的地的可交互示例。先验收布局和操作。 |
-| 4C | 方案、术语库、按应用规则的实际编辑与保存。分别表达浏览项、生效方案和未保存修改。 |
+| 4C-1 | [方案编辑](../native/crates/aura-desktop/src/center/profile_view.rs)、[草稿与离开确认](../native/crates/aura-desktop/src/center/edit.rs)、[开发目录持久化](../native/crates/aura-desktop/src/center/store.rs)。 |
+| 4C-2 | 术语库编辑与校验。 |
+| 4C-3 | 按应用配置规则，绑定翻译方案。 |
 | 4D | 整合历史及重译校验，接入 DSH 账号授权、计费说明、触发、通知、隐私、诊断与恢复。 |
 | 4E | 统一译文浮窗。通过托盘或专用快捷键主动唤起手动输入，保留草稿、组词、取消和迟到响应保护；历史详情可对照原文。用新流程替代独立双语编辑器入口。 |
 | 4F | 接入 DSH 宿主、构建及组包，验证安装、授权、启停、回退、完整性及无 WebView2 环境。真实账号、计费请求及对外发布另行授权。 |
