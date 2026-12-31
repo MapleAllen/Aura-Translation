@@ -1,6 +1,8 @@
 # Aura 桌面端迁移到 Rust + Rune
 
-**Stage 0–2 已手工验收，Stage 3 待手工验收。** Windows 先交付无 WebView2 的 DSH 预览版，再切换独立版。现有 Tauri 版本继续维护。
+**当前：Stage 4A / 4B 管理中心视觉验收。** Stage 0–2 已手工验收，Stage 3 的编辑、草稿和历史回归已完成，输入法和读屏体验仍需实机确认。Windows 先交付无 WebView2 的 DSH 预览版，再切换独立版。现有 Tauri 版本继续维护。
+
+在仓库根目录用 PowerShell 7 运行 `./native/scripts/stage4.ps1 -Step Manual`，打开[管理中心交互预览](#stage-4-管理中心与翻译浮窗)。此入口使用隔离的示例数据。
 
 ## 架构边界与隔离
 
@@ -56,7 +58,7 @@
 | Stage 1 · 原生划词图标与浮窗 | 显式启动后[读取真实选区](../src-tauri/src/selection.rs)，仅用可控延迟的固定中英文流。还原图标、明暗主题、固定、复制与关闭。旧分片不得覆盖新选区，关闭后可再次唤起。Rust 与 Svelte 共用 [en.json](../ui/lib/locales/en.json) 和消息测试样例。 |
 | Stage 2 · 共享运行时与桌面服务 | 抽取 `aura-runtime`，接通托盘、快捷键、剪贴板、按应用规则和模拟宿主。纳入 [MCP HTTP/stdio](../src-tauri/crates/aura-runtime/src/mcp.rs) 与 [Job Object 清理](../src-tauri/crates/aura-runtime/src/mcp_job.rs)，DSH 排除独立服务执行路径。验收流式增量、用量、重试、撤权、取消及宿主断开。 |
 | Stage 3 · 双语编辑与历史 | 重建 `TranslationWindowView`、`TranslationPopup`、语言选择、历史列表与回放确认。保留草稿、原方案及 MCP 绑定校验。验证 IME、键盘与屏幕阅读器、重译和回放不重复发送。 |
-| Stage 4 · DSH 设置中心与无 WebView2 预览闭环 | 覆盖账号授权与计费、触发、应用、方案术语、导入路由告知、历史隐私、诊断和恢复。调整[构建](../scripts/dsh/build.ps1)、[组包](../scripts/dsh/package.mjs)与 [CI](../.github/workflows/dsh.yml)。保留 `aura-dsh.exe`、架构选择和完整性校验。在无 WebView2 环境验证组件，另用真实 DSH 验证启停、翻译、取消、回退到上一固定包。 |
+| Stage 4 · DSH 管理中心与翻译浮窗 | [按 4A–4F 分步交付](#交付顺序)。覆盖账号授权与计费、触发、应用、方案术语、导入路由告知、历史隐私、诊断和恢复。调整[构建](../scripts/dsh/build.ps1)、[组包](../scripts/dsh/package.mjs)与 [CI](../.github/workflows/dsh.yml)。保留 `aura-dsh.exe`、架构选择和完整性校验。在无 WebView2 环境验证组件，另用真实 DSH 验证启停、翻译、取消、回退到上一固定包。 |
 | Stage 5 · 独立版完整设置与旧数据兼容 | 补齐服务商、凭据、代理、MCP 工具与执行授权、开机启动。用隔离副本验证首次读取、保存后旧版回读、受损数据恢复和[保存失败保留旧凭据](../src-tauri/crates/aura-runtime/src/settings_commit_tests.rs)。 |
 
 **请求与写入**　按窗口实例和请求编号区分任务，自动选区另验令牌。发送与重试前复核服务、代理、暂停、敏感内容及授权。仅自动重试连接建立失败；已收到部分结果、HTTP 5xx 或执行结果不明时停止。关闭或替换后丢弃迟到事件，按最新策略仅为有效成功请求写一次历史。保留 [选区竞态](../src-tauri/src/selection.rs) 和 [窗口重建](../src-tauri/src/translate.rs) 用例。
@@ -104,6 +106,8 @@ DSH 使用 `--no-default-features --features dsh-companion`。开发组件只在
 
 ## Stage 3 双语编辑器试用
 
+此入口保留为早期开发和回归基线。Stage 4 已调整产品方向：划词和复制后只展示译文，手动翻译按需展开输入框。管理中心没有单独的双语编辑器入口。
+
 在仓库根目录用 PowerShell 7 运行。若之前的 Aura 原生开发版仍在运行，先从该开发版托盘退出。
 
 ```powershell
@@ -122,6 +126,39 @@ DSH 使用 `--no-default-features --features dsh-companion`。开发组件只在
 自配服务模式以 `editor-window.json` 保存位置、尺寸和置顶。允许记录手动历史时，明确保存的单份草稿写入同一开发目录的 `editor-draft.json`，下次启动恢复。草稿包含原文、语言和方案 ID，按明文保存；不保存译文、启动参数或凭据。关闭历史时草稿仅存于内存。提交上限为 32,000 个字符，持久化草稿另做敏感信息检查。
 
 **验证。** `./native/scripts/stage3.ps1 -Step Test` 运行原生和共享 Rust 回归，存在旧基线时逐名比对。`-Step Measure` 链接 x64 Release，临时置顶本次测试窗口，使用合成文本和本地回环，检查流式编辑、回放请求数、草稿及窗口恢复。测量时保持桌面可见，不操作该窗口。结果位于 `artifacts/rune-stage3/`，内存为字节。`drawIntervalsMs` 包含程序化滚动和服务发包的节奏；`updateToAckMs` 记录从状态更新到 Rune `after_presented` 回调的时间。Windows CPU 后端以事件循环确认绘制，不能据此推算物理显示延迟。真实中文输入法和读屏体验需人工验证。
+
+## Stage 4 管理中心与翻译浮窗
+
+### 4A / 4B 视觉验收
+
+在 Windows x64 的仓库根目录用 PowerShell 7.2+ 运行[预览脚本](../native/scripts/stage4.ps1)。使用 Rust 1.99.1、MSVC（含 `dumpbin`）和 Windows SDK，无需 Node 服务。首次 Release 构建可能需要几分钟，等终端显示「管理中心已就绪（PID …）」。
+
+```powershell
+./native/scripts/stage4.ps1 -Step Manual
+```
+
+默认中文、深色；也可传 `-Theme Light -Language en` 或 `-Theme System`。关闭窗口即退出。此入口只在独立版开发程序中使用 `--center-preview`，不启动宿主管道、翻译服务、托盘或桌面监听，不读取已安装应用、配置、凭据和真实历史。开关、暂停和快捷键只在预览内模拟，不向系统注册快捷键或发送翻译请求。所有更改仅保留至本次退出。
+
+| 检查位置 | 建议操作 |
+| --- | --- |
+| 窗口 | 在默认 1040 × 716 和最小 740 × 530 之间调整窗口，检查 72 点窄导航、52 点标题栏、按钮命中和文字边界。左下角查看键盘操作，右上角切换语言和主题。 |
+| 概览 | 切换方案，检查语言方向和「预览浮窗」的示例译文。试用暂停、恢复、关闭划词、启用复制后翻译时取消确认，以及模拟快捷键选择。 |
+| 方案 | 浏览另一项，核对行高亮与「使用中」标志。明确启用后返回概览，检查当前方案。 |
+| 应用 | 用 Ctrl+F 搜索示例应用，切换权限，返回概览检查允许数。再次进入保留搜索条件。 |
+| 历史、设置 | 选中历史条目，对照原文与译文。切换模拟账号开关，观察概览的暂停原因。右下角还原示例会保留所选语言和主题。 |
+
+Ctrl+1 至 Ctrl+5 切换页面。下拉菜单可用方向键移动，Enter 确认，Esc 取消并还原焦点。`./native/scripts/stage4.ps1 -Step Test` 运行管理中心的 Rune Headless 测试。日志、隔离目录与程序副本保存在 `artifacts/rune-stage4/`。
+
+### 交付顺序
+
+| 阶段 | 范围 |
+| --- | --- |
+| 4A | [原生视觉规范](../native/crates/aura-desktop/src/center/style.rs)与[通用控件](../native/crates/aura-desktop/src/center/controls.rs)：沿用 Workbench 的深石墨灰工作面 `#38414A`、浅蓝链接 `#8BC0FF` 和蓝色指示条 `#2880F0`。选中项叠加半透明蓝底，浅色主题加深链接文字。预览用图标和文字，确认操作用实色按钮，暂停和警告保留琥珀色。 |
+| 4B | [窗口和导航](../native/crates/aura-desktop/src/center/view.rs)、[概览](../native/crates/aura-desktop/src/center/overview.rs)、其余四个目的地的可交互示例。先验收布局和操作。 |
+| 4C | 方案、术语库、按应用规则的实际编辑与保存。分别表达浏览项、生效方案和未保存修改。 |
+| 4D | 整合历史及重译校验，接入 DSH 账号授权、计费说明、触发、通知、隐私、诊断与恢复。 |
+| 4E | 统一译文浮窗。通过托盘或专用快捷键主动唤起手动输入，保留草稿、组词、取消和迟到响应保护；历史详情可对照原文。用新流程替代独立双语编辑器入口。 |
+| 4F | 接入 DSH 宿主、构建及组包，验证安装、授权、启停、回退、完整性及无 WebView2 环境。真实账号、计费请求及对外发布另行授权。 |
 
 ## Stage 6 · 独立版发布链切换
 

@@ -12,6 +12,8 @@ compile_error!("Choose exactly one product");
 
 use aura_runtime::{aura_guard as guard, selection as shared};
 
+#[cfg(any(feature = "standalone", test))]
+mod center;
 mod desktop;
 mod editor;
 mod mock;
@@ -199,6 +201,12 @@ impl Drop for Instance {
 mod i18n;
 
 fn main() -> Result<(), String> {
+    // The design preview owns a regular window only. It must not start the
+    // desktop worker, bind storage, grant a trigger, or bypass a host handshake.
+    #[cfg(feature = "standalone")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--center-preview")) {
+        return center::run(std::env::args().skip(2));
+    }
     #[cfg(all(debug_assertions, feature = "standalone"))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-shortcut")) {
         triggers::verify_registration();

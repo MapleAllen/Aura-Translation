@@ -11,7 +11,7 @@
 | `packages/host-sdk` | 启动随包提供的 Windows 组件、筛选环境变量、维护管道和请求生命周期。 |
 | `src-tauri/crates/aura-runtime` | 两个壳共用的翻译引擎、执行器、请求注册、配置与凭据、历史、Win32 取词和事件监听。`standalone` 包含 MCP，`dsh` 包含协议 v2 和固定宿主路由。 |
 | `src-tauri/src` | Tauri 窗口、IPC、触发和授权、通知、更新及 WebView2 可用性检查。 |
-| `native/crates/aura-desktop` | Windows 开发版的 Rune 事件循环、CPU 浮层、选区会话、托盘、快捷键与剪贴板授权。 |
+| `native/crates/aura-desktop` | Windows 开发版的 Rune 事件循环、CPU 浮层、选区会话、托盘、快捷键与剪贴板授权。`center/` 实现管理中心的导航、概览与共用控件。 |
 | `ui/` | Svelte 界面、交互、本地化和 Tauri 调用。 |
 | `plugins/` | 各宿主的插件入口、元数据和模型适配。插件版本独立于桌面版本。 |
 | `distribution/dsh/index.json` | DSH 的公开安装索引，只包含展示信息和版本定位，不存放可执行文件。 |
@@ -32,6 +32,8 @@
 ## 修改与验证
 
 Windows 独立版和 DSH 桌面组件的分发入口继续使用 Tauri 和 Svelte。两个工作区以本地路径依赖同一个 `aura-runtime`，由各自的窗口适配层提交请求并提供授权复核。详见 [Rune 开发版验证入口](rune-migration.md#stage-2-开发版验证)。
+
+[管理中心预览](rune-migration.md#stage-4-管理中心与翻译浮窗)在独立版中通过 `--center-preview` 单独启动，所有交互使用内存示例。此入口在创建 `Service` 及注册任何桌面触发器之前分流。DSH 组件保留宿主握手要求，预览开关不授予账号权限。
 
 本地运行和各模块的测试命令见[贡献指南](../CONTRIBUTING.md#验证改动)。
 
