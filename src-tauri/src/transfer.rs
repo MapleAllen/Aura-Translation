@@ -227,7 +227,7 @@ impl PortableProfile {
         let (provider, model) = (self.provider, self.model);
         // The companion preview explicitly discloses the account route.
         #[cfg(aura_host)]
-        let (provider, model) = if crate::host::attached() {
+        let (provider, model) = if crate::capabilities::host_managed() {
             (Provider::Host, crate::host::PROFILE.model.to_owned())
         } else {
             (provider, model)
@@ -449,7 +449,8 @@ pub(crate) async fn export_backup(
     };
     tauri::async_runtime::spawn_blocking(move || {
         check_path(&path)?;
-        config::write_json(&path, &backup).map_err(|_| "无法写入备份文件。".to_owned())?;
+        let bytes = serde_json::to_vec_pretty(&backup).map_err(|_| INVALID)?;
+        config::write_backup(&path, &bytes).map_err(|_| "无法写入备份文件。".to_owned())?;
         Ok(true)
     })
     .await

@@ -1,12 +1,7 @@
 use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
-pub fn default_hotkey() -> &'static str {
-    ""
-}
-
-pub fn normalize_persisted_hotkey(hotkey: &str) -> String {
-    hotkey.trim().to_owned()
-}
+#[cfg(test)]
+pub use aura_runtime::hotkey::*;
 
 pub fn register_if_missing(
     hotkey: &str,

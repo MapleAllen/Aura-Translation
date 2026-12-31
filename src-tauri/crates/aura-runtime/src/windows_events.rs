@@ -9,7 +9,7 @@ use std::{
         Arc,
     },
 };
-use tokio::sync::Notify;
+type Wake = Arc<dyn Fn() + Send + Sync>;
 use windows::{
     core::w,
     Win32::{
@@ -29,7 +29,7 @@ use windows::{
     },
 };
 
-pub(crate) fn quiet() -> bool {
+pub fn quiet() -> bool {
     matches!(
         unsafe { SHQueryUserNotificationState() },
         Ok(QUNS_BUSY | QUNS_PRESENTATION_MODE | QUNS_RUNNING_D3D_FULL_SCREEN)
@@ -46,24 +46,24 @@ struct Listener {
     changes: AtomicU64,
 }
 
-pub(crate) struct Events(Arc<Listener>);
+pub struct Events(Arc<Listener>);
 
 impl Events {
-    pub(crate) fn active(&self) -> bool {
+    pub fn active(&self) -> bool {
         self.0.active.load(Ordering::Acquire)
     }
-    pub(crate) fn changes(&self) -> u64 {
+    pub fn changes(&self) -> u64 {
         self.0.changes.load(Ordering::Acquire)
     }
 
-    pub(crate) fn start(wake: Arc<Notify>) -> (Self, Receiver<()>) {
+    pub fn start(wake: impl Fn() + Send + Sync + 'static) -> (Self, Receiver<()>) {
         let (tx, rx) = mpsc::sync_channel(1);
         let state = Arc::new(Listener::default());
         let listener = state.clone();
         let result = std::thread::Builder::new()
             .name("aura-windows-events".into())
             .spawn(move || {
-                listen(listener, wake, tx);
+                listen(listener, Arc::new(wake), tx);
             });
         if result.is_err() {
             record(Code::ClipboardListener);
@@ -72,7 +72,7 @@ impl Events {
         (Self(state), rx)
     }
 
-    pub(crate) fn stop(&self) {
+    pub fn stop(&self) {
         // The pump can still be starting when the app exits. With this order,
         // either it observes stopping or we obtain a live message queue.
         self.0.stopping.store(true, Ordering::SeqCst);
@@ -93,7 +93,7 @@ impl Drop for Events {
 
 thread_local! {
     // OUTOFCONTEXT dispatches callbacks on the thread that installed the hook.
-    static FOREGROUND: RefCell<Option<(SyncSender<()>, Arc<Notify>)>> = const { RefCell::new(None) };
+    static FOREGROUND: RefCell<Option<(SyncSender<()>, Wake)>> = const { RefCell::new(None) };
 }
 
 unsafe extern "system" fn on_foreground(
@@ -110,13 +110,13 @@ unsafe extern "system" fn on_foreground(
             if let Some((sender, wake)) = slot.as_ref() {
                 let _ = sender.try_send(());
                 // A permission change only refreshes the baseline, never dispatches text.
-                wake.notify_one();
+                wake();
             }
         }
     });
 }
 
-fn listen(listener: Arc<Listener>, wake: Arc<Notify>, tx: SyncSender<()>) {
+fn listen(listener: Arc<Listener>, wake: Wake, tx: SyncSender<()>) {
     unsafe {
         let window = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
@@ -164,14 +164,14 @@ fn listen(listener: Arc<Listener>, wake: Arc<Notify>, tx: SyncSender<()>) {
         listener
             .active
             .store(clipboard && !hook.is_invalid(), Ordering::Release);
-        wake.notify_one();
+        wake();
         while !listener.stopping.load(Ordering::SeqCst)
             && (clipboard || !hook.is_invalid())
             && GetMessageW(&mut msg, None, 0, 0).0 > 0
         {
             if Some(msg.hwnd) == window && msg.message == WM_CLIPBOARDUPDATE {
                 listener.changes.fetch_add(1, Ordering::Release);
-                wake.notify_one();
+                wake();
             } else {
                 let _ = DispatchMessageW(&msg);
             }
@@ -188,7 +188,7 @@ fn listen(listener: Arc<Listener>, wake: Arc<Notify>, tx: SyncSender<()>) {
             }
             let _ = DestroyWindow(w);
         }
-        wake.notify_one();
+        wake();
     }
 }
 
@@ -197,7 +197,7 @@ mod tests {
     use super::*;
     #[test]
     fn immediate_shutdown_cannot_leave_the_message_pump_alive() {
-        let (events, receiver) = Events::start(Arc::new(Notify::new()));
+        let (events, receiver) = Events::start(|| {});
         events.stop();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn message_window_and_foreground_hook_start_and_stop_without_clipboard_access() {
-        let (events, receiver) = Events::start(Arc::new(Notify::new()));
+        let (events, receiver) = Events::start(|| {});
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while !events.active() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));

@@ -29,7 +29,7 @@ jobs:
           cache: npm
       - name: Parse all PowerShell scripts
         run: |
-          foreach ($script in Get-ChildItem scripts -Filter *.ps1 -File) {
+          foreach ($script in Get-ChildItem scripts,native/scripts -Filter *.ps1 -File) {
             $errors = $null
             [void][Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$null, [ref]$errors)
             if ($errors) { throw ($errors -join "`n") }
@@ -53,12 +53,18 @@ jobs:
           if ($LASTEXITCODE) { throw 'Optional frontend failed to build.' }
           node scripts/check-trial-bundle.mjs --enabled
       - run: cargo fmt --all --check --manifest-path src-tauri/Cargo.toml
-      - run: cargo clippy --locked --workspace --all-targets --all-features --manifest-path src-tauri/Cargo.toml -- -D warnings
-      - run: cargo test --locked --lib -p aura-core --manifest-path src-tauri/Cargo.toml
-      - run: cargo test --locked --lib --manifest-path src-tauri/Cargo.toml
+      - run: cargo clippy --locked --workspace --all-targets --features guest-trial --manifest-path src-tauri/Cargo.toml -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets --no-default-features --features dsh-companion --manifest-path src-tauri/Cargo.toml -- -D warnings
+      - run: cargo test --locked --workspace --lib --manifest-path src-tauri/Cargo.toml
       - run: cargo test --locked --lib --features guest-trial --manifest-path src-tauri/Cargo.toml guest_
       - run: cargo build --locked --example verify_update --manifest-path src-tauri/Cargo.toml
       - run: ./scripts/test-updater.ps1
+      - name: Native Windows adapter and isolated companion
+        working-directory: native
+        run: |
+          cargo +1.99.1 test --locked --target x86_64-pc-windows-msvc -p aura-desktop
+          if ($LASTEXITCODE) { throw 'Native adapter tests failed.' }
+          cargo +1.99.1 build --locked --target x86_64-pc-windows-msvc -p aura-desktop --no-default-features --features dsh-companion
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-verifier

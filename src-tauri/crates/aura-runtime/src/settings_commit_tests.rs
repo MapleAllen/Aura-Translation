@@ -1,26 +1,22 @@
 use super::{config, persist_profile_config, profiles::TranslationProfilesStore, secrets};
 use super::{AppConfig, ConfigState, ProfilesState, Provider};
-use std::cell::Cell;
 use std::path::Path;
-
-thread_local! {
-    static FAIL_REPLACE: Cell<Option<&'static str>> = const { Cell::new(None) };
-    static FAIL_RESTORE: Cell<bool> = const { Cell::new(false) };
+fn faults<T>(f: impl FnOnce(&mut crate::scope::Faults) -> T) -> T {
+    f(&mut crate::scope::context().fixture.faults.lock().unwrap())
 }
-
 pub(super) fn fail_next_replace(file: &'static str) {
-    FAIL_REPLACE.set(Some(file));
+    faults(|x| x.replace = Some(file));
 }
-
 pub(super) fn before_replace(path: &Path) -> std::io::Result<()> {
-    if FAIL_REPLACE.get().is_some_and(|name| path.ends_with(name)) {
-        FAIL_REPLACE.set(None);
-        secrets::FAIL_KEY_WRITE.set(FAIL_RESTORE.replace(false));
-        return Err(std::io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(())
+    faults(|f| {
+        if f.replace.is_some_and(|name| path.ends_with(name)) {
+            f.replace = None;
+            f.write = std::mem::take(&mut f.restore);
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    })
 }
-
 const A: &str = "http://127.0.0.1:8111/v1";
 const B: &str = "http://127.0.0.1:8222/v1";
 const FIRST: &str = "synthetic-first";
@@ -87,7 +83,7 @@ fn failed_save(file: &'static str, key: &str) {
     let mut settings = Settings::default();
     settings.save(A, FIRST).unwrap();
     restart(A, FIRST);
-    FAIL_REPLACE.set(Some(file));
+    fail_next_replace(file);
     let error = settings.save(B, key).unwrap_err();
     assert!(error.contains(file));
     assert!(!error.contains(FIRST) && !error.contains(SECOND));
@@ -193,13 +189,13 @@ fn deleting_an_active_profile_rolls_back_all_provider_keys_until_both_files_comm
     let previous = || secrets::load_provider_api_key(&Provider::DeepSeek, Some(&id)).unwrap();
     // The earlier provider has already been staged when deletion of the
     // current provider fails. Both must still be available after rollback.
-    secrets::FAIL_KEY_DELETE.set(Some(Provider::Compatible.profile_secret_account_name(&id)));
+    faults(|x| x.delete = Some(Provider::Compatible.profile_secret_account_name(&id)));
     assert!(settings.delete(&id).is_err());
     assert_eq!(previous(), previous_provider.api_key);
     assert_eq!(compatible_key(&id), SECOND);
     assert_eq!(settings.revision, 2);
     for filename in ["config.json", "profiles.json"] {
-        FAIL_REPLACE.set(Some(filename));
+        fail_next_replace(filename);
         assert!(settings.delete(&id).is_err());
         assert_eq!(previous(), previous_provider.api_key);
         assert_eq!(compatible_key(&id), SECOND);
@@ -216,7 +212,7 @@ fn deleting_an_active_profile_rolls_back_all_provider_keys_until_both_files_comm
 fn failed_first_save_removes_uncommitted_credential() {
     let mut settings = Settings::default();
     settings.save(A, "").unwrap();
-    FAIL_REPLACE.set(Some("config.json"));
+    fail_next_replace("config.json");
     assert!(settings.save(B, SECOND).is_err());
     restart(A, "");
 }
@@ -225,7 +221,7 @@ fn failed_first_save_removes_uncommitted_credential() {
 fn rejected_credential_change_keeps_files_and_key_readable() {
     let mut settings = Settings::default();
     settings.save(A, FIRST).unwrap();
-    secrets::FAIL_KEY_WRITE.set(true);
+    faults(|x| x.write = true);
     assert!(settings.save(B, SECOND).is_err());
     restart(A, FIRST);
 }
@@ -234,8 +230,8 @@ fn rejected_credential_change_keeps_files_and_key_readable() {
 fn failed_rollback_blocks_reads_until_a_successful_retry() {
     let mut settings = Settings::default();
     settings.save(A, FIRST).unwrap();
-    FAIL_REPLACE.set(Some("profiles.json"));
-    FAIL_RESTORE.set(true);
+    fail_next_replace("profiles.json");
+    faults(|x| x.restore = true);
     let error = settings.save(B, SECOND).unwrap_err();
     assert!(error.starts_with("系统凭据库") && error.contains("重新填写"));
     assert!(!error.contains(FIRST) && !error.contains(SECOND));
@@ -247,7 +243,7 @@ fn failed_rollback_blocks_reads_until_a_successful_retry() {
     assert!(config.api_key.is_empty());
     let read = || secrets::load_provider_api_key(&config.provider, Some(&config.active_profile_id));
     assert!(read().is_err());
-    FAIL_REPLACE.set(Some("config.json"));
+    fail_next_replace("config.json");
     assert!(settings.save(B, SECOND).is_err());
     assert!(read().is_err());
     settings.save(B, SECOND).unwrap();
@@ -334,7 +330,7 @@ fn failed_storage_switch_keeps_the_previously_selected_source() {
     use config::ApiKeyStorage::PlaintextFallback;
     let mut settings = Settings::default();
     settings.save(A, FIRST).unwrap();
-    FAIL_REPLACE.set(Some("profiles.json"));
+    fail_next_replace("profiles.json");
     assert!(settings
         .save_with_storage(B, SECOND, PlaintextFallback)
         .is_err());
@@ -346,7 +342,7 @@ fn failed_storage_switch_keeps_the_previously_selected_source() {
     let system_key =
         || secrets::load_provider_api_key(&Provider::Compatible, Some("default")).unwrap();
     assert!(system_key().is_empty());
-    FAIL_REPLACE.set(Some("profiles.json"));
+    fail_next_replace("profiles.json");
     assert!(settings.save(A, FIRST).is_err());
     let (mut config, issues) = AppConfig::load_with_issues();
     assert!(issues.is_empty());

@@ -138,7 +138,7 @@ impl TranslationProfilesStore {
         self.clone()
     }
 
-    pub(crate) fn for_editor(mut self) -> Self {
+    pub fn for_editor(mut self) -> Self {
         for profile in &mut self.profiles {
             profile.api_key.clear();
         }
@@ -286,7 +286,7 @@ pub(crate) fn profiles_path() -> PathBuf {
     crate::config::settings_dir().join("profiles.json")
 }
 
-pub(crate) fn next_profile_id() -> String {
+pub fn next_profile_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
     let timestamp = SystemTime::now()

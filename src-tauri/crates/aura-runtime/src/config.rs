@@ -15,8 +15,8 @@ pub enum Provider {
     Ollama,
     Compatible,
     Mcp,
-    #[cfg(aura_host)]
-    #[cfg_attr(feature = "dsh-companion", serde(rename = "dsh"))]
+    #[cfg(feature = "dsh")]
+    #[cfg_attr(feature = "dsh", serde(rename = "dsh"))]
     Host,
 }
 
@@ -28,7 +28,7 @@ impl Provider {
             Provider::OpenRouter => "https://openrouter.ai/api/v1",
             Provider::Compatible => "http://127.0.0.1:1234/v1",
             Provider::Mcp => "http://127.0.0.1:8000/mcp",
-            #[cfg(aura_host)]
+            #[cfg(feature = "dsh")]
             Provider::Host => crate::host::PROFILE.endpoint,
             Provider::Ollama => "http://localhost:11434/v1",
         }
@@ -73,7 +73,7 @@ impl Provider {
             ],
             Provider::Compatible => vec![],
             Provider::Mcp => vec!["translate".into()],
-            #[cfg(aura_host)]
+            #[cfg(feature = "dsh")]
             Provider::Host => vec![crate::host::PROFILE.model.into()],
             Provider::Ollama => vec![
                 "mistral".to_string(),
@@ -87,8 +87,8 @@ impl Provider {
         matches!(self, Provider::DeepSeek | Provider::OpenRouter)
     }
     pub fn supports_key(&self) -> bool {
-        #[cfg(aura_host)]
-        if crate::host::attached() || self == &Self::Host {
+        #[cfg(feature = "dsh")]
+        if crate::scope::host_managed() || self == &Self::Host {
             return false;
         }
         !matches!(self, Provider::Ollama)
@@ -103,7 +103,7 @@ impl Provider {
             Provider::Ollama => "ollama",
             Provider::Compatible => "compatible",
             Provider::Mcp => "mcp",
-            #[cfg(aura_host)]
+            #[cfg(feature = "dsh")]
             Provider::Host => crate::host::PROFILE.id,
         }
     }
@@ -115,7 +115,7 @@ impl Provider {
             Provider::Ollama => "provider:ollama",
             Provider::Compatible => "provider:compatible",
             Provider::Mcp => "provider:mcp",
-            #[cfg(aura_host)]
+            #[cfg(feature = "dsh")]
             Provider::Host => crate::host::SECRET_ACCOUNT,
         }
     }
@@ -307,8 +307,8 @@ impl<'de> Deserialize<'de> for AppConfig {
             setup_completed,
             notifications_enabled,
         };
-        #[cfg(aura_host)]
-        if crate::host::attached() {
+        #[cfg(feature = "dsh")]
+        if crate::scope::host_managed() {
             crate::host::validate(&config).map_err(serde::de::Error::custom)?;
         }
         Ok(config)
@@ -318,8 +318,8 @@ impl<'de> Deserialize<'de> for AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         let provider = Provider::default();
-        #[cfg(aura_host)]
-        let provider = if crate::host::attached() {
+        #[cfg(feature = "dsh")]
+        let provider = if crate::scope::host_managed() {
             Provider::Host
         } else {
             provider
@@ -334,7 +334,7 @@ impl Default for AppConfig {
             source_lang: "auto".to_string(),
             target_lang: "Chinese".to_string(),
             desktop: crate::desktop::Preferences {
-                local_only: crate::capabilities::host_managed(),
+                local_only: crate::scope::host_managed(),
                 ..Default::default()
             },
             recipe: Default::default(),
@@ -355,7 +355,7 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
-    pub(crate) fn clipboard_monitor_enabled(&self) -> bool {
+    pub fn clipboard_monitor_enabled(&self) -> bool {
         self.aura_mode_enabled && !self.desktop.paused()
     }
 
@@ -422,27 +422,11 @@ impl AppConfig {
     }
 }
 
-pub(crate) fn data_folder() -> &'static str {
-    #[cfg(aura_host)]
-    if crate::host::attached() {
-        return crate::host::DATA_FOLDER;
-    }
-    "aura-translation"
+pub fn settings_dir() -> PathBuf {
+    crate::scope::context().settings.clone()
 }
-
-pub(crate) fn settings_dir() -> PathBuf {
-    #[cfg(test)]
-    {
-        thread_local!(static DIR: TestDirectory = TestDirectory::new());
-        DIR.with(|dir| dir.0.clone())
-    }
-    #[cfg(not(test))]
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(data_folder())
-}
-
 pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+    crate::scope::check(path)?;
     match fs::read(path) {
         Ok(data) => serde_json::from_slice(&data).map(Some).map_err(|err| {
             // Serde errors may contain literal values from the input.
@@ -489,7 +473,24 @@ pub(crate) fn write_json_checked(
     value: &impl Serialize,
     validate: impl FnMut() -> std::io::Result<()>,
 ) -> Result<(), String> {
+    write_atomic(
+        path,
+        |file| Ok(serde_json::to_writer_pretty(file, value)?),
+        validate,
+    )
+}
+
+#[cfg(feature = "legacy")]
+pub fn write_backup(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_atomic(path, |file| file.write_all(bytes), || Ok(()))
+}
+fn write_atomic(
+    path: &Path,
+    encode: impl FnOnce(&mut std::io::BufWriter<fs::File>) -> std::io::Result<()>,
+    validate: impl FnMut() -> std::io::Result<()>,
+) -> Result<(), String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    crate::scope::check(path)?;
     let tmp = path.with_extension(format!(
         "json.{}.{}.tmp",
         std::process::id(),
@@ -500,6 +501,7 @@ pub(crate) fn write_json_checked(
         fs::create_dir_all(parent).map_err(failure)?;
     }
     // A competing writer must never truncate or remove another pending save.
+    crate::scope::check(path)?;
     let file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -507,13 +509,17 @@ pub(crate) fn write_json_checked(
         .map_err(failure)?;
     let write = || -> std::io::Result<()> {
         let mut file = std::io::BufWriter::new(file);
-        serde_json::to_writer_pretty(&mut file, value)?;
+        encode(&mut file)?;
         file.flush()?;
         file.get_ref().sync_all()?;
         drop(file);
         #[cfg(test)]
         crate::settings_commit_tests::before_replace(path)?;
-        replace_file(&tmp, path, validate)
+        let mut validate = validate;
+        replace_file(&tmp, path, || {
+            crate::scope::check(path).map_err(std::io::Error::other)?;
+            validate()
+        })
     };
     write().map_err(|e| {
         let _ = fs::remove_file(&tmp);
@@ -521,14 +527,17 @@ pub(crate) fn write_json_checked(
     })
 }
 
-#[cfg(test)]
-pub(crate) struct TestDirectory(pub PathBuf);
+#[cfg(any(test, feature = "test-support"))]
+pub struct TestDirectory(pub PathBuf);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl TestDirectory {
     pub fn new() -> Self {
+        Self::at(settings_dir())
+    }
+    pub(crate) fn at(root: PathBuf) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
+        let path = root.join(format!(
             "aura-settings-test-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -538,7 +547,7 @@ impl TestDirectory {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for TestDirectory {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);

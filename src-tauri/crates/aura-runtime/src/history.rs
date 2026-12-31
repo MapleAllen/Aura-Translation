@@ -79,7 +79,7 @@ pub fn verify_stdio_binding(config: &AppConfig, expected: Option<&str>) -> Resul
 
 pub struct TranslationHistoryStore {
     entries: Vec<TranslationHistoryEntry>,
-    path: PathBuf,
+    path: Option<PathBuf>,
     keep: usize,
     days: u64,
     recording: bool,
@@ -87,6 +87,18 @@ pub struct TranslationHistoryStore {
 }
 
 impl TranslationHistoryStore {
+    /// For explicit development trials. Retention and replay checks are the
+    /// same, but there is no backing file to read or write.
+    pub fn in_memory() -> Self {
+        Self {
+            entries: vec![],
+            path: None,
+            keep: MAX_HISTORY_ENTRIES,
+            days: 0,
+            recording: true,
+            load_error: None,
+        }
+    }
     pub fn load_with_issues() -> (Self, Vec<String>) {
         Self::load_from_path(history_path())
     }
@@ -101,7 +113,7 @@ impl TranslationHistoryStore {
         (
             Self {
                 entries,
-                path,
+                path: Some(path),
                 keep: MAX_HISTORY_ENTRIES,
                 days: 0,
                 recording: true,
@@ -200,6 +212,24 @@ impl TranslationHistoryStore {
             .cloned()
     }
 
+    /// A history preview can stay open while the backing file is removed or
+    /// replaced. Do not authorize a send from a stale or ambiguous record.
+    pub fn for_replay(&self, id: &str) -> Option<TranslationHistoryEntry> {
+        let mut matching = self.retained(self.keep, self.days).filter(|e| e.id == id);
+        let entry = matching.next()?;
+        if matching.next().is_some() {
+            return None;
+        }
+        if let Some(path) = &self.path {
+            let entries = read_json::<Vec<TranslationHistoryEntry>>(path).ok()??;
+            let mut saved = entries.iter().filter(|e| e.id == id);
+            if saved.next() != Some(entry) || saved.next().is_some() {
+                return None;
+            }
+        }
+        Some(entry.clone())
+    }
+
     pub fn translation_for_copy(&self, entry_id: &str) -> Result<String, String> {
         self.retained(self.keep, self.days)
             .find(|e| e.id == entry_id && !e.translated_text.is_empty())
@@ -241,8 +271,11 @@ impl TranslationHistoryStore {
         }
         // A file can also become unreadable after startup. Leave it intact
         // for the explicit backup and recovery flow on the next launch.
-        read_json::<Vec<TranslationHistoryEntry>>(&self.path)?;
-        write_json(&self.path, &entries)
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        read_json::<Vec<TranslationHistoryEntry>>(path)?;
+        write_json(path, &entries)
     }
 }
 
@@ -273,7 +306,7 @@ mod tests {
 
     impl HistoryFixture {
         fn new() -> Self {
-            let directory = std::env::temp_dir().join(format!(
+            let directory = crate::config::settings_dir().join(format!(
                 "aura-history-test-{}-{}",
                 std::process::id(),
                 next_history_id()
@@ -324,6 +357,43 @@ mod tests {
         config.recipe.args = vec!["a.js".into(), "--private=synthetic".into()];
         config.recipe.env_name = "FIXTURE_CREDENTIAL".into();
         config
+    }
+
+    #[test]
+    fn replay_refuses_removed_replaced_and_duplicate_records() {
+        let fixture = HistoryFixture::new();
+        let mut h = fixture.load();
+        record_sample(&mut h, 1).unwrap();
+        let entry = h.list().pop().unwrap();
+        assert_eq!(h.for_replay(&entry.id).as_ref(), Some(&entry));
+        let mut other = entry.clone();
+        other.source_text.push('!');
+        write_json(&fixture.path, &vec![other]).unwrap();
+        assert!(h.for_replay(&entry.id).is_none());
+        write_json(&fixture.path, &vec![entry.clone(), entry.clone()]).unwrap();
+        assert!(h.for_replay(&entry.id).is_none());
+        fs::remove_file(&fixture.path).unwrap();
+        assert!(h.for_replay(&entry.id).is_none());
+    }
+
+    #[test]
+    fn memory_history_replays_only_retained_records_and_never_writes_a_file() {
+        let mut h = TranslationHistoryStore::in_memory();
+        let prefs = crate::desktop::Preferences {
+            keep: 2,
+            ..Default::default()
+        };
+        h.set_policy(&prefs).unwrap();
+        for n in 0..3 {
+            record_sample(&mut h, n).unwrap();
+        }
+        assert_eq!(h.list().len(), 2);
+        let id = h.list()[0].id.clone();
+        assert_eq!(h.for_replay(&id).unwrap().source_text, "source 2");
+        assert_eq!(h.delete(&id).unwrap().len(), 1);
+        assert!(h.for_replay(&id).is_none());
+        assert!(h.clear().unwrap().is_empty());
+        assert!(!history_path().exists());
     }
 
     fn original_replay(
@@ -535,8 +605,8 @@ mod tests {
         };
         #[cfg(not(windows))]
         {
-            store.path = fixture.path.with_extension("blocked");
-            fs::create_dir(&store.path).unwrap();
+            store.path = Some(fixture.path.with_extension("blocked"));
+            fs::create_dir(store.path.as_ref().unwrap()).unwrap();
         }
         let config = AppConfig {
             api_key: "synthetic-private-value".into(),

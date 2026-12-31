@@ -43,13 +43,16 @@ function Expand-AuraSignedPayload {
 
 # Only the standard, unsigned Tauri project files are copied. The bundle command
 # runs on a scratch copy of the raw executable, never on a signed application.
-function Copy-AuraBundleProject([string]$Stage, [string]$Target) {
+function Copy-AuraBundleProject([string]$Stage, [string]$Target, [switch]$MetadataOnly) {
     $sourceRoot = Split-Path $PSScriptRoot
     $release = "src-tauri/target/$Target/release"
-    foreach ($file in @('package.json','package-lock.json','src-tauri/tauri.conf.json','src-tauri/Cargo.toml',
+    $files = @('package.json','package-lock.json','src-tauri/tauri.conf.json','src-tauri/Cargo.toml',
             'src-tauri/crates/aura-core/Cargo.toml','src-tauri/crates/aura-core/src/lib.rs',
+            'src-tauri/crates/aura-runtime/Cargo.toml','src-tauri/crates/aura-runtime/src/lib.rs',
             'src-tauri/Cargo.lock','src-tauri/build.rs','src-tauri/src/main.rs','src-tauri/src/lib.rs',
-            'src-tauri/examples/verify_update.rs','src-tauri/installer/hooks.nsh',"$release/aura-translation.exe")) {
+            'src-tauri/examples/verify_update.rs','src-tauri/installer/hooks.nsh')
+    if (!$MetadataOnly) { $files += "$release/aura-translation.exe" }
+    foreach ($file in $files) {
         $dest = Join-Path $stage $file
         New-Item -ItemType Directory -Path (Split-Path $dest) -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path $sourceRoot $file) -Destination $dest

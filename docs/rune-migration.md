@@ -1,0 +1,145 @@
+# Aura 桌面端迁移到 Rust + Rune
+
+**Stage 0–2 已手工验收，Stage 3 待手工验收。** Windows 先交付无 WebView2 的 DSH 预览版，再切换独立版。现有 Tauri 版本继续维护。
+
+## 架构边界与隔离
+
+| 归属 | 决策 |
+| --- | --- |
+| 桌面入口 | `native/` 与 `src-tauri/` 各有 Cargo 工作区、工具链、`Cargo.lock` 和构建目录。Rune 与 Tauri 各自管理主线程和窗口，不互相链接。每次只允许一个入口接管真实划词、快捷键和写入。 |
+| 共享逻辑 | [aura-core](../src-tauri/crates/aura-core/src/lib.rs) 只用标准库，无 I/O。Stage 2 在 `src-tauri/crates/aura-runtime` 按需抽取服务，Rune 通过路径依赖引用，同步[旧版签名暂存清单](../scripts/windows-signing.ps1)。 |
+| 公共接口 | 只暴露标准库类型、Aura 数据与错误、[TranslationEventSink](../src-tauri/crates/aura-runtime/src/translate.rs) 等自有 trait。窗口句柄留在平台适配层。禁止将 Tauri、Rune、`windows`、Tokio、reqwest 类型跨工作区传递。 |
+| 异步执行 | 默认由 `aura-runtime` 在每个进程中用一条专用线程驱动一个 Tokio 单线程运行时，阻塞工作限并发。壳层提交命令、接收事件，不注入执行器。退出时停止接单、取消请求、清理 MCP 子进程、限时收尾并显式关闭运行时。 |
+| 数据隔离 | 首次读写前显式指定 [RuntimeScope](../src-tauri/crates/aura-runtime/src/scope.rs)，禁止根据管道连接或 `ready` 时序推断。开发版使用 `aura-translation-native-dev` 或 `aura-translation-dsh-native-dev`，目录不可用则停止，禁止回落到生产路径。 |
+| 防误写 | 配置、方案、历史、日志、恢复、缓存、凭据服务名、单实例与通知身份均隔离，禁写正式启动项。兼容测试仅显式加载隔离副本和测试凭据，拒绝指向正式目录的路径或联接。正式接管前确保旧进程退出。 |
+
+## Rune 特性与系统能力
+
+锁定 [OpenCode v2.6.0 使用的 Rune](https://github.com/anomalyco/opencode/blob/v2.6.0/packages/desktop/Cargo.toml) 提交 `ee8292efbc2fae95cba793cdda7db67c8221f25f`，升级单独评审。关闭[默认特性](https://github.com/anomalyco/rune/blob/ee8292efbc2fae95cba793cdda7db67c8221f25f/crates/rune/Cargo.toml)，优先用系统字体。
+
+| 构建 | Rune Features | 用途 |
+| --- | --- | --- |
+| A 最小 | `desktop-shell`、`text-full` | 测量基础开销，不能据此判定 CPU 浮层或编辑能力 |
+| **B 默认** | A + `cpu-boot`、`text-edit`（含选择）、`accessibility` | Windows 正式路线，覆盖透明浮层和可编辑普通窗口 |
+| C 画质对照 | B + `uber-shaders` | 100% 缩放手测未见明显收益，仅保留对照。默认关闭 `layer-effects`、媒体和浏览器特性 |
+| 自动化 | 按需启用 `headless`、`tooling` | 元素树、脚本交互及关键截图。测试工具和开发面板不进正式包 |
+
+| 现有能力 | Rune 侧替代与约束 |
+| --- | --- |
+| 托盘、`global-shortcut` | Rune 托盘和 [shortcuts](https://github.com/anomalyco/rune/blob/ee8292efbc2fae95cba793cdda7db67c8221f25f/crates/rune/src/shortcuts/windows.rs)。保留暂停、动态菜单与[注册冲突回滚](../src-tauri/src/lib.rs#L1299)。 |
+| `clipboard-manager` | Win32 文本读写，沿用[变化监听](../src-tauri/crates/aura-runtime/src/windows_events.rs)、序列号和自复制抑制。关闭监听后不读，取词拒绝时不能回退读取剪贴板。 |
+| `notification` | 系统通知用 `rune-notify`，遵守用户偏好。应用内提示由 Rune 重建 `NotificationCenter`。 |
+| `single-instance`、开机启动 | Windows 适配层按用户与会话互斥，仅转发允许的唤起动作。保留 `--login`、`--settings`、`--translate` 语义及[启动项归属](../src-tauri/src/autostart.rs)。 |
+| [文件选择器](../src-tauri/src/transfer/dialog.rs) | 优先用 `native-file-dialog` 的 [STA 实现](https://github.com/anomalyco/rune/blob/ee8292efbc2fae95cba793cdda7db67c8221f25f/crates/rune/src/file_dialog/windows.rs)。验证 JSON 过滤、取消、覆盖确认、不写最近文件及随窗口清理。禁止将 [with_raw_handle](https://github.com/anomalyco/rune/blob/ee8292efbc2fae95cba793cdda7db67c8221f25f/crates/rune/src/window/handle/requests.rs#L245-L256) 借出的 HWND 带出回调。 |
+| `updater`、`guest-trial` | 独立版改用 Rust 更新器，DSH 和 Scoop 由各自渠道更新。Rune 不迁移游客在线试译、端点及专属词库，保留已配置服务的试译。旧构建保留[排除检查](../scripts/check-trial-bundle.mjs)，新产物也须验证。 |
+
+## Stage 0 · 最小技术探针（Go）
+
+2026-12-29，Windows x64 的 0A 构建、0B 浮窗复验及微软拼音手测通过。全路径优先纯 CPU，托盘不预热 GPU。DX12 和 WARP 仅作对照与降级验证。
+
+| 项目 | 定案与验证 |
+| --- | --- |
+| 工具链与构建 | [Rust 1.99.1](../native/rust-toolchain.toml) + [B 组](../native/crates/aura-spike/Cargo.toml)，关闭 `uber-shaders`。Windows MSVC 使用 [`+crt-static`](../native/.cargo/config.toml)，已消除 `VCRUNTIME140.dll` 直接依赖。 |
+| 划词浮层 | [方案 A](../native/crates/aura-spike/src/overlay.rs) 使用 `RendererKind::Cpu`。弹出时锁定屏幕和锚点，固定透明画布，文字与卡片高度在同一帧缓动更新。已验证选区与焦点保持、按钮命中、透明区和阴影穿透。 |
+| 普通窗口 | 默认 `CpuFirst::Only`，不主动启动 DX12。150% 应用内缩放下完成流式追加、滚动及调整窗口大小。微软拼音候选框跟随正常，组词时 Enter、Esc、Backspace 符合预期。 |
+| 资源与降级 | 冷托盘及 CPU 气泡均未观察到 GPU 设备创建。收起 330 秒时私有工作集分别约 2.90 和 4.95 MB。DX12 对照约 301 秒后显存归零。强制 WARP 收起、重开和滚动通过。 |
+| DSH | [受限启动](../native/scripts/smoke-dsh.mjs)通过，保留环境白名单与 System32 PATH。空缓存及隔离目录拒写时均能出帧，协议流无污染，退出无残留。 |
+
+**不阻塞 Stage 1 的待验项**　ARM64 已通过 `cargo check`，仍需补齐 MSVC 链接环境并真机验证。真实多屏混合 DPI、双显卡独显休眠、多品牌第三方输入法另行验收。
+
+[测量入口](../native/scripts/measure.ps1)与[自动判定](../native/scripts/summarize.mjs)保留在仓库，原始记录位于本地 `artifacts/rune-spike/`。
+
+## Stage 1–5 · 先完成 DSH 闭环
+
+| 阶段 | 交付与验收 |
+| --- | --- |
+| Stage 1 · 原生划词图标与浮窗 | 显式启动后[读取真实选区](../src-tauri/src/selection.rs)，仅用可控延迟的固定中英文流。还原图标、明暗主题、固定、复制与关闭。旧分片不得覆盖新选区，关闭后可再次唤起。Rust 与 Svelte 共用 [en.json](../ui/lib/locales/en.json) 和消息测试样例。 |
+| Stage 2 · 共享运行时与桌面服务 | 抽取 `aura-runtime`，接通托盘、快捷键、剪贴板、按应用规则和模拟宿主。纳入 [MCP HTTP/stdio](../src-tauri/crates/aura-runtime/src/mcp.rs) 与 [Job Object 清理](../src-tauri/crates/aura-runtime/src/mcp_job.rs)，DSH 排除独立服务执行路径。验收流式增量、用量、重试、撤权、取消及宿主断开。 |
+| Stage 3 · 双语编辑与历史 | 重建 `TranslationWindowView`、`TranslationPopup`、语言选择、历史列表与回放确认。保留草稿、原方案及 MCP 绑定校验。验证 IME、键盘与屏幕阅读器、重译和回放不重复发送。 |
+| Stage 4 · DSH 设置中心与无 WebView2 预览闭环 | 覆盖账号授权与计费、触发、应用、方案术语、导入路由告知、历史隐私、诊断和恢复。调整[构建](../scripts/dsh/build.ps1)、[组包](../scripts/dsh/package.mjs)与 [CI](../.github/workflows/dsh.yml)。保留 `aura-dsh.exe`、架构选择和完整性校验。在无 WebView2 环境验证组件，另用真实 DSH 验证启停、翻译、取消、回退到上一固定包。 |
+| Stage 5 · 独立版完整设置与旧数据兼容 | 补齐服务商、凭据、代理、MCP 工具与执行授权、开机启动。用隔离副本验证首次读取、保存后旧版回读、受损数据恢复和[保存失败保留旧凭据](../src-tauri/crates/aura-runtime/src/settings_commit_tests.rs)。 |
+
+**请求与写入**　按窗口实例和请求编号区分任务，自动选区另验令牌。发送与重试前复核服务、代理、暂停、敏感内容及授权。仅自动重试连接建立失败；已收到部分结果、HTTP 5xx 或执行结果不明时停止。关闭或替换后丢弃迟到事件，按最新策略仅为有效成功请求写一次历史。保留 [选区竞态](../src-tauri/src/selection.rs) 和 [窗口重建](../src-tauri/src/translate.rs) 用例。
+
+**DSH 协议 v2**　拆开[绑定宿主与发送就绪](../src-tauri/crates/aura-runtime/src/host/mod.rs)。校验 `hello` → 确定宿主与数据作用域 → 启动管道、事件循环、托盘与请求处理 → 发送 `ready` → 按需开窗。就绪前失败走 `startup`。保留旧组件的 [`webview` 分支](../packages/host-sdk/index.js#L140-L149)。就绪后开窗失败单独诊断，不重发握手、不切换账号。`stdout` 只写协议帧。
+
+**界面与测试**　保留 `DashboardService`、`DashboardApps`、`ProfileManager` 的关键操作，简化 `DashboardOverview` 装饰和加载动画，复用 [dashboardArt](../ui/lib/dashboardArt.ts) 必要图标及[许可](../static/Lucide-LICENSE.txt)。按行为迁移旧测试。Rust 测规则与竞态，Rune Headless 测组件树和交互，原生窗口行为由 Windows 实测。
+
+## Stage 2 开发版验证
+
+在仓库根目录用 Windows x64、PowerShell 7、Node 24 和对应的 Rust/MSVC 工具链运行。性能脚本还需要 Python 3、`dumpbin` 和 Windows 的 Process V2、GPU Process Memory、GPU Engine 计数器。每次运行在 `artifacts/rune-stage2/` 下新建目录。
+
+```powershell
+./native/scripts/stage2.ps1 -Step Manual
+```
+
+首次编译或源码变更后，Release 链接可能需要几分钟。**请等到终端显示「划词监听已就绪（PID …）」并保留该终端**。`Evidence:` 指向本次日志目录；若已返回 PowerShell 提示符且没有就绪提示，查看其中的 `link-standalone.log` 和 `standalone/result.json`（若已启动）。
+
+这个入口启动独立版和一个只监听 `127.0.0.1` 随机端口的 HTTP/SSE 服务。在记事本里拖选一段非敏感示例并点击图标，气泡会逐步显示「本机回环已收到：」和实际选区。可传 `-SourcePid 1234` 限定测试编辑器的进程。剪贴板和快捷键初始关闭，托盘变更仅在本次运行生效。测试固定、滚动、复制、替换、暂停、关闭，再从托盘退出；回环服务随之停止。此模式不加载开发配置、方案和密钥，不记录历史。固定模拟流单独用 `--listen --mock` 启动。
+
+**自配服务。** 在 `native/` 下执行 `cargo +1.99.1 run --locked --target x86_64-pc-windows-msvc -p aura-desktop -- --listen`，首次启动会建立独立的 `%APPDATA%\aura-translation-native-dev\config.json`。先退出，在此开发目录配置服务，再按同一命令启动。不要拷贝生产文件或凭据。示例（将模型名替换为已安装的本机模型）：
+
+```json
+{
+  "provider": "ollama",
+  "api_base_url": "http://localhost:11434/v1",
+  "model": "local-model",
+  "source_lang": "auto",
+  "target_lang": "Chinese",
+  "aura_mode_enabled": false,
+  "desktop": { "selection": "icon", "local_only": true, "history": "none" }
+}
+```
+
+`desktop.selection` 可选 `off`、`icon`、`modifier`、`instant`。`desktop.rules` 以应用标识为键，可限制 `enabled`、`trigger`、`profile`；全局关闭划词时应用规则不能开启它。`aura_mode_enabled` 单独控制复制后翻译。多方案使用同目录的 `profiles.json`，有方案时以其活动项为准。运行中检测到配置或方案文件变更会拒绝继续使用旧授权，需重新启动。联网服务同时需要 `local_only: false` 和 `--allow-remote`；MCP 需确认完整地址，stdio 还需要 `--approve-stdio` 和匹配命令、参数、环境名、凭据来源的 `stdio_approval`。不要把密钥放进命令行。联网和工具执行可能产生费用或把文字发送给第三方。
+
+| `-Step` | 检查内容 |
+| --- | --- |
+| `2A` | 两个工作区的回归与 x64 链接、作用域、签名暂存元数据、ACL、词库。存在旧基线时逐名生成 `coverage.json`。 |
+| `2B` | 相同隐藏 Edit 控件选区和回环响应、流式解析、撤权与重试、MCP HTTP/stdio、进程树、宿主管道。 |
+| `2C` | Windows 事件窗口、应用规则、无系统剪贴板读写的阻断测试、真实快捷键冲突和 Rune 布局。 |
+| `2D` | 分别链接两个 x64 Release，记录直接导入、单文件 ZIP、受限 SDK 启动、断流与实际 CPU 气泡。持续约六分钟，另计构建时间。 |
+
+DSH 使用 `--no-default-features --features dsh-companion`。开发组件只在父进程通过 v2 握手后启动，默认不监听取词、不调用账号。SDK 启停测试保留原始启动参数。业务测试通过 SDK 的 `connect` 连接显式合成负载，宿主模拟探测、增量、用量及取消。独立版走回环 SSE。二者均关闭真实输入、历史和气泡命中；先后启动，活动阶段错开，收起后的空闲观察期重叠。`summary.json` 的内存单位为字节，CPU 百分比以一个逻辑核为 100%，时间单位为毫秒。首帧及间隔取数据更新后的 `after_presented` 确认，包含模拟服务发包节奏，不能作为显示器刷新率。数据仅用于开发回归，真实账号、分发包和人工交互另行验收。
+
+## Stage 3 双语编辑器试用
+
+在仓库根目录用 PowerShell 7 运行。若之前的 Aura 原生开发版仍在运行，先从该开发版托盘退出。
+
+```powershell
+./native/scripts/stage3.ps1 -Step Manual
+```
+
+等终端显示「双语编辑窗口已就绪（PID …）」后，保留终端。此入口启动 `--editor`，不注册划词、剪贴板监听和全局快捷键。两个示例方案都将文本发往本机随机端口的 HTTP/SSE 回显服务，不调用模型。请用非敏感样例，草稿和历史只在本次进程中保留。复制按钮会写系统剪贴板。
+
+1. 在左栏用中文输入法组词，验证候选框、Enter、Esc 和退格。普通 Enter 换行，Ctrl+Enter 翻译；可用 Tab 切换控件。试用两栏选择与复制、长文滚动、Ctrl+Z 撤销及重做。
+2. 提交后继续修改左栏，右栏显示上一份提交的结果。试用取消、重译、语言和方案切换。Ctrl+S 保存草稿，Ctrl+N 新建；有未提交修改时检查取消、放弃及保存。
+3. Ctrl+H 打开历史。搜索原文、译文或方案，点状态和语言对循环筛选。在详情中载入只供查看；重译时先核对原方案与当前方案的目的地，再确认发送。试用单条删除与清空。
+4. 固定、移动和调整窗口大小，关闭后从托盘的「翻译窗口」重开，核对草稿、位置、尺寸和置顶。用托盘的「退出」结束试用。
+
+**自配服务与存储。** 使用上节的隔离开发配置，把启动参数 `--listen` 改为 `--editor` 即可只启用编辑窗口。`--listen` 也能从托盘打开编辑器；编辑窗口打开期间暂停自动取词和剪贴板翻译。编辑器内切换方案和语言仅影响本窗口。首次授权和配置变更遵循 Stage 2 的规则。回放前重新核对记录、方案、服务地址、模型及 MCP 启动绑定。旧的 stdio 记录缺少绑定时，原方案回放会被拒绝。
+
+自配服务模式以 `editor-window.json` 保存位置、尺寸和置顶。允许记录手动历史时，明确保存的单份草稿写入同一开发目录的 `editor-draft.json`，下次启动恢复。草稿包含原文、语言和方案 ID，按明文保存；不保存译文、启动参数或凭据。关闭历史时草稿仅存于内存。提交上限为 32,000 个字符，持久化草稿另做敏感信息检查。
+
+**验证。** `./native/scripts/stage3.ps1 -Step Test` 运行原生和共享 Rust 回归，存在旧基线时逐名比对。`-Step Measure` 链接 x64 Release，临时置顶本次测试窗口，使用合成文本和本地回环，检查流式编辑、回放请求数、草稿及窗口恢复。测量时保持桌面可见，不操作该窗口。结果位于 `artifacts/rune-stage3/`，内存为字节。`drawIntervalsMs` 包含程序化滚动和服务发包的节奏；`updateToAckMs` 记录从状态更新到 Rune `after_presented` 回调的时间。Windows CPU 后端以事件循环确认绘制，不能据此推算物理显示延迟。真实中文输入法和读屏体验需人工验证。
+
+## Stage 6 · 独立版发布链切换
+
+| 子项 | 约束与验收 |
+| --- | --- |
+| 6a 自维护 NSIS | 完整 `.nsi` 替代 `tauri bundle`，保留现有安装身份、每用户安装、目录、卸载项、启动项归属和禁止降级。沿用 [hooks.nsh](../src-tauri/installer/hooks.nsh) 的数据与凭据清理边界。升级保留数据，卸载仅经确认清理自有项。无 WebView2 可首次安装与翻译。 |
+| 6b 原生更新器 | 复用 [minisign-verify 验证逻辑](../src-tauri/examples/verify_update.rs) 与[代理路由及退出授权](../src-tauri/src/updates.rs)。固定可信源、架构、版本化 URL 和签名版本绑定。取消、代理失效、签名错误或拒绝退出均不安装。 |
+| 6c 签名发布与跨代升级 | 同步替换 [windows-signing](../scripts/windows-signing.ps1) 和 [SignPath](../scripts/signpath.ps1) 的 `UNK → NSS` 假设。核对安装包内 EXE 与已批准签名程序逐字节一致。分别验证 Authenticode、时间戳与[更新签名及清单](../scripts/windows-updates.ps1)，兼容期可保留 CI 签名 CLI。 |
+
+**两跳升级分别验收**。在隔离环境记录自动检查、下载验签、安装、重启后的版本与数据。单独手动覆盖安装不算通过。
+
+1. **旧 Tauri → 首个 Rune NSIS**　从[现网 v0.4.0 x64](https://github.com/MapleAllen/Aura-Translation/blob/v0.4.0/src-tauri/src/updates.rs) 启用自动检查，沿用 `tauri-plugin-updater`、旧 `latest.json` 格式、资产名及内置 Minisign 公钥。用户确认后由旧客户端自动下载、验签并调用新安装包。验证现网 `/P /UPDATE` 被动安装和按需传递的 `/R`、`/ARGS`，另测 `/S /UPDATE` 全静默兼容。
+2. **首个 Rune → 后续 Rune**　由新更新器独立走通同一路径，分架构验证正常升级及篡改、版本不符和取消时保留旧版本。若切换受阻，暂停推广并通过正常签名发布更高版本修复包。
+
+## Stage 7 · 旧架构清理
+
+待所有仍受支持的目标完成替代、两跳升级和回退验证，再清理旧 UI、Tauri、WebView2 检测及构建依赖，更新安装说明、截图工具和 CI。保留尚未迁移的 macOS、Linux 路径。便携单 EXE 另按实际动态依赖决定。
+
+## 性能判定
+
+按[既有采样口径](dsh-footprint.md)在同机、同架构、同构建模式和固定输入下对照。独立版与 DSH 分报，排除宿主，区分原始 EXE、压缩包、安装包、额外下载、私有内存及 GPU 占用。Stage 0 记录探针开销，Stage 2 建立业务基线。历史约 140 MB 仅作参考，安装包 5 MB、托盘 25 MB 均为探索目标。

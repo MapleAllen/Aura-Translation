@@ -6,7 +6,7 @@ authors = ["MapleAllen"]
 edition = "2021"
 
 [workspace]
-members = ["crates/aura-core"]
+members = ["crates/aura-core", "crates/aura-runtime"]
 resolver = "2"
 
 [lib]
@@ -17,15 +17,17 @@ name = "aura_translation_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-default = []
+default = ["standalone"]
+standalone = ["aura-runtime/standalone"]
 guest-trial = []
-dsh-companion = []
+dsh-companion = ["aura-runtime/dsh"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 url = "2"
 
 [dependencies]
+aura-runtime = { path = "crates/aura-runtime", features = ["legacy"] }
 aura-core = { path = "crates/aura-core" }
 tauri = { version = "2.12", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
@@ -47,7 +49,6 @@ url = "2"
 tauri-plugin-global-shortcut = "2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 winreg = "0.55"
 tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-updater = { version = "2.12", default-features = false, features = ["native-tls", "system-proxy"] }
@@ -55,16 +56,15 @@ png = "0.18"
 windows = { version = "0.62", features = ["Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Graphics_Gdi", "Win32_UI_Input_Ime", "Win32_System_DataExchange", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Com", "Win32_System_Threading", "Win32_System_Variant", "Win32_Foundation", "Win32_System_Ole", "Win32_System_LibraryLoader", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Diagnostics_ToolHelp", "Win32_Storage_Packaging_Appx", "Win32_System_SystemInformation"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-app-kit = { version = "0.3.0", features = ["NSPasteboard"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
-keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
 
 [dev-dependencies]
+aura-runtime = { path = "crates/aura-runtime", features = ["test-support"] }
 minisign-verify = "0.2"
 wiremock = "0.6"
 

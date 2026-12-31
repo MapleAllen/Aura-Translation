@@ -394,7 +394,10 @@ fn arguments(
     Ok(args)
 }
 
-pub async fn discover(client: &reqwest::Client, c: &AppConfig) -> Result<Vec<String>, String> {
+pub(crate) async fn discover(
+    client: &reqwest::Client,
+    c: &AppConfig,
+) -> Result<Vec<String>, String> {
     tokio::time::timeout(
         std::time::Duration::from_secs(crate::desktop::timeout(&c.recipe)),
         async {
@@ -415,7 +418,7 @@ pub async fn discover(client: &reqwest::Client, c: &AppConfig) -> Result<Vec<Str
     .await
     .map_err(|_| "MCP 初始化或工具发现超时")?
 }
-pub async fn translate(
+pub(crate) async fn translate(
     client: &reqwest::Client,
     c: &AppConfig,
     text: &str,
@@ -804,6 +807,104 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
         );
     }
 
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn runtime_cancel_during_stdio_handshake_reaps_the_process_tree() {
+        use crate::translate::{Intent, TranslationErrorPayload, TranslationEventSink};
+        use windows::Win32::{
+            Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT},
+            System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+        };
+        struct Silent;
+        impl TranslationEventSink for Silent {
+            fn emit_done(&mut self, _: u64) {}
+            fn emit_chunk(&mut self, _: u64, _: String) {
+                panic!("unexpected chunk")
+            }
+            fn emit_retry(&mut self, _: u64, _: u8) {
+                panic!("unexpected retry")
+            }
+            fn emit_error(&mut self, _: TranslationErrorPayload) {
+                panic!("expected cancellation")
+            }
+        }
+        let dir = crate::config::TestDirectory::new();
+        let marker = dir.0.join("tree");
+        let mut config = config("stdio:node".into());
+        config.recipe.args = vec![
+            "-e".into(),
+            r#"
+          process.stdin.once('data',()=>{
+            const child=require('node:child_process').spawn(process.execPath,
+              ['-e','console.log(process.pid);setTimeout(()=>{},12000)'],
+              {detached:true,stdio:['ignore','pipe','ignore'],windowsHide:true})
+            child.stdout.once('data',line=>{
+              const fs=require('node:fs'),p=process.argv[1]
+              fs.writeFileSync(p+'.tmp',process.pid+' '+String(line).trim())
+              fs.renameSync(p+'.tmp',p)
+            })
+          })
+        "#
+            .into(),
+            marker.to_string_lossy().into(),
+        ];
+        config.recipe.stdio_approval=Some(serde_json::from_value(json!({
+            "command":config.api_base_url,"args":config.recipe.args,"env_name":"","use_api_key":true
+        })).unwrap());
+        let runtime = crate::Runtime::isolated().unwrap();
+        let registry = crate::request::CancellationRegistry::default();
+        let (registration, signal) = registry.register(7).unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        runtime
+            .submit(
+                signal,
+                Intent {
+                    config,
+                    text: "test".into(),
+                    source_lang: "auto".into(),
+                    target_lang: "Chinese".into(),
+                    automatic: false,
+                },
+                Silent,
+                || true,
+                move |r| {
+                    let _ = tx.send(r);
+                },
+            )
+            .unwrap();
+        let pids = tokio::time::timeout(std::time::Duration::from_secs(6), async {
+            loop {
+                if let Ok(ids) = std::fs::read_to_string(&marker) {
+                    break ids;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await
+            }
+        })
+        .await
+        .unwrap();
+        let processes = pids
+            .split_whitespace()
+            .map(|s| unsafe {
+                OpenProcess(PROCESS_SYNCHRONIZE, false, s.parse().unwrap()).unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(processes.len(), 2);
+        for p in &processes {
+            assert_eq!(unsafe { WaitForSingleObject(*p, 0) }, WAIT_TIMEOUT)
+        }
+        registry.cancel(7);
+        let done = tokio::time::timeout(std::time::Duration::from_secs(2), rx)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(done.cancelled && !registration.claim_history());
+        for p in processes {
+            let exit = unsafe { WaitForSingleObject(p, 2000) };
+            unsafe { CloseHandle(p).unwrap() };
+            assert_eq!(exit, WAIT_OBJECT_0);
+        }
+    }
     #[tokio::test]
     #[cfg(windows)]
     async fn closing_stdio_session_terminates_wrapper_descendants() {

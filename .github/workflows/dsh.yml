@@ -14,6 +14,7 @@ on:
       - 'scripts/check-trial-bundle.mjs'
       - 'scripts/version.mjs'
       - 'src-tauri/**'
+      - 'native/**'
       - 'ui/**'
       - 'static/**'
       - 'package*.json'
@@ -44,7 +45,10 @@ jobs:
       - run: npm ci
       - run: node --test scripts/dsh/*.test.mjs
       - run: npm test -- ui/lib/SettingsPanel.test.ts ui/lib/dashboard.test.ts -t "Harness|registered hosts"
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --features dsh-companion host::tests
+      - run: |
+          $result = cargo test --locked --manifest-path src-tauri/Cargo.toml -p aura-runtime --lib --features dsh host::tests
+          $result | Write-Host
+          if ($LASTEXITCODE -or !($result -match 'test result: ok\. [1-9]')) { throw 'Host tests did not run successfully.' }
       - name: Exercise the debug companion and real WebView2 before merge
         if: github.event_name == 'pull_request'
         env:

@@ -21,10 +21,7 @@ pub struct SystemCapabilities {
 /// A companion build cannot start outside its parent plugin. Ordinary builds
 /// neither read inherited pipes nor offer a host account as a provider.
 pub(crate) fn host_managed() -> bool {
-    #[cfg(aura_host)]
-    return crate::host::attached();
-    #[cfg(not(aura_host))]
-    false
+    aura_runtime::scope::host_managed()
 }
 
 pub(crate) fn scoop_managed() -> bool {

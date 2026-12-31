@@ -12,7 +12,7 @@ fn filename(id: &str) -> &str {
     id.rsplit('\\').next().unwrap_or(id)
 }
 
-pub(crate) fn maintenance(id: &str) -> bool {
+pub fn maintenance(id: &str) -> bool {
     let Some(stem) = filename(id).strip_suffix(".exe") else {
         return false;
     };
@@ -36,7 +36,7 @@ pub(crate) fn maintenance(id: &str) -> bool {
         .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-pub(crate) fn label(id: &str, description: String, shortcut: Option<&str>) -> String {
+pub fn label(id: &str, description: String, shortcut: Option<&str>) -> String {
     let file = filename(id);
     let stem = file.strip_suffix(".exe").unwrap_or(file);
     let known = match file {
@@ -100,7 +100,7 @@ pub(super) fn rule_id<'a>(rules: &BTreeMap<String, Rule>, id: &'a str) -> Cow<'a
     group(id).map_or(Cow::Borrowed(id), Cow::Owned)
 }
 
-pub(crate) fn normalize(rules: &mut BTreeMap<String, Rule>) {
+pub fn normalize(rules: &mut BTreeMap<String, Rule>) {
     let mut aliases: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for id in rules.keys() {
         if let Some(key) = group(id) {
@@ -123,7 +123,7 @@ pub(crate) fn normalize(rules: &mut BTreeMap<String, Rule>) {
 }
 
 /// Same-name programs may share a publisher without sharing an identity.
-pub(crate) fn differentiators(ids: &[&str], publishers: Vec<String>) -> Vec<String> {
+pub fn differentiators(ids: &[&str], publishers: Vec<String>) -> Vec<String> {
     let unique = |values: &[String]| {
         values.iter().all(|v| !v.is_empty())
             && values

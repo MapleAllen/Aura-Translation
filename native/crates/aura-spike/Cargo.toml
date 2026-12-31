@@ -1,0 +1,19 @@
+[package]
+name = "aura-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[features]
+# B is the selected profile. Use --no-default-features for the A/C controls.
+default = ["probe-b"]
+probe-a = ["rune/desktop-shell", "rune/text-full"]
+probe-b = ["probe-a", "rune/cpu-boot", "rune/text-edit", "rune/accessibility", "dep:serde_json", "dep:rune-win32"]
+probe-c = ["probe-b", "rune/uber-shaders"]
+
+[dependencies]
+rune.workspace = true
+serde_json = { version = "1", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+rune-win32 = { workspace = true, optional = true }
