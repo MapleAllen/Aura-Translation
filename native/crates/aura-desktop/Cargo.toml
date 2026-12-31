@@ -6,7 +6,7 @@ publish = false
 
 [features]
 default = ["standalone"]
-standalone = ["aura-runtime/standalone"]
+standalone = ["aura-runtime/standalone", "rune/native-file-dialog"]
 dsh-companion = ["aura-runtime/dsh"]
 
 [dependencies]

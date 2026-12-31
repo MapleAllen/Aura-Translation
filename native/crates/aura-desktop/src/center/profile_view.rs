@@ -1,5 +1,5 @@
 use super::{controls::*, icons::*, style::*, *};
-use rune::{Align, El, col, icon, row, text_input};
+use rune::{Align, El, col, el, icon, row, text_input};
 
 fn header(s: &Center, p: &Style) -> El {
     let current = &s.entries[s.browsing];
@@ -48,6 +48,94 @@ fn header(s: &Center, p: &Style) -> El {
     }
     head
 }
+fn instructions(s: &Center, p: &Style) -> El {
+    let tab = |key, name, terms| {
+        let selected = terms == s.glossary;
+        let caption = s.tr(name);
+        let mut button = hit(p, key, caption, move |s, tx| {
+            if !s.composing() {
+                s.glossary = terms;
+                tx.focus(
+                    if terms {
+                        "profile-terms"
+                    } else {
+                        "profile-prompt"
+                    },
+                    tx.focus_visible(),
+                );
+            }
+        })
+        .h(30.)
+        .px(7.)
+        .checked(selected)
+        .child(label(
+            caption,
+            13.,
+            550.,
+            if selected { p.accent } else { p.dim },
+        ));
+        if selected {
+            button = button.child(el().absolute(0., 28.).w_full().h(2.).fill(p.indicator));
+        }
+        button
+    };
+    let count = s
+        .draft
+        .terms
+        .text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count();
+    let tabs = row()
+        .w_full()
+        .center_y()
+        .gap(6.)
+        .child(tab("prompt-tab", "自定义提示词", false))
+        .child(tab("terms-tab", "个人术语库", true))
+        .child(label(count.to_string(), 12., 500., p.subtle));
+    let input = if s.glossary {
+        text_input(&s.draft.terms, font(14., 400.))
+            .key("profile-terms")
+            .label(s.tr("个人术语库"))
+            .placeholder(s.tr("每行一组，如 robust = 稳健的"), p.subtle)
+            .on_edit(|s: &mut Center| &mut s.draft.terms)
+    } else {
+        text_input(&s.draft.prompt, font(14., 400.))
+            .key("profile-prompt")
+            .label(s.tr("自定义提示词"))
+            .placeholder(s.tr("领域、风格与格式要求"), p.subtle)
+            .on_edit(|s: &mut Center| &mut s.draft.prompt)
+    };
+    let input = input
+        .w_full()
+        .min_h(if p.compact { 52. } else { 130. })
+        .wrap()
+        .return_inserts_newline(true)
+        .padding(10.)
+        .fill(p.field)
+        .border(1., p.edge)
+        .radius(RADIUS)
+        .focus_ring(1.5, -1., p.accent)
+        .color(p.ink)
+        .caret_color(p.accent)
+        .selection_color(p.selection)
+        .on_input_change(|s: &mut Center, _| s.notice = None);
+    let mut panel = col().w_full().gap(6.).child(tabs);
+    if s.glossary && !p.compact {
+        panel = panel.child(
+            label(
+                s.tr("每行一组：原词 = 译词 或 原词 → 译词。"),
+                13.,
+                400.,
+                p.dim,
+            )
+            .w_full()
+            .wrap(),
+        );
+    }
+    panel.child(input)
+}
+
 fn form(s: &Center, p: &Style) -> El {
     let name = text_input(&s.draft.name, font(14., 450.))
         .key("profile-name")
@@ -114,27 +202,9 @@ fn form(s: &Center, p: &Style) -> El {
         .child(label(s.tr("翻译服务"), 14., 500., p.dim))
         .child(gap())
         .child(label(service, 14., 450., p.ink).truncate().help(service));
-    let prompt = text_input(&s.draft.prompt, font(14., 400.))
-        .key("profile-prompt")
-        .label(s.tr("自定义提示词"))
-        .placeholder(s.tr("领域、风格与格式要求"), p.subtle)
-        .w_full()
-        .min_h(if p.compact { 62. } else { 130. })
-        .wrap()
-        .return_inserts_newline(true)
-        .padding(10.)
-        .fill(p.field)
-        .border(1., p.edge)
-        .radius(RADIUS)
-        .focus_ring(1.5, -1., p.accent)
-        .color(p.ink)
-        .caret_color(p.accent)
-        .selection_color(p.selection)
-        .on_edit(|s: &mut Center| &mut s.draft.prompt)
-        .on_input_change(|s: &mut Center, _| s.notice = None);
     let mut fields = col()
         .w_full()
-        .gap(if p.compact { 8. } else { 14. })
+        .gap(if p.compact { 6. } else { 14. })
         .py(2.)
         .child(
             col()
@@ -154,13 +224,7 @@ fn form(s: &Center, p: &Style) -> El {
                 .wrap(),
         )
     }
-    fields.child(
-        col()
-            .w_full()
-            .gap(6.)
-            .child(label(s.tr("自定义提示词"), 13., 500., p.dim))
-            .child(prompt),
-    )
+    fields.child(instructions(s, p))
 }
 fn footer(s: &Center, p: &Style) -> El {
     let active = &s.entries[s.state.active].fields.name;
@@ -218,8 +282,17 @@ pub(super) fn editor(s: &Center, p: &Style) -> El {
         .child(scroll("profile-fields").child(form(s, p)))
         .child(line(p));
     if let Some((msg, true)) = s.notice {
+        let mut error = s.tr(msg).to_owned();
+        if matches!(msg, store::TERM_FORMAT | store::TERM_CONFLICT)
+            && let Some((line, _)) = store::term_issue(&s.draft.terms.text)
+        {
+            error = s
+                .tr("第 {0} 行：{1}")
+                .replace("{0}", &line.to_string())
+                .replace("{1}", &error);
+        }
         body = body.child(
-            label(s.tr(msg), 13., 500., p.warning)
+            label(error, 13., 500., p.warning)
                 .role("alert")
                 .w_full()
                 .wrap(),

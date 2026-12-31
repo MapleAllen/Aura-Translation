@@ -84,7 +84,7 @@ pub(super) fn profiles(s: &Center, p: &Style) -> El {
         .child(profile_view::editor(s, p))
 }
 
-pub(super) fn apps(s: &Center, p: &Style) -> El {
+pub(super) fn app_search(s: &Center, p: &Style) -> El {
     let search = text_input(&s.search, font(14., 400.))
         .key("search")
         .label(s.tr("搜索应用"))
@@ -97,105 +97,25 @@ pub(super) fn apps(s: &Center, p: &Style) -> El {
         .align_y(Align::Center)
         .w(0.)
         .grow(1.)
-        .on_edit(|s: &mut Center| &mut s.search);
-    let n = s.state.allowed.iter().filter(|x| **x).count();
-    let toolbar = row()
-        .w_full()
-        .center_y()
-        .gap(12.)
-        .child(
-            row()
-                .w(256.)
-                .h(CONTROL)
-                .gap(8.)
-                .center_y()
-                .px(10.)
-                .fill(p.field)
-                .border(1., p.edge)
-                .radius(RADIUS)
-                .focus_within_ring(1.5, 0., p.accent)
-                .child(icon(&SEARCH, 16.).color(p.dim))
-                .child(search),
-        )
-        .child(gap())
-        .child(label(
-            format!("{}   {n} / {}", s.tr("已允许"), APPS.len()),
-            13.,
-            500.,
-            p.dim,
-        ));
-    let table_row = || row().px(12.).gap(10.).w_full().center_y();
-    let head = table_row()
-        .h(36.)
-        .fill(p.field)
-        .child(label(s.tr("应用名称"), 13., 500., p.dim).w(0.).grow(1.))
-        .child(label(s.tr("翻译方案"), 13., 500., p.dim).w(168.))
-        .child(label(s.tr("自动翻译"), 13., 500., p.dim).w(155.));
-    let mut table = scroll("app-list");
-    let query = s.search.text.trim().to_lowercase();
-    let mut any = false;
-    for (i, &name) in APPS
-        .iter()
-        .enumerate()
-        .filter(|(_, name)| name.to_lowercase().contains(&query))
-    {
-        any = true;
-        let enabled = s.state.allowed[i];
-        let value = if enabled {
-            &s.entries[s.state.active].fields.name
-        } else {
-            "—"
-        };
-        table = table
-            .child(
-                table_row()
-                    .h(p.row)
-                    .child(label(name, 14., 500., p.ink).w(0.).grow(1.).truncate())
-                    .child(
-                        label(value, 14., 400., p.dim)
-                            .w(168.)
-                            .truncate()
-                            .help(value),
-                    )
-                    .child(
-                        row()
-                            .center_y()
-                            .w(155.)
-                            .gap(6.)
-                            .child(switch(
-                                p,
-                                format!("allow-{i}"),
-                                name,
-                                enabled,
-                                move |s, _| s.state.allowed[i] = !s.state.allowed[i],
-                            ))
-                            .child(label(
-                                s.tr(if enabled { "已允许" } else { "已禁止" }),
-                                13.,
-                                450.,
-                                p.dim,
-                            )),
-                    ),
-            )
-            .child(line(p));
-    }
-    if !any {
-        table = table.child(row().w_full().h(80.).center().child(label(
-            s.tr("没有匹配的应用"),
-            14.,
-            450.,
-            p.dim,
-        )))
-    }
-    col()
-        .w_full()
+        .on_edit(|s: &mut Center| &mut s.search)
+        .on_input_change(|s: &mut Center, tx| {
+            s.notice = None;
+            tx.scroll_to("app-list", 0., 0.);
+        });
+    row()
+        .w(0.)
         .grow(1.)
-        .min_h(0.)
-        .px(p.inset)
-        .py(20.)
-        .gap(14.)
-        .child(toolbar)
-        .child(col().w_full().grow(1.).min_h(0.).child(head).child(table))
+        .max_w(320.)
+        .h(CONTROL)
+        .gap(8.)
+        .center_y()
+        .px(10.)
+        .fill(p.field)
+        .border(1., p.edge)
+        .radius(RADIUS)
+        .focus_within_ring(1.5, 0., p.accent)
+        .child(icon(&SEARCH, 16.).color(p.dim))
+        .child(search)
 }
 
 pub(super) fn history(s: &Center, p: &Style) -> El {

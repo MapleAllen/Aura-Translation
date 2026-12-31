@@ -50,7 +50,7 @@ try {
             $info.Environment[$key]=[Environment]::GetEnvironmentVariable($key)
         }
         $info.ArgumentList.Add('--profiles')
-        Write-Host '[2/2] 打开原生开发版翻译方案。仅操作 %APPDATA%\aura-translation-native-dev。'
+        Write-Host '[2/2] 打开原生开发版方案与应用管理。配置目录：%APPDATA%\aura-translation-native-dev。'
     }else{
         foreach($key in 'APPDATA','LOCALAPPDATA','USERPROFILE'){
             $info.Environment[$key]=(New-Item -ItemType Directory -Path "$dir/env/$key").FullName
@@ -79,7 +79,8 @@ try {
         }
         $drain=$child.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
         if($Step -eq 'Profiles'){
-            Write-Host "方案管理已就绪（PID $($child.Id)）。Ctrl+N 新建，Ctrl+S 保存。方案名称和提示词以明文保存。"
+            Write-Host "方案管理已就绪（PID $($child.Id)）。Ctrl+2 方案与术语库，Ctrl+3 应用管理。Ctrl+N 新建，Ctrl+S 保存。"
+            Write-Host '方案名称、提示词、术语及应用规则路径以明文保存。应用页点刷新才识别当前可见应用。'
             Write-Host '启用后下次启动原生开发版翻译时生效。此窗口不运行桌面监听或翻译服务。'
         }else{
             Write-Host "管理中心已就绪（PID $($child.Id)）。仅使用示例数据，不连接账号、不读取选区，也不监听剪贴板。"

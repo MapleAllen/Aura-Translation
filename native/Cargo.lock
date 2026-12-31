@@ -1456,6 +1456,7 @@ dependencies = [
  "rune-a11y",
  "rune-codecs",
  "rune-core",
+ "rune-dbus",
  "rune-edit",
  "rune-el",
  "rune-gpu",

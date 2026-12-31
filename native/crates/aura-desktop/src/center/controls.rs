@@ -114,12 +114,21 @@ pub(super) fn selector(s: &Center, p: &Style, menu: Menu, value: &str) -> El {
         .child(icon(&DOWN, 15.).color(p.dim))
 }
 pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
+    let trigger_names;
     let names: Vec<&str> = match menu {
         Menu::Theme => Theme::ALL.map(|v| s.tr(v.label())).to_vec(),
         Menu::Pause => PAUSES.map(|v| s.tr(v)).to_vec(),
         Menu::Selection => TRIGGERS.map(|v| s.tr(v)).to_vec(),
         Menu::Shortcut => KEYS.map(|v| s.tr(v)).to_vec(),
         Menu::Profile => s.entries.iter().map(|v| v.fields.name.as_str()).collect(),
+        Menu::Filter => apps::FILTERS.map(|label| s.tr(label)).to_vec(),
+        Menu::Trigger(_) => {
+            trigger_names = s.trigger_names();
+            trigger_names.iter().map(String::as_str).collect()
+        }
+        Menu::Binding(_) => std::iter::once(s.tr("跟随当前方案"))
+            .chain(s.entries.iter().map(|e| e.fields.name.as_str()))
+            .collect(),
         Menu::From | Menu::To => s
             .language_options(menu)
             .iter()
@@ -132,8 +141,8 @@ pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
         .label(s.menu_name(menu))
         .anchored(menu.anchor(), Side::Bottom, Align::End, 5.)
         .w(match menu {
-            Menu::Profile => 328.,
-            Menu::Selection => 228.,
+            Menu::Profile | Menu::Binding(_) => 328.,
+            Menu::Selection | Menu::Trigger(_) => 238.,
             _ => 184.,
         })
         .fill(p.popup)
@@ -180,12 +189,27 @@ pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
                 .grow(1.)
                 .truncate(),
         );
-        if menu == Menu::Profile {
-            let direction = s.pair(&s.entries[index].fields);
+        let profile = match menu {
+            Menu::Profile => Some(index),
+            Menu::Binding(_) => index.checked_sub(1),
+            _ => None,
+        };
+        if let Some(i) = profile {
+            let entry = &s.entries[i];
+            let direction = if entry.blocked {
+                s.tr("仅本机策略已阻止").into()
+            } else {
+                s.pair(&entry.fields)
+            };
             item = item
                 .label(format!("{key} {direction}"))
                 .help(key)
-                .child(label(direction, 12., 400., p.dim));
+                .child(label(
+                    direction,
+                    12.,
+                    400.,
+                    if entry.blocked { p.warning } else { p.dim },
+                ));
         }
         if menu != Menu::Pause {
             item = item.child(if current {
@@ -206,6 +230,11 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
             "正式启用后，Aura 会自动读取允许应用中的复制内容并交给对应方案翻译。此次预览仅模拟开关。",
             Some("确认启用"),
         ),
+        Dialog::Help if s.persistent() => (
+            "键盘操作",
+            "Ctrl + 2　翻译方案\nCtrl + 3　应用管理\nCtrl + F　搜索应用\nCtrl + N　新建方案\nCtrl + S　保存方案\nTab / Shift + Tab　移动焦点\nEsc　关闭菜单或对话框",
+            None,
+        ),
         Dialog::Help => (
             "键盘操作",
             "Ctrl + 1–5　切换页面\nCtrl + F　搜索应用\nCtrl + N　新建方案\nCtrl + S　保存方案\nTab / Shift + Tab　移动焦点\n↑ / ↓　选择菜单项\nEnter　确认选择\nEsc　关闭菜单或对话框",
@@ -217,6 +246,23 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
             Some("还原示例"),
         ),
         Dialog::Sample => ("浮窗预览", "", None),
+        Dialog::Rule(edit) => (
+            "保存应用规则？",
+            match edit {
+                rules::Edit::Default(_) => {
+                    "更改所有跟随默认权限的应用，包括以后识别的应用。已单独设置的权限保持不变。"
+                }
+                rules::Edit::Reset(_) => "移除此应用的权限、划词方式和方案覆盖，恢复默认设置。",
+                rules::Edit::Profile(..) => {
+                    "该应用的自动翻译将使用所选方案和服务。当前方案不会切换。"
+                }
+                rules::Edit::Permission(..) => {
+                    "此权限控制来自该应用的翻译。不会开启全局划词或复制监听。"
+                }
+                rules::Edit::Trigger(..) => "只有全局划词已开启且允许此应用时，划词方式才会生效。",
+            },
+            Some("保存"),
+        ),
         Dialog::Unsaved(Next::Close) if !s.persistent() => (
             "有未保存的更改",
             "关闭后，所有示例和未保存的修改都会丢弃。",
@@ -287,6 +333,9 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
             )
     } else {
         box_ = box_.child(label(s.tr(title), 17., 650., p.ink));
+        if let Dialog::Rule(edit) = dialog {
+            box_ = box_.child(apps::confirmation(s, p, edit));
+        }
         if matches!(dialog, Dialog::Delete | Dialog::Activate) {
             let entry = &s.entries[s.browsing];
             box_ = box_.child(label(&entry.fields.name, 15., 500., p.ink).w_full().wrap());
@@ -356,6 +405,7 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
                     return;
                 }
                 Dialog::Delete | Dialog::Activate => return s.confirm_profile(dialog, tx),
+                Dialog::Rule(edit) => return s.apply_rule(edit, tx),
                 Dialog::Unsaved(Next::Close) if !s.persistent() => {
                     return s.discard(Next::Close, tx);
                 }

@@ -26,6 +26,9 @@ fn rail(s: &Center, p: &Style) -> El {
         )
         .child(gap());
     for page in Page::ALL {
+        if !s.has_page(page) {
+            continue;
+        }
         let symbol = match page {
             Page::Overview => &GRID,
             Page::Profiles => &LAYERS,
@@ -91,7 +94,7 @@ fn title(s: &Center, p: &Style, trailing: f32) -> El {
     } else {
         ("EN", "English")
     };
-    let mut bar = row()
+    row()
         .key("titlebar")
         .w_full()
         .h(HEADER)
@@ -100,11 +103,8 @@ fn title(s: &Center, p: &Style, trailing: f32) -> El {
         .gap(12.)
         .fill(p.bar)
         .center_y()
-        .window_drag();
-    if s.persistent() {
-        bar = bar.child(logo(28.));
-    }
-    bar.child(label(s.tr(s.page.title()), 19., 650., p.ink))
+        .window_drag()
+        .child(label(s.tr(s.page.title()), 19., 650., p.ink))
         .child(separator())
         .child(label("Aura Translation", 14., 450., p.dim))
         .child(gap())
@@ -151,7 +151,7 @@ fn footer(s: &Center, p: &Style) -> El {
             .child(icon(&SHIELD, 15.).color(p.accent))
             .child(
                 label(
-                    s.tr("开发版 · 方案保存在本机，不启动翻译或桌面监听。"),
+                    s.tr("开发版 · 本机保存，未启动翻译或桌面监听。"),
                     12.,
                     450.,
                     p.dim,
@@ -159,7 +159,16 @@ fn footer(s: &Center, p: &Style) -> El {
                 .truncate(),
             )
             .child(gap())
-            .child(label("Ctrl+N  /  Ctrl+S", 12., 450., p.subtle));
+            .child(label(
+                if s.page == Page::Apps {
+                    "Ctrl+F"
+                } else {
+                    "Ctrl+N  /  Ctrl+S"
+                },
+                12.,
+                450.,
+                p.subtle,
+            ));
     }
     row()
         .w_full()
@@ -205,14 +214,16 @@ pub(super) fn render(s: &Center, cx: &mut Cx<Center>) -> El {
     let body = match s.page {
         Page::Overview => overview::body(s, &p),
         Page::Profiles => pages::profiles(s, &p),
-        Page::Apps => pages::apps(s, &p),
+        Page::Apps => apps::body(s, &p),
         Page::History => pages::history(s, &p),
         Page::Settings => pages::settings(s, &p),
     };
-    let mut root = row().key("center").w_full().h_full().fill(p.canvas);
-    if !s.persistent() {
-        root = root.child(rail(s, &p))
-    }
+    let mut root = row()
+        .key("center")
+        .w_full()
+        .h_full()
+        .fill(p.canvas)
+        .child(rail(s, &p));
     root = root.child(
         col()
             .w(0.)

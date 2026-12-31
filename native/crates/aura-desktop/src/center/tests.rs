@@ -1,5 +1,6 @@
 use super::*;
 use rune::{Env, Ime, Mods, Runtime};
+mod management;
 
 fn window(size: (f32, f32), theme: Theme, english: bool) -> Runtime<Center> {
     let mut rt = application(Appearance { theme, english }).headless_runtime(size, Env::default());
@@ -112,7 +113,7 @@ fn both_languages_fit_the_minimum_and_default_views() {
                 Menu::Pause,
                 Menu::Theme,
             ] {
-                rt.click(menu.anchor());
+                rt.click(&menu.anchor());
                 rect(&rt, "choices");
                 press(&mut rt, Key::Escape);
                 assert!(rt.state.layer.is_none());
@@ -265,7 +266,7 @@ fn search_and_activation_scope_survive_navigation_and_ime() {
     rt.ime(Ime::Preedit(String::new(), None, vec![]));
     rt.frame(0.02);
     rt.click("allow-1");
-    assert!(!rt.state.state.allowed[1]);
+    assert!(!rt.state.state.rules.items[1].enabled);
     ctrl(&mut rt, "1");
     rt.click("scope");
     assert!(rt.find("allow-0").is_none());
@@ -582,6 +583,7 @@ fn committed_fields_reopen_with_the_same_route_and_protected_rules() {
         to: "Chinese".into(),
         second: "English".into(),
         prompt: "Keep figures".into(),
+        terms: cfg.recipe.terms.clone(),
     };
     let new = book
         .apply(Change::Save {
@@ -734,6 +736,15 @@ fn failed_profile_replace_rolls_back_and_is_retryable() {
 
 #[test]
 fn persisted_prompt_reaches_the_runtime_without_reading_a_user_selection() {
+    loopback(false);
+}
+
+#[test]
+fn app_specific_glossary_reaches_automatic_translation_after_restart() {
+    loopback(true);
+}
+
+fn loopback(application: bool) {
     use aura_runtime::{
         Runtime as Engine,
         config::AppConfig,
@@ -749,10 +760,22 @@ fn persisted_prompt_reaches_the_runtime_without_reading_a_user_selection() {
         fn emit_retry(&mut self, _: u64, _: u8) {}
         fn emit_error(&mut self, _: TranslationErrorPayload) {}
     }
-    // The shared loopback fixture requires this phrase in the system message.
-    // Move it out of the glossary so it must come from the saved prompt.
+    // The mock requires this phrase in the system message. The default
+    // profile must contain neither the phrase nor an alternative source.
     let (mut config, text, server) = fixture::local();
-    let prompt = std::mem::take(&mut config.recipe.terms);
+    let phrase = std::mem::take(&mut config.recipe.terms);
+    let path = r"c:\fixture\reader\app-3.1.4\reader.exe";
+    if application {
+        config.desktop.selection = "icon".into();
+        config.desktop.rules.insert(
+            path.into(),
+            aura_runtime::desktop::Rule {
+                enabled: Some(true),
+                name: "Reader".into(),
+                ..Default::default()
+            },
+        );
+    }
     config.save().unwrap();
     let mut book = store::Book::open().unwrap();
     let added = book
@@ -761,13 +784,25 @@ fn persisted_prompt_reaches_the_runtime_without_reading_a_user_selection() {
             origin: store::Origin::New,
             fields: store::Fields {
                 name: "Fixture".into(),
-                prompt,
+                prompt: if application {
+                    String::new()
+                } else {
+                    phrase.clone()
+                },
+                terms: if application { phrase } else { String::new() },
                 ..store::Fields::blank()
             },
         })
         .unwrap();
-    book.apply(store::Change::Activate(added.entries[1].id.clone()))
+    if application {
+        book.apply(store::Change::Apps(rules::Request::Apply(
+            rules::Edit::Profile(0, Some(1)),
+        )))
         .unwrap();
+    } else {
+        book.apply(store::Change::Activate(added.entries[1].id.clone()))
+            .unwrap();
+    }
     drop(book);
     let (profiles, issues) = TranslationProfilesStore::load_with_issues();
     assert!(issues.is_empty());
@@ -776,14 +811,24 @@ fn persisted_prompt_reaches_the_runtime_without_reading_a_user_selection() {
         .find(&profiles.active_profile_id)
         .unwrap()
         .apply_to_config(&mut active);
-    assert!(active.recipe.terms.is_empty());
+    if application {
+        assert_eq!(active.active_profile_id, "default");
+        assert!(active.recipe.terms.is_empty());
+        assert_eq!(active.desktop.trigger(path), "icon");
+        crate::service::apply_app_profile(&mut active, &profiles, path).unwrap();
+        assert_eq!(active.active_profile_id, added.entries[1].id);
+        assert_eq!(active.recipe.terms, "Aura=极光");
+        assert!(active.recipe.prompt.is_empty());
+    } else {
+        assert!(active.recipe.terms.is_empty());
+    }
     let engine = Engine::isolated().unwrap();
     let (_reg, signal) = CancellationRegistry::default().register(1).unwrap();
     let intent = Intent {
         source_lang: active.source_lang.clone(),
         target_lang: active.target_lang.clone(),
         text,
-        automatic: false,
+        automatic: application,
         config: active,
     };
     let (send, rx) = std::sync::mpsc::channel();

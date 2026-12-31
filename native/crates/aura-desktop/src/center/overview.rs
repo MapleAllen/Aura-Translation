@@ -177,8 +177,8 @@ pub(super) fn body(s: &Center, p: &Style) -> El {
                 }
             },
         ));
-    let count = d.allowed.iter().filter(|x| **x).count();
-    let total = d.allowed.len();
+    let count = d.rules.allowed();
+    let total = d.rules.items.len();
     let allowed = s
         .tr("已允许 {0} / {1} 个应用")
         .replace("{0}", &count.to_string())

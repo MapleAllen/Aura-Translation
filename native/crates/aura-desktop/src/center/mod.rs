@@ -1,11 +1,13 @@
 //! The five-page preview is in memory. The explicit profile editor binds the
 //! development store separately and never starts translation or desktop events.
+mod apps;
 mod controls;
 mod edit;
 mod icons;
 mod overview;
 mod pages;
 mod profile_view;
+mod rules;
 mod store;
 mod style;
 #[cfg(test)]
@@ -117,9 +119,12 @@ enum Menu {
     Theme,
     From,
     To,
+    Filter,
+    Trigger(usize),
+    Binding(usize),
 }
 impl Menu {
-    fn anchor(self) -> &'static str {
+    fn anchor(self) -> String {
         match self {
             Self::Pause => "pause",
             Self::Profile => "profile",
@@ -128,7 +133,11 @@ impl Menu {
             Self::Theme => "theme",
             Self::From => "from",
             Self::To => "to",
+            Self::Filter => "app-filter",
+            Self::Trigger(i) => return format!("trigger-{i}"),
+            Self::Binding(i) => return format!("binding-{i}"),
         }
+        .into()
     }
     fn label(self) -> &'static str {
         match self {
@@ -139,6 +148,9 @@ impl Menu {
             Self::Theme => "主题",
             Self::From => "原文语言",
             Self::To => "首选语言",
+            Self::Filter => "筛选应用",
+            Self::Trigger(_) => "应用划词方式",
+            Self::Binding(_) => "应用翻译方案",
         }
     }
 }
@@ -151,6 +163,7 @@ enum Dialog {
     Unsaved(Next),
     Delete,
     Activate,
+    Rule(rules::Edit),
 }
 impl Dialog {
     fn anchor(self) -> &'static str {
@@ -162,6 +175,7 @@ impl Dialog {
             Self::Unsaved(_) => "profile-name",
             Self::Delete => "delete",
             Self::Activate => "activate",
+            Self::Rule(_) => "search",
         }
     }
 }
@@ -257,7 +271,7 @@ struct Preview {
     selection: usize,
     shortcut: usize,
     clipboard: bool,
-    allowed: [bool; APPS.len()],
+    rules: rules::Summary,
     pause: Pause,
     service_paused: bool,
 }
@@ -268,7 +282,7 @@ impl Default for Preview {
             selection: 0,
             shortcut: 0,
             clipboard: false,
-            allowed: [true, true, true, true, false, false],
+            rules: rules::Summary::default(),
             pause: Pause::Off,
             service_paused: false,
         }
@@ -282,7 +296,7 @@ impl Preview {
             Status::Paused
         } else if self.selection == TRIGGERS.len() - 1 && !self.clipboard {
             Status::Off
-        } else if !self.allowed.contains(&true) {
+        } else if self.rules.allowed() == 0 {
             Status::NoApps
         } else {
             Status::Ready
@@ -298,11 +312,13 @@ struct Center {
     browsing: usize,
     entries: Vec<store::Entry>,
     draft: Draft,
+    glossary: bool,
     source: Source,
     saving: Option<Next>,
     notice: Option<(&'static str, bool)>,
     history: usize,
     search: TextEdit,
+    filter: usize,
 }
 impl Center {
     fn new(appearance: Appearance, source: Source, data: store::Snapshot) -> Self {
@@ -315,18 +331,21 @@ impl Center {
             appearance,
             state: Preview {
                 active: data.active,
+                rules: data.rules,
                 ..Preview::default()
             },
             page,
             layer: None,
             browsing: data.selected,
             draft: Draft::existing(&data.entries[data.selected].fields),
+            glossary: false,
             entries: data.entries,
             source,
             saving: None,
             notice: None,
             history: 0,
             search: TextEdit::default(),
+            filter: 0,
         }
     }
     fn tr(&self, key: &'static str) -> &'static str {
@@ -343,10 +362,13 @@ impl Center {
         format!("{}  →  {}", self.lang(p.from), self.lang(p.to))
     }
     fn go(&mut self, page: Page, tx: &mut Tx) {
-        if self.layer.is_some() || self.persistent() || self.page == page {
+        if self.layer.is_some() || !self.has_page(page) || self.page == page {
             return;
         }
         self.leave(Next::Page(page), tx)
+    }
+    fn has_page(&self, page: Page) -> bool {
+        !self.persistent() || matches!(page, Page::Profiles | Page::Apps)
     }
     fn open_menu(&mut self, menu: Menu, tx: &mut Tx) {
         if self.composing() || self.saving.is_some() {
@@ -367,10 +389,14 @@ impl Center {
     }
     fn dismiss(&mut self, tx: &mut Tx) {
         if let Some(layer) = self.layer.take() {
+            if matches!(layer, Layer::Dialog(Dialog::Rule(_))) {
+                self.notice = None;
+            }
             tx.focus(
                 match layer {
                     Layer::Menu(m) => m.anchor(),
-                    Layer::Dialog(d) => d.anchor(),
+                    Layer::Dialog(Dialog::Rule(edit)) => edit.anchor(),
+                    Layer::Dialog(d) => d.anchor().into(),
                 },
                 tx.focus_visible(),
             );
@@ -388,6 +414,18 @@ impl Center {
                 .language_options(menu)
                 .iter()
                 .position(|(code, _)| *code == self.draft.language(menu)),
+            Menu::Filter => Some(self.filter),
+            Menu::Trigger(i) => rules::TRIGGERS
+                .iter()
+                .position(|&key| key == self.state.rules.items[i].rule.trigger),
+            Menu::Binding(i) => {
+                let id = &self.state.rules.items[i].rule.profile;
+                if id.is_empty() {
+                    Some(0)
+                } else {
+                    self.entries.iter().position(|p| &p.id == id).map(|v| v + 1)
+                }
+            }
         }
     }
     fn choose(&mut self, menu: Menu, index: usize, tx: &mut Tx) {
@@ -420,6 +458,12 @@ impl Center {
             Menu::Selection => self.state.selection = index,
             Menu::Shortcut => self.state.shortcut = index,
             Menu::Theme => self.appearance.theme = Theme::ALL[index],
+            Menu::Filter => {
+                self.filter = index;
+                tx.scroll_to("app-list", 0., 0.);
+            }
+            Menu::Trigger(i) => self.edit_rule(rules::Edit::Trigger(i, index), tx),
+            Menu::Binding(i) => self.edit_rule(rules::Edit::Profile(i, index.checked_sub(1)), tx),
         }
     }
     fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -477,7 +521,7 @@ fn application(appearance: Appearance) -> App<Center> {
 }
 fn build(center: Center) -> App<Center> {
     let title = if center.persistent() {
-        "Aura Translation · Profiles (Native Dev)"
+        "Aura Translation · Profiles & Apps (Native Dev)"
     } else {
         "Aura Translation · Preview"
     };

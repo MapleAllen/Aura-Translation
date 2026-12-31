@@ -1,6 +1,6 @@
 //! Profile mutations are serialized by a single owner. Only the editable
-//! fields and a provider label cross from the development store into Rune.
-use super::PROFILES;
+//! fields, service labels and application summaries cross into Rune.
+use super::{PROFILES, rules};
 use aura_runtime::{
     ConfigState, ProfilesState,
     config::{ApiKeyStorage, AppConfig, Provider},
@@ -12,6 +12,9 @@ use std::sync::{Arc, RwLock};
 
 pub(super) const INVALID_NAME: &str = "方案名称须为 1 至 64 个字符，不能包含控制字符。";
 pub(super) const INVALID_PROMPT: &str = "提示词最多 32,000 个字符，不能包含空字符。";
+pub(super) const INVALID_TERMS: &str = "术语库最多 32,000 个字符，不能包含空字符。";
+pub(super) const TERM_FORMAT: &str = "请按「原词 = 译词」逐行填写术语。";
+pub(super) const TERM_CONFLICT: &str = "同一术语有多个译法，请保留一个。";
 pub(super) const DUPLICATE: &str = "已有同名方案，请更换名称。";
 pub(super) const IN_USE: &str = "请先启用其他方案，再删除此方案。";
 pub(super) const BOUND: &str = "请先更换应用绑定的翻译方案";
@@ -27,6 +30,7 @@ pub(super) struct Fields {
     pub to: String,
     pub second: String,
     pub prompt: String,
+    pub terms: String,
 }
 impl Fields {
     pub fn blank() -> Self {
@@ -36,6 +40,7 @@ impl Fields {
             to: "Chinese".into(),
             second: String::new(),
             prompt: String::new(),
+            terms: String::new(),
         }
     }
     fn read(p: &TranslationProfile) -> Self {
@@ -45,6 +50,7 @@ impl Fields {
             to: p.target_lang.clone(),
             second: p.recipe.second.clone(),
             prompt: p.recipe.prompt.clone(),
+            terms: p.recipe.terms.clone(),
         }
     }
     fn write(self, p: &mut TranslationProfile) {
@@ -53,6 +59,7 @@ impl Fields {
         p.target_lang = self.to;
         p.recipe.second = self.second;
         p.recipe.prompt = self.prompt;
+        p.recipe.terms = self.terms;
     }
     pub fn validate(&self) -> Result<(), &'static str> {
         let n = self.name.trim().chars().count();
@@ -81,14 +88,41 @@ impl Fields {
     }
 }
 
+// Match translation-core's glossaryIssue for new edits. Older free-form notes
+// are preserved verbatim on unrelated edits and when duplicating a profile.
+pub(super) fn term_issue(terms: &str) -> Option<(usize, &'static str)> {
+    if terms.contains('\0') || terms.chars().count() > 32_000 {
+        return Some((0, INVALID_TERMS));
+    }
+    let mut seen = std::collections::HashMap::new();
+    for (i, line) in terms.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=').or_else(|| line.split_once('→')) else {
+            return Some((i + 1, TERM_FORMAT));
+        };
+        let (key, value) = (key.trim().to_lowercase(), value.trim());
+        if key.is_empty() || value.is_empty() {
+            return Some((i + 1, TERM_FORMAT));
+        }
+        if seen.insert(key, value).is_some_and(|old| old != value) {
+            return Some((i + 1, TERM_CONFLICT));
+        }
+    }
+    None
+}
+
 pub(super) struct Entry {
     pub id: String,
     pub fields: Fields,
     pub service: String,
     pub bound: bool,
+    pub blocked: bool,
 }
 pub(super) struct Snapshot {
     pub entries: Vec<Entry>,
+    pub rules: rules::Summary,
     pub active: usize,
     pub selected: usize,
     pub warning: Option<&'static str>,
@@ -107,6 +141,7 @@ pub(super) enum Change {
     },
     Activate(String),
     Delete(String),
+    Apps(rules::Request),
 }
 pub(super) type Outcome = Result<Snapshot, &'static str>;
 
@@ -115,14 +150,21 @@ pub(super) struct Book {
     profiles: ProfilesState,
     version: Option<SettingsVersion>,
     revision: u64,
+    catalog: rules::Catalog,
 }
 impl Book {
     fn new(
-        config: AppConfig,
+        mut config: AppConfig,
         profiles: TranslationProfilesStore,
         version: Option<SettingsVersion>,
     ) -> Self {
+        let catalog = if version.is_some() {
+            rules::Catalog::saved(&config.desktop)
+        } else {
+            rules::Catalog::examples(&mut config.desktop)
+        };
         Self {
+            catalog,
             config: Arc::new(RwLock::new(config)),
             profiles: Arc::new(RwLock::new(profiles)),
             version,
@@ -242,21 +284,102 @@ impl Book {
                     }
                 },
                 bound: config.desktop.rules.values().any(|r| r.profile == p.id),
+                blocked: self.version.is_some()
+                    && (desktop::validate(&config.desktop, &p.provider, &p.api_base_url).is_err()
+                        || desktop::validate_model(&config.desktop, &p.model).is_err()),
             })
             .collect();
         Snapshot {
             entries,
+            rules: self
+                .catalog
+                .summary(&config.desktop, config.aura_mode_enabled),
             active,
             selected: active,
             warning: None,
         }
     }
+    fn check_revision(&self) -> Result<(), &'static str> {
+        if let Some(version) = self.version
+            && (!version.current() || self.matching_revision() != Some(version))
+        {
+            return Err(CHANGED);
+        }
+        Ok(())
+    }
+    fn advance_revision(&mut self) -> Option<&'static str> {
+        if let Some(version) = self.matching_revision() {
+            self.version = Some(version);
+            None
+        } else {
+            Some(CHANGED)
+        }
+    }
+    fn apps(&mut self, request: rules::Request) -> Outcome {
+        use rules::{Edit, Request};
+        self.check_revision()?;
+        let mut prefs = self.config.read().unwrap().desktop.clone();
+        let mut added = None;
+        let mut warning = None;
+        match request {
+            Request::Refresh if self.version.is_some() => {
+                self.catalog
+                    .refresh(&prefs, crate::shared::win32::visible_apps());
+            }
+            Request::Add(path) if self.version.is_some() => {
+                added = Some(self.catalog.add(&prefs, path)?);
+            }
+            Request::Apply(edit) => {
+                {
+                    let profiles = self.profiles.read().unwrap();
+                    self.catalog.update(&mut prefs, edit, &profiles)?;
+                    if let Edit::Profile(_, Some(i)) = edit {
+                        let profile = &profiles.profiles[i];
+                        Fields::read(profile).validate()?;
+                        desktop::validate_terms(&profile.recipe)
+                            .map_err(|_| "请检查术语库中的空白项或冲突译法")?;
+                        if self.version.is_some() {
+                            let mut candidate = self.config.read().unwrap().clone();
+                            desktop::validate_model(&prefs, &profile.model).map_err(|_| ROUTE)?;
+                            aura_runtime::prepare_profile_activation(profile, &mut candidate)
+                                .map_err(|_| ROUTE)?;
+                            desktop::validate_service(&candidate).map_err(|_| ROUTE)?;
+                        }
+                    }
+                }
+                if self.version.is_some() {
+                    self.check_revision()?;
+                    // A rule edit only writes config.json. It cannot activate a
+                    // profile, rewrite the profile store, or stage credentials.
+                    let saved = aura_runtime::persist_global_config_change(
+                        &self.config,
+                        &mut self.revision,
+                        |c| c.desktop = prefs,
+                    )
+                    .map_err(|_| FAILED)?;
+                    self.catalog.rebuild(&saved.desktop);
+                    warning = self.advance_revision();
+                } else {
+                    self.config.write().unwrap().desktop = prefs;
+                }
+            }
+            _ => return Err(rules::INVALID),
+        }
+        let mut snapshot = self.snapshot();
+        snapshot.rules.added = added;
+        snapshot.warning = warning;
+        Ok(snapshot)
+    }
     pub fn apply(&mut self, change: Change) -> Outcome {
+        if let Change::Apps(request) = change {
+            return self.apps(request);
+        }
         let current = self.config.read().unwrap().clone();
         let mut config = current.clone();
         let mut next = self.profiles.read().unwrap().snapshot();
         let id = match &change {
             Change::Save { base, .. } | Change::Activate(base) | Change::Delete(base) => base,
+            Change::Apps(_) => unreachable!(),
         };
         let mut selected = next
             .profiles
@@ -265,9 +388,15 @@ impl Book {
             .ok_or(MISSING)?;
         let deleting = matches!(change, Change::Delete(_));
         match change {
+            Change::Apps(_) => unreachable!(),
             Change::Save { origin, fields, .. } => {
                 let create = origin != Origin::Existing;
                 fields.validate()?;
+                if (origin == Origin::New || fields.terms != next.profiles[selected].recipe.terms)
+                    && let Some((_, issue)) = term_issue(&fields.terms)
+                {
+                    return Err(issue);
+                }
                 let name = fields.name.trim().to_lowercase();
                 if next
                     .profiles
@@ -297,7 +426,6 @@ impl Book {
                     p.model = base.model.clone();
                     p.available_models = base.available_models.clone();
                     if origin == Origin::Duplicate {
-                        p.recipe.terms.clone_from(&base.recipe.terms);
                         p.recipe.preset.clone_from(&base.recipe.preset);
                         p.recipe.stream.clone_from(&base.recipe.stream);
                         p.recipe.timeout = base.recipe.timeout;
@@ -316,6 +444,8 @@ impl Book {
                     next.profiles.push(p);
                 }
                 fields.write(&mut next.profiles[selected]);
+                desktop::validate_terms(&next.profiles[selected].recipe)
+                    .map_err(|_| "请检查术语库中的空白项或冲突译法")?;
             }
             Change::Activate(id) => {
                 let p = &next.profiles[selected];
@@ -339,9 +469,7 @@ impl Book {
         let active = next.find(&next.active_profile_id).ok_or(MISSING)?;
         let mut warning = None;
         if let Some(version) = self.version {
-            if !version.current() || self.matching_revision() != Some(version) {
-                return Err(CHANGED);
-            }
+            self.check_revision()?;
             if current.active_profile_id != next.active_profile_id {
                 desktop::validate_model(&config.desktop, &active.model).map_err(|_| ROUTE)?;
                 aura_runtime::prepare_profile_activation(&active, &mut config)
@@ -376,11 +504,7 @@ impl Book {
                     return Err(FAILED);
                 }
             }
-            if let Some(v) = self.matching_revision() {
-                self.version = Some(v)
-            } else {
-                warning = Some(CHANGED)
-            }
+            warning = self.advance_revision().or(warning);
         } else {
             active.apply_to_config(&mut config);
             *self.profiles.write().unwrap() = next;

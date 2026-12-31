@@ -18,12 +18,14 @@ pub(super) enum Next {
     New,
     Copy,
     Close,
+    Apps(Option<rules::Edit>),
 }
 
 pub(super) struct Draft {
     origin: Origin,
     pub name: TextEdit,
     pub prompt: TextEdit,
+    pub terms: TextEdit,
     from: String,
     to: String,
     second: String,
@@ -34,6 +36,7 @@ impl Draft {
             origin: Origin::Existing,
             name: TextEdit::new(&f.name),
             prompt: TextEdit::new(&f.prompt),
+            terms: TextEdit::new(&f.terms),
             from: f.from.clone(),
             to: f.to.clone(),
             second: f.second.clone(),
@@ -43,6 +46,7 @@ impl Draft {
         Fields {
             name: self.name.text.clone(),
             prompt: self.prompt.text.clone(),
+            terms: self.terms.text.clone(),
             from: self.from.clone(),
             to: self.to.clone(),
             second: self.second.clone(),
@@ -126,7 +130,11 @@ impl Center {
     }
     pub(super) fn composing(&self) -> bool {
         match self.page {
-            Page::Profiles => self.draft.name.is_composing() || self.draft.prompt.is_composing(),
+            Page::Profiles => {
+                self.draft.name.is_composing()
+                    || self.draft.prompt.is_composing()
+                    || self.draft.terms.is_composing()
+            }
             Page::Apps => self.search.is_composing(),
             _ => false,
         }
@@ -137,6 +145,7 @@ impl Center {
         d.creating()
             || d.name.text != f.name
             || d.prompt.text != f.prompt
+            || d.terms.text != f.terms
             || d.from != f.from
             || d.to != f.to
             || d.second != f.second
@@ -216,6 +225,7 @@ impl Center {
                 tx.focus(page.id(), tx.focus_visible());
             }
             Next::Close => tx.close_window(),
+            Next::Apps(_) => unreachable!("app actions have no profile draft"),
         }
         tx.instant();
     }
@@ -254,6 +264,9 @@ impl Center {
         let fields = self.draft.fields();
         if let Err(message) = fields.validate() {
             self.notice = Some((message, true));
+            if message == store::INVALID_PROMPT {
+                self.glossary = false;
+            }
             tx.focus(
                 match message {
                     store::INVALID_NAME => "profile-name",
@@ -262,6 +275,14 @@ impl Center {
                 },
                 true,
             );
+            return;
+        }
+        if (self.draft.origin == Origin::New || fields.terms != self.draft_base().fields.terms)
+            && let Some((_, issue)) = store::term_issue(&fields.terms)
+        {
+            self.glossary = true;
+            self.notice = Some((issue, true));
+            tx.focus("profile-terms", true);
             return;
         }
         self.submit(
@@ -287,7 +308,7 @@ impl Center {
         self.layer = None;
         self.submit(change, Next::Stay, tx)
     }
-    fn submit(&mut self, change: Change, next: Next, tx: &mut Tx) {
+    pub(super) fn submit(&mut self, change: Change, next: Next, tx: &mut Tx) {
         if self.saving.is_some() {
             return;
         }
@@ -309,10 +330,15 @@ impl Center {
         let Some(next) = self.saving.take() else {
             return;
         };
+        if let Next::Apps(edit) = next {
+            self.apps_saved(edit, result, tx);
+            return;
+        }
         match result {
             Ok(data) => {
                 self.entries = data.entries;
                 self.state.active = data.active;
+                self.state.rules = data.rules;
                 self.load_entry(data.selected);
                 if self.page != Page::Profiles {
                     tx.focus("profile", tx.focus_visible());

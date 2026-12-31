@@ -211,16 +211,7 @@ impl Service {
             } {
                 return Err("选区已失效".into());
             }
-            if let Some(rule) = c
-                .desktop
-                .rule(&target.source.id)
-                .filter(|r| !r.profile.is_empty() && r.profile != c.active_profile_id)
-            {
-                self.profiles
-                    .find(&rule.profile)
-                    .ok_or("翻译方案已移除")?
-                    .apply_to_config(&mut c);
-            }
+            apply_app_profile(&mut c, &self.profiles, &target.source.id)?;
         }
         self.authorize(&mut c)?;
         let origin = target.clone();
@@ -513,6 +504,26 @@ impl Service {
         let (_, job) = self.editing.take_if(|(id, _)| *id == key)?;
         Some(self.record(job, result))
     }
+}
+
+// Automatic requests resolve the rule against the exact source before
+// authorization. A missing binding never falls through to another service.
+pub(crate) fn apply_app_profile(
+    config: &mut AppConfig,
+    profiles: &TranslationProfilesStore,
+    id: &str,
+) -> Result<(), String> {
+    if let Some(rule) = config
+        .desktop
+        .rule(id)
+        .filter(|r| !r.profile.is_empty() && r.profile != config.active_profile_id)
+    {
+        profiles
+            .find(&rule.profile)
+            .ok_or("翻译方案已移除")?
+            .apply_to_config(config);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
