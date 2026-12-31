@@ -16,7 +16,35 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{GetCursorPos, GetWindowThreadProcessId, WindowFromPoint},
 };
 
-const LIMIT: usize = 3200;
+#[derive(Clone, Copy)]
+pub(crate) struct ReadPolicy {
+    limit: usize,
+    guard: bool,
+}
+impl ReadPolicy {
+    pub const MANUAL: Self = Self {
+        limit: 3200,
+        guard: true,
+    };
+    pub fn automatic(c: &aura_runtime::config::AppConfig) -> Self {
+        Self {
+            limit: c.desktop.limit.min(5000),
+            guard: c.aura_guard_enabled,
+        }
+    }
+    pub fn checked(self, text: String) -> Selection {
+        let value = text.trim();
+        if value.is_empty() {
+            return Err(ReadError::Empty);
+        }
+        if text.chars().count() > self.limit
+            || self.guard && crate::guard::detect_sensitive_clipboard(value).is_some()
+        {
+            return Err(ReadError::Blocked);
+        }
+        Ok(text)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Target {
@@ -46,22 +74,12 @@ pub struct Reading {
     pub text: Selection,
 }
 
-pub(crate) fn checked(text: String) -> Selection {
-    let value = text.trim();
-    if value.is_empty() {
-        return Err(ReadError::Empty);
-    }
-    if text.chars().count() > LIMIT || crate::guard::detect_sensitive_clipboard(value).is_some() {
-        return Err(ReadError::Blocked);
-    }
-    Ok(text)
-}
-
 pub fn focused(target: &Target) -> bool {
     win32::source().as_ref() == Some(&target.source)
 }
 
 struct Request {
+    policy: ReadPolicy,
     id: u64,
     target: Target,
     purpose: Purpose,
@@ -83,7 +101,7 @@ impl Request {
                     && self.live()
                     && rune::clipboard::revision() == Some(sequence)
             };
-            return crate::triggers::read_copy(authorized, || {
+            return crate::triggers::read_copy(self.policy, authorized, || {
                 String::from_utf8(rune::clipboard::clipboard_read_format(
                     "text/plain;charset=utf-8",
                 )?)
@@ -95,11 +113,11 @@ impl Request {
                 return Err(ReadError::Blocked);
             }
             let point = (self.purpose != Purpose::Hotkey).then_some(self.target.point);
-            let text = win32::selected(&self.target.source, LIMIT, point)?;
+            let text = win32::selected(&self.target.source, self.policy.limit, point)?;
             if !self.live() {
                 return Err(ReadError::Blocked);
             }
-            checked(text)
+            self.policy.checked(text)
         };
         if self.purpose != Purpose::Detect {
             return sample();
@@ -170,10 +188,21 @@ impl Reader {
             flag.store(true, Ordering::Release)
         }
     }
-    pub fn request(&mut self, id: u64, target: Target, purpose: Purpose) -> bool {
+    pub fn request(
+        &mut self,
+        id: u64,
+        target: Target,
+        purpose: Purpose,
+        config: &aura_runtime::config::AppConfig,
+    ) -> bool {
         self.cancel();
         let stop = Arc::new(AtomicBool::new(false));
         *self.pending.lock().unwrap() = Some(Request {
+            policy: if purpose == Purpose::Hotkey {
+                ReadPolicy::MANUAL
+            } else {
+                ReadPolicy::automatic(config)
+            },
             id,
             target,
             purpose,
@@ -308,11 +337,18 @@ mod tests {
     fn never_listens_without_explicit_opt_in() {
         let parse = |args: &[&str]| crate::Options::parse(args.iter().map(|s| s.to_string()));
         if cfg!(feature = "dsh-companion") {
-            assert!(parse(&[]).unwrap().dormant);
+            assert!(parse(&[]).unwrap().companion);
+            assert!(!parse(&["--stage2-idle"]).unwrap().managed());
+            assert!(parse(&["--stage2-idle", "--listen"]).is_none());
+            assert!(parse(&["--manage"]).is_none());
             assert!(parse(&["--listen", "--local-port=8080"]).is_none());
             assert!(parse(&["--listen", "--mock"]).is_none());
         } else {
             assert!(parse(&[]).is_none());
+            assert!(parse(&["--stage2-idle"]).is_none());
+            assert!(parse(&["--manage"]).unwrap().manage);
+            assert!(parse(&["--manage", "--allow-remote"]).is_none());
+            assert!(parse(&["--manage", "--source-pid=123"]).is_none());
         }
         assert!(parse(&["--long"]).is_none());
         assert!(parse(&["--listen", "--source-pid=0"]).is_none());
@@ -363,7 +399,7 @@ mod tests {
             let result = stable_selection(
                 Duration::ZERO,
                 |_| true,
-                || checked(values.next().unwrap().into()),
+                || ReadPolicy::MANUAL.checked(values.next().unwrap().into()),
             );
             assert_eq!(result.is_ok(), valid);
         }
@@ -371,9 +407,39 @@ mod tests {
 
     #[test]
     fn selection_rejects_sensitive_oversized_and_empty_text() {
-        assert_eq!(checked("password=example".into()), Err(ReadError::Blocked));
-        assert_eq!(checked("例".repeat(LIMIT + 1)), Err(ReadError::Blocked));
-        assert_eq!(checked("  ".into()), Err(ReadError::Empty));
+        let policy = ReadPolicy::MANUAL;
+        assert_eq!(
+            policy.checked("password=example".into()),
+            Err(ReadError::Blocked)
+        );
+        assert_eq!(
+            policy.checked("例".repeat(policy.limit + 1)),
+            Err(ReadError::Blocked)
+        );
+        assert_eq!(policy.checked("  ".into()), Err(ReadError::Empty));
+    }
+
+    #[test]
+    fn automatic_read_policy_tracks_the_saved_limit_and_protection() {
+        let mut config = aura_runtime::config::AppConfig::default();
+        for limit in [500, 2000, 5000] {
+            config.desktop.limit = limit;
+            let policy = ReadPolicy::automatic(&config);
+            assert!(policy.checked("例".repeat(limit)).is_ok());
+            assert!(policy.checked("例".repeat(limit + 1)).is_err());
+            assert!(policy.checked("password=example".into()).is_err());
+        }
+        config.aura_guard_enabled = false;
+        assert!(
+            ReadPolicy::automatic(&config)
+                .checked("password=example".into())
+                .is_ok()
+        );
+        assert!(
+            ReadPolicy::MANUAL
+                .checked("password=example".into())
+                .is_err()
+        );
     }
 
     #[test]

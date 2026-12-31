@@ -10,9 +10,9 @@ pub(super) struct IconState {
     pub send: Sender<Event>,
 }
 
-pub(super) fn view(s: &IconState, _: &mut Cx<IconState>) -> El {
+pub(super) fn view(s: &IconState, cx: &mut Cx<IconState>) -> El {
     let Some(token) = s.token else { return el() };
-    let p = Palette::new(s.preferences.dark);
+    let p = Palette::new(s.preferences.is_dark(cx.system_dark()));
     el().key("selection-icon")
         .role("button")
         .label(s.preferences.text("翻译选区"))

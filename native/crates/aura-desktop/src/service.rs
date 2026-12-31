@@ -49,6 +49,17 @@ impl TranslationEventSink for Sink {
     fn emit_error(&mut self, _: TranslationErrorPayload) {}
 }
 
+#[derive(Clone)]
+struct Revision(Arc<Mutex<aura_runtime::scope::SettingsVersion>>);
+impl Revision {
+    fn new(v: aura_runtime::scope::SettingsVersion) -> Self {
+        Self(Arc::new(Mutex::new(v)))
+    }
+    fn current(&self) -> bool {
+        self.0.lock().unwrap().current()
+    }
+}
+
 pub struct Service {
     pub scope: RuntimeScope,
     pub runtime: Runtime,
@@ -58,7 +69,7 @@ pub struct Service {
     requests: CancellationRegistry,
     active: Option<Job>,
     editing: Option<(Key, Job)>,
-    version: Option<aura_runtime::scope::SettingsVersion>,
+    version: Option<Revision>,
     remote: bool,
     stdio: bool,
 }
@@ -74,21 +85,26 @@ impl Drop for Job {
 }
 
 impl Service {
-    pub fn open(opts: &mut Options) -> Result<Self, String> {
+    pub fn open(opts: &mut Options) -> Result<(Self, Option<crate::center::Book>), String> {
         let scope = if cfg!(feature = "dsh-companion") {
             RuntimeScope::NativeDshDev
         } else {
             RuntimeScope::NativeDev
         };
         let runtime = Runtime::start(scope)?;
+        Self::load(opts, scope, runtime)
+    }
+    pub(crate) fn load(
+        opts: &mut Options,
+        scope: RuntimeScope,
+        runtime: Runtime,
+    ) -> Result<(Self, Option<crate::center::Book>), String> {
         let ephemeral =
-            opts.port.is_some() || opts.prefs.mock || opts.fixture.is_some() || opts.dormant;
-        let mut version = (!ephemeral)
-            .then(aura_runtime::scope::SettingsVersion::capture)
-            .transpose()?;
-        let (mut config, mut profiles, mut history) = if ephemeral {
+            opts.port.is_some() || opts.prefs.mock || opts.fixture.is_some() || opts.sdk_idle;
+        let mut book = None;
+        let (config, mut profiles, version) = if ephemeral {
             let mut c = AppConfig::default();
-            if !opts.dormant && !opts.editor {
+            if !opts.editor && !opts.sdk_idle {
                 c.desktop.selection = "icon".into();
             }
             c.desktop.history = "none".into();
@@ -102,32 +118,14 @@ impl Service {
             }
             (c, TranslationProfilesStore::default(), None)
         } else {
-            if version.is_some_and(|v| !v.initialized()) {
-                // Create only a disabled default in the bound dev directory.
-                if !AppConfig::load_with_issues().1.is_empty() {
-                    return Err("Cannot initialize development settings".into());
-                }
-                version = Some(aura_runtime::scope::SettingsVersion::capture()?);
-            }
-            let (mut c, issues) = AppConfig::load_with_issues();
-            let (p, errors) = TranslationProfilesStore::load_with_issues();
-            if !issues.is_empty() || !errors.is_empty() {
-                return Err("Development settings unavailable".into());
-            }
-            if version.is_some_and(|v| !v.current()) {
-                return Err("Settings changed during startup".into());
-            }
-            if !p.profiles.is_empty() {
-                p.find(&p.active_profile_id)
-                    .ok_or("Unknown active profile")?
-                    .apply_to_config(&mut c);
-            }
-            let (history, _) = TranslationHistoryStore::load_with_issues();
-            (c, p, Some(history))
+            let owner = crate::center::Book::management()?;
+            let settings = owner.values();
+            book = opts.managed().then_some(owner);
+            settings
         };
-        if !opts.remote && !scope.host() {
-            config.desktop.local_only = true
-        }
+        let mut config = config;
+        let mut history =
+            (!ephemeral && !opts.manage).then(|| TranslationHistoryStore::load_with_issues().0);
         if opts.editor && opts.port.is_some() {
             config.desktop.history = "manual".into();
             history = Some(TranslationHistoryStore::in_memory());
@@ -154,23 +152,66 @@ impl Service {
         if let Some(store) = &mut history {
             let _ = store.set_policy(&config.desktop);
         }
-        opts.prefs.paused = config.desktop.paused();
-        opts.prefs.clipboard = config.aura_mode_enabled;
-        opts.prefs.dark |= config.desktop.theme == "dark";
-        opts.prefs.english |= config.desktop.language == "en";
-        Ok(Self {
-            scope,
-            runtime,
-            config,
-            profiles,
-            history,
-            requests: Default::default(),
-            active: None,
-            editing: None,
-            version,
-            remote: opts.remote,
-            stdio: opts.stdio,
-        })
+        let english = opts.prefs.english;
+        opts.prefs.read(&config);
+        opts.prefs.english |= english;
+        if let Some(theme) = opts.theme {
+            opts.prefs.dark = theme == "dark";
+            opts.prefs.system = theme == "system";
+        }
+        Ok((
+            Self {
+                scope,
+                runtime,
+                config,
+                profiles,
+                history,
+                requests: Default::default(),
+                active: None,
+                editing: None,
+                version: version.map(Revision::new),
+                remote: opts.remote,
+                stdio: opts.stdio,
+            },
+            book,
+        ))
+    }
+    pub fn synchronize(&mut self, book: &crate::center::Book) {
+        let (config, profiles, version) = book.values();
+        self.config = config;
+        self.profiles = profiles;
+        self.version = version.map(Revision::new);
+    }
+    // Only a theme/language edit may advance the stamp shared by running
+    // requests. Hold the lock across the checked write so the runtime never
+    // observes the replacement between rename and verification.
+    pub fn save_appearance<T>(
+        &mut self,
+        book: &mut crate::center::Book,
+        save: impl FnOnce(&mut crate::center::Book) -> T,
+    ) -> T {
+        let revision = self.version.as_ref().expect("persistent management");
+        let mut stamp = revision.0.lock().unwrap();
+        let result = save(book);
+        let (config, _, version) = book.values();
+        *stamp = version.expect("persistent management");
+        self.config = config;
+        result
+    }
+    pub fn permitted(&self) -> bool {
+        !self.scope.host() || (self.config.setup_completed && !self.config.desktop.local_only)
+    }
+    pub fn release_history(&mut self) {
+        if self.version.is_some() {
+            self.history = None;
+        }
+    }
+    fn refresh_history(&mut self) {
+        if self.version.is_some() {
+            let (mut h, _) = TranslationHistoryStore::load_with_issues();
+            let _ = h.review(&self.config.desktop);
+            self.history = Some(h);
+        }
     }
     pub fn cancel(&mut self) {
         if let Some(job) = self.active.take() {
@@ -178,7 +219,7 @@ impl Service {
         }
     }
     pub fn current(&self) -> bool {
-        self.version.is_none_or(|v| v.current())
+        self.version.as_ref().is_none_or(Revision::current)
     }
     pub fn start(
         &mut self,
@@ -221,6 +262,9 @@ impl Service {
         })
     }
     fn authorize(&self, c: &mut AppConfig) -> Result<(), String> {
+        if !self.permitted() {
+            return Err("账号翻译已暂停".into());
+        }
         if !self.current() {
             return Err("记录或配置已变更，请取消后重试。".into());
         }
@@ -248,7 +292,7 @@ impl Service {
         Ok(())
     }
     pub fn exercise(&mut self, id: u64, send: Sender<Event>) -> Result<String, String> {
-        if !crate::workload::active() || self.history.is_some() {
+        if !crate::workload::active() || self.version.is_some() || self.history.is_some() {
             return Err("Fixture disabled".into());
         }
         self.cancel();
@@ -280,13 +324,15 @@ impl Service {
         let (registration, cancel) = self.requests.register(id).map_err(|_| "选区已失效")?;
         let live = Arc::new(AtomicBool::new(true));
         let guard = live.clone();
-        let version = self.version;
+        let version = self.version.clone();
         self.runtime.submit(
             cancel,
             intent.clone(),
             Sink(send.clone(), Default::default(), None),
             move || {
-                guard.load(Ordering::Acquire) && allowed() && version.is_none_or(|v| v.current())
+                guard.load(Ordering::Acquire)
+                    && allowed()
+                    && version.as_ref().is_none_or(Revision::current)
             },
             move |result| {
                 let _ = send.send(Event::Complete(id, result));
@@ -311,7 +357,7 @@ impl Service {
         if !self.current() {
             return true;
         }
-        if let (Some(store), Ok(done)) = (&mut self.history, result) {
+        if let Ok(done) = result {
             let q = &job.intent;
             if !done.cancelled
                 && q.config.desktop.records(q.automatic)
@@ -320,6 +366,12 @@ impl Service {
                 && crate::guard::detect_sensitive_clipboard(&done.translated_text).is_none()
                 && job.registration.claim_history()
             {
+                // Management may have deleted or repaired records while this
+                // request was running. Never write back a cached pre-edit list.
+                self.refresh_history();
+                let Some(store) = &mut self.history else {
+                    return false;
+                };
                 return store.set_policy(&self.config.desktop).is_err()
                     || store
                         .record_success(
@@ -336,17 +388,11 @@ impl Service {
         false
     }
 
-    pub fn editor_seed(&self) -> editor::Seed {
-        let persistent = self.version.is_some();
+    pub fn editor_seed(&self, restore: bool) -> editor::Seed {
+        let persistent = restore && self.version.is_some();
         let allow_save = persistent && self.config.desktop.records(false);
-        let mut choices = vec![];
-        for profile in &self.profiles.profiles {
-            let mut c = self.config.clone();
-            profile.apply_to_config(&mut c);
-            choices.push(editor::Choice::new(&c, profile.name.clone()));
-        }
         editor::Seed {
-            choices,
+            choices: self.choices(),
             active: self.config.active_profile_id.clone(),
             placement: persistent
                 .then(aura_runtime::editor::load_placement)
@@ -360,6 +406,15 @@ impl Service {
             allow_save,
             records: self.config.desktop.records(false),
         }
+    }
+    pub fn choices(&self) -> Vec<editor::Choice> {
+        let mut choices = vec![];
+        for profile in &self.profiles.profiles {
+            let mut c = self.config.clone();
+            profile.apply_to_config(&mut c);
+            choices.push(editor::Choice::new(&c, profile.name.clone()));
+        }
+        choices
     }
 
     pub fn editor_save(&self, draft: Option<&aura_runtime::editor::Draft>) -> Result<(), String> {
@@ -381,6 +436,7 @@ impl Service {
         if !self.current() {
             return Err("记录或配置已变更，请取消后重试。".into());
         }
+        self.refresh_history();
         let Some(h) = self.history.as_mut() else {
             return Ok(vec![]);
         };
@@ -468,16 +524,21 @@ impl Service {
         if self.editing.is_some() || registration.while_active(|| ()).is_none() {
             return Err("本次翻译已被取消或替换。".into());
         }
+        if replay.is_some() {
+            self.refresh_history();
+        }
         let intent = self.editor_intent(draft, &approved, replay.as_ref())?;
         let live = Arc::new(AtomicBool::new(true));
         let allowed = live.clone();
-        let version = self.version;
+        let version = self.version.clone();
         let target = intent.target_lang.clone();
         self.runtime.submit(
             signal,
             intent.clone(),
             Sink(send.clone(), Default::default(), Some(key)),
-            move || allowed.load(Ordering::Acquire) && version.is_none_or(|v| v.current()),
+            move || {
+                allowed.load(Ordering::Acquire) && version.as_ref().is_none_or(Revision::current)
+            },
             move |result| {
                 let _ = send.send(Command::Complete(key, target, result).into());
             },
@@ -495,6 +556,9 @@ impl Service {
 
     pub fn editor_cancel(&mut self, key: Key) {
         self.editing.take_if(|(id, _)| *id == key);
+    }
+    pub fn stop_manual(&mut self) -> Option<Key> {
+        self.editing.take().map(|(key, _)| key)
     }
     pub fn editor_finish(
         &mut self,
@@ -624,13 +688,18 @@ mod tests {
         };
         service.editor_save(Some(&draft)).unwrap();
         assert!(aura_runtime::editor::load_draft().unwrap().is_none());
-        service.version = Some(aura_runtime::scope::SettingsVersion::capture().unwrap());
+        service.version = Some(Revision::new(
+            aura_runtime::scope::SettingsVersion::capture().unwrap(),
+        ));
         service.config.desktop.history = "none".into();
         service.editor_save(Some(&draft)).unwrap();
         assert!(aura_runtime::editor::load_draft().unwrap().is_none());
         service.config.desktop.history = "manual".into();
         service.editor_save(Some(&draft)).unwrap();
-        assert_eq!(service.editor_seed().saved.unwrap(), Some(draft.clone()));
+        assert_eq!(
+            service.editor_seed(true).saved.unwrap(),
+            Some(draft.clone())
+        );
         service.config.save().unwrap();
         assert!(service.editor_save(None).is_err());
         assert_eq!(aura_runtime::editor::load_draft().unwrap(), Some(draft));

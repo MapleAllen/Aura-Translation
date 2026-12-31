@@ -119,7 +119,15 @@ pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
     let names: Vec<&str> = match menu {
         Menu::Theme => Theme::ALL.map(|v| s.tr(v.label())).to_vec(),
         Menu::Pause => PAUSES.map(|v| s.tr(v)).to_vec(),
-        Menu::Selection => TRIGGERS.map(|v| s.tr(v)).to_vec(),
+        Menu::Selection => {
+            trigger_names = s.trigger_names();
+            vec![
+                s.tr(TRIGGERS[0]),
+                &trigger_names[2],
+                s.tr(TRIGGERS[2]),
+                s.tr(TRIGGERS[3]),
+            ]
+        }
         Menu::Shortcut => KEYS.map(|v| s.tr(v)).to_vec(),
         Menu::Profile => s.entries.iter().map(|v| v.fields.name.as_str()).collect(),
         Menu::Filter => apps::FILTERS.map(|label| s.tr(label)).to_vec(),
@@ -234,6 +242,7 @@ pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
 }
 
 pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
+    use preferences::Field;
     let (title, detail, confirm) = match dialog {
         Dialog::Clipboard => (
             "启用复制后翻译",
@@ -242,7 +251,7 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
         ),
         Dialog::Help if s.managed => (
             "键盘操作",
-            "Ctrl + 2　翻译方案\nCtrl + 3　应用管理\nCtrl + 4　历史记录\nCtrl + 5　设置\nCtrl + F　搜索应用或历史\nCtrl + N　新建方案\nCtrl + S　保存方案\nEsc　关闭菜单或对话框",
+            "Ctrl + 1–5　切换页面\nCtrl + F　搜索应用或历史\nCtrl + N　新建方案\nCtrl + S　保存方案\nEsc　关闭菜单或对话框",
             None,
         ),
         Dialog::Help if s.persistent() => (
@@ -261,10 +270,32 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
             Some("还原示例"),
         ),
         Dialog::Sample => ("浮窗预览", "", None),
+        Dialog::Setting(Field::Account, 1) => (
+            "允许使用 Harness 账号翻译？",
+            Field::Account.explanation(1),
+            Some("允许账号翻译"),
+        ),
+        Dialog::Setting(Field::Clipboard, 1) => (
+            "启用复制后翻译",
+            Field::Clipboard.explanation(1),
+            Some("确认启用"),
+        ),
+        Dialog::Setting(Field::Local, 0) => (
+            "允许联网翻译？",
+            Field::Local.explanation(0),
+            Some("允许联网"),
+        ),
+        Dialog::Setting(Field::Guard, 0) => (
+            "关闭敏感内容拦截？",
+            Field::Guard.explanation(0),
+            Some("停用"),
+        ),
         Dialog::Setting(f, i) => (f.label(), f.explanation(i), Some("确认更改")),
-        Dialog::History(archive::Action::Inspect(_)) => {
-            ("核对目的地", "仅核对目的地和本机策略，未发送原文。", None)
-        }
+        Dialog::Reroute(_) => (
+            "翻译服务已更改",
+            "将使用当前方案发送这条记录的原文。",
+            Some("重新翻译"),
+        ),
         Dialog::History(archive::Action::Delete(_)) => {
             ("删除这条记录？", "删除后无法撤销。", Some("确认删除"))
         }
@@ -304,12 +335,12 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
         Dialog::Unsaved(_) => ("有未保存的更改", "要先保存对方案的修改吗？", Some("保存")),
         Dialog::Activate => (
             "启用此方案？",
-            "下次启动翻译时将使用此方案及其服务。请先核对服务和语言方向。",
+            "接下来的翻译将使用此方案及其服务。请先核对服务和语言方向。",
             Some("启用"),
         ),
         Dialog::Delete => (
             "删除此方案？",
-            if s.persistent() {
+            if s.persistent() && !s.settings.host {
                 "同时移除此方案保存的系统凭据。"
             } else {
                 "删除后无法撤销。"
@@ -369,11 +400,26 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
         if let Dialog::Rule(edit) = dialog {
             box_ = box_.child(apps::confirmation(s, p, edit));
         }
-        if let Dialog::Setting(f, i) = dialog {
+        if let Dialog::Setting(f, i) = dialog
+            && !matches!(
+                f,
+                Field::Account | Field::Clipboard | Field::Local | Field::Guard
+            )
+        {
             box_ = box_.child(label(&f.options(s)[i], 15., 550., p.accent).w_full().wrap());
         }
-        if let Dialog::History(archive::Action::Inspect(i)) = dialog {
-            box_ = box_.child(history::destinations(s, p, i));
+        if let Dialog::Reroute(_) = dialog {
+            let active = &s.entries[s.state.active];
+            box_ = box_.child(
+                label(
+                    format!("{} · {}", active.fields.name, active.service),
+                    15.,
+                    550.,
+                    p.accent,
+                )
+                .w_full()
+                .wrap(),
+            );
         }
         if let Dialog::History(archive::Action::Delete(i)) = dialog {
             box_ = box_.child(
@@ -453,6 +499,7 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
                 Dialog::Delete | Dialog::Activate => return s.confirm_profile(dialog, tx),
                 Dialog::Rule(edit) => return s.apply_rule(edit, tx),
                 Dialog::History(action) => return s.history_action(action, tx),
+                Dialog::Reroute(i) => return s.retranslate(i, tx),
                 Dialog::Setting(f, i) => return s.commit_setting(f, i, tx),
                 Dialog::Unsaved(Next::Close) if !s.persistent() => {
                     return s.discard(Next::Close, tx);

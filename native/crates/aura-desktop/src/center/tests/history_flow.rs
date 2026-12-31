@@ -112,13 +112,10 @@ fn development_loads_history_on_demand_and_discards_the_view_on_leave() {
     let list = TranslationHistoryStore::load_with_issues().0.list();
     assert_eq!(list.len(), 2);
     assert!(list.iter().all(|v| v.source_text != "entry 2"));
-    rt.click("inspect-record");
-    complete(&mut rt, &mut book, &rx);
-    assert_eq!(rt.state.recent.view.routes, Some([true, true]));
-    assert!(rt.find("dialog").is_some());
+    assert!(!rt.state.recent.view.records[0].reroute);
+    assert!(book.replay(0, false).is_ok());
     let issues = rt.a11y_audit_with(&rune::A11yAuditOptions::all());
     assert!(issues.is_empty(), "{issues:?}");
-    press(&mut rt, Key::Escape);
     ctrl(&mut rt, "f");
     rt.paste("entry");
     rt.frame(0.03);
@@ -165,14 +162,13 @@ fn history_rechecks_file_and_original_service_before_actions_without_exposing_er
     assert!(!view.records[0].success);
     assert!(view.records[0].result.is_empty());
     assert!(!view.records[0].service.contains("private"));
-    assert_eq!(
-        visit(&mut book, Action::Inspect(0)).routes,
-        Some([false, true])
-    );
+    assert!(view.records[0].reroute);
+    assert!(book.replay(0, false).is_err());
     rows[1].source_text = "replaced".into();
     let changed = serde_json::to_vec(&rows).unwrap();
     fs::write(&path, &changed).unwrap();
-    for action in [Action::Inspect(1), Action::Delete(2), Action::Clear] {
+    assert_eq!(book.replay(1, true).err(), Some(archive::STALE));
+    for action in [Action::Delete(2), Action::Clear] {
         assert_eq!(
             book.apply(Change::History(action)).err(),
             Some(archive::STALE)
@@ -223,6 +219,16 @@ fn all_privacy_and_trigger_controls_are_visible_at_minimum_size() {
         rt.state.layer,
         Some(Layer::Dialog(Dialog::Setting(Field::Clipboard, 1)))
     );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(rt.state.tr("启用复制后翻译")))
+    );
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(rt.state.tr("已开启")))
+    );
     press(&mut rt, Key::Escape);
     assert_eq!(rt.state.settings.selected(Field::Clipboard), Some(0));
 }
@@ -242,12 +248,12 @@ fn privacy_controls_confirm_before_commit_and_keep_shortcuts_and_storage_scopes_
         press(&mut rt, Key::Escape);
     }
     rt.click("setting-Scope");
-    rt.click("choice-2");
+    rt.click("choice-1");
     rt.click("dismiss");
     assert!(rx.try_recv().is_err());
     rt.click("setting-Scope");
     rt.click("choice-2");
-    rt.click("confirm");
+    assert!(rt.state.layer.is_none());
     complete(&mut rt, &mut book, &rx);
     assert!(rt.find("setting-Keep").is_none());
     assert!(!AppConfig::load_with_issues().0.desktop.records(false));
@@ -275,10 +281,7 @@ fn privacy_controls_confirm_before_commit_and_keep_shortcuts_and_storage_scopes_
     assert_eq!(cfg.desktop.modifier, "Shift");
     assert_eq!(cfg.desktop.limit, 500);
     assert_eq!(visit(&mut book, Action::Open).records.len(), 3);
-    assert_eq!(
-        visit(&mut book, Action::Inspect(0)).routes,
-        Some([false, false])
-    );
+    assert!(book.snapshot().entries[0].blocked);
     assert_eq!(fs::read(path).unwrap(), before);
     assert!(!settings_dir().join("profiles.json").exists());
 }

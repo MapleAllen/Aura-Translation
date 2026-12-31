@@ -119,6 +119,8 @@ pub(super) struct Entry {
     pub service: String,
     pub bound: bool,
     pub blocked: bool,
+    pub changes_service: bool,
+    pub local: bool,
 }
 pub(super) struct Snapshot {
     pub entries: Vec<Entry>,
@@ -150,7 +152,7 @@ pub(super) enum Change {
 }
 pub(super) type Outcome = Result<Snapshot, &'static str>;
 
-pub(super) struct Book {
+pub(crate) struct Book {
     config: ConfigState,
     profiles: ProfilesState,
     version: Option<SettingsVersion>,
@@ -159,6 +161,10 @@ pub(super) struct Book {
     archive: Option<archive::Archive>,
 }
 pub(super) fn service_label(provider: &Provider, model: &str) -> String {
+    #[cfg(feature = "dsh-companion")]
+    if *provider == Provider::Host && model == aura_runtime::host::PROFILE.model {
+        return "DeepSeek Harness · DeepSeek Flash".into();
+    }
     let name = match provider {
         Provider::DeepSeek => "DeepSeek",
         Provider::OpenRouter => "OpenRouter",
@@ -180,7 +186,27 @@ pub(super) fn service_label(provider: &Provider, model: &str) -> String {
         format!("{name} · {model}")
     }
 }
+
+// Editing or choosing a profile never starts translation. The companion has a
+// single fixed route, which can be configured before granting account access.
+fn prepare(profile: &TranslationProfile, config: &mut AppConfig) -> Result<(), &'static str> {
+    #[cfg(feature = "dsh-companion")]
+    if aura_runtime::scope::host_managed() {
+        profile.apply_to_config(config);
+        return aura_runtime::host::validate(config).map_err(|_| ROUTE);
+    }
+    desktop::validate_model(&config.desktop, &profile.model).map_err(|_| ROUTE)?;
+    aura_runtime::prepare_profile_activation(profile, config).map_err(|_| ROUTE)?;
+    desktop::validate_service(config).map_err(|_| ROUTE)
+}
 impl Book {
+    pub(crate) fn values(&self) -> (AppConfig, TranslationProfilesStore, Option<SettingsVersion>) {
+        (
+            self.config.read().unwrap().clone(),
+            self.profiles.read().unwrap().clone(),
+            self.version,
+        )
+    }
     fn new(
         mut config: AppConfig,
         profiles: TranslationProfilesStore,
@@ -200,7 +226,7 @@ impl Book {
             revision: 0,
         }
     }
-    pub fn examples(english: bool) -> Self {
+    pub(super) fn examples(english: bool) -> Self {
         let config = AppConfig::default();
         let mut store = TranslationProfilesStore::default();
         for (i, example) in PROFILES.iter().enumerate() {
@@ -293,7 +319,7 @@ impl Book {
             && *self.profiles.read().unwrap() == *other.profiles.read().unwrap();
         same.then_some(version)
     }
-    pub fn snapshot(&self) -> Snapshot {
+    pub(super) fn snapshot(&self) -> Snapshot {
         let config = self.config.read().unwrap();
         let store = self.profiles.read().unwrap();
         let active = store
@@ -301,6 +327,10 @@ impl Book {
             .iter()
             .position(|p| p.id == store.active_profile_id)
             .expect("validated active profile");
+        let local = desktop::Preferences {
+            local_only: true,
+            ..Default::default()
+        };
         let entries = store
             .profiles
             .iter()
@@ -313,7 +343,14 @@ impl Book {
                     service_label(&p.provider, &p.model)
                 },
                 bound: config.desktop.rules.values().any(|r| r.profile == p.id),
+                local: desktop::validate(&local, &p.provider, &p.api_base_url).is_ok()
+                    && desktop::validate_model(&local, &p.model).is_ok(),
+                changes_service: config.provider != p.provider
+                    || config.model != p.model
+                    || config.api_base_url != p.api_base_url
+                    || p.provider == Provider::Mcp && config.active_profile_id != p.id,
                 blocked: self.version.is_some()
+                    && !aura_runtime::scope::host_managed()
                     && (desktop::validate(&config.desktop, &p.provider, &p.api_base_url).is_err()
                         || desktop::validate_model(&config.desktop, &p.model).is_err()),
             })
@@ -331,7 +368,7 @@ impl Book {
             warning: None,
         }
     }
-    fn check_revision(&self) -> Result<(), &'static str> {
+    pub(super) fn check_revision(&self) -> Result<(), &'static str> {
         if let Some(version) = self.version
             && (!version.current() || self.matching_revision() != Some(version))
         {
@@ -372,10 +409,7 @@ impl Book {
                             .map_err(|_| "请检查术语库中的空白项或冲突译法")?;
                         if self.version.is_some() {
                             let mut candidate = self.config.read().unwrap().clone();
-                            desktop::validate_model(&prefs, &profile.model).map_err(|_| ROUTE)?;
-                            aura_runtime::prepare_profile_activation(profile, &mut candidate)
-                                .map_err(|_| ROUTE)?;
-                            desktop::validate_service(&candidate).map_err(|_| ROUTE)?;
+                            prepare(profile, &mut candidate)?;
                         }
                     }
                 }
@@ -415,7 +449,12 @@ impl Book {
             *current = updated
         })
         .map_err(|_| "无法保存设置，已保留原值。")?;
-        self.forget_history();
+        if matches!(
+            field,
+            preferences::Field::Scope | preferences::Field::Keep | preferences::Field::Days
+        ) {
+            self.forget_history();
+        }
         let warning = self.advance_revision();
         let mut snapshot = self.snapshot();
         snapshot.warning = warning;
@@ -432,7 +471,19 @@ impl Book {
         snapshot.history = Some(history);
         Ok(snapshot)
     }
-    pub fn apply(&mut self, change: Change) -> Outcome {
+    pub(super) fn replay(
+        &self,
+        index: usize,
+        confirmed: bool,
+    ) -> Result<crate::editor::Entry, &'static str> {
+        self.check_revision()?;
+        self.archive.as_ref().ok_or(archive::UNAVAILABLE)?.replay(
+            index,
+            confirmed,
+            &self.config.read().unwrap(),
+        )
+    }
+    pub(super) fn apply(&mut self, change: Change) -> Outcome {
         let id = match change {
             Change::Apps(request) => return self.apps(request),
             Change::Setting(field, index) => return self.setting(field, index),
@@ -496,7 +547,7 @@ impl Book {
                     p.api_base_url = if base.provider == Provider::Mcp {
                         base.provider.default_base_url().into()
                     } else {
-                        if self.version.is_some() {
+                        if self.version.is_some() && !aura_runtime::scope::host_managed() {
                             desktop::validate(&config.desktop, &base.provider, &base.api_base_url)
                                 .map_err(|_| ROUTE)?;
                         }
@@ -534,10 +585,7 @@ impl Book {
         if let Some(version) = self.version {
             self.check_revision()?;
             if current.active_profile_id != next.active_profile_id {
-                desktop::validate_model(&config.desktop, &active.model).map_err(|_| ROUTE)?;
-                aura_runtime::prepare_profile_activation(&active, &mut config)
-                    .map_err(|_| ROUTE)?;
-                desktop::validate_service(&config).map_err(|_| ROUTE)?;
+                prepare(&active, &mut config)?;
             } else {
                 active.apply_to_config(&mut config);
             }

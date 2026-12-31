@@ -48,14 +48,37 @@ impl Center {
             }
             _ => {}
         }
-        if self.persistent() {
+        if self.confirm_rule(edit) {
             self.dialog(Dialog::Rule(edit), tx)
         } else {
             self.apply_rule(edit, tx)
         }
     }
+    fn confirm_rule(&self, edit: Edit) -> bool {
+        if !self.managed {
+            return self.persistent();
+        }
+        match edit {
+            Edit::Default(on) => on,
+            Edit::Permission(i, enabled) => {
+                !self.state.rules.items[i].enabled && enabled.unwrap_or(self.state.rules.default_on)
+            }
+            Edit::Reset(_) => true,
+            Edit::Trigger(_, n) => n == 3,
+            Edit::Profile(i, next) => {
+                let current = &self.state.rules.items[i].rule.profile;
+                let previous = self
+                    .entries
+                    .iter()
+                    .position(|e| &e.id == current)
+                    .unwrap_or(self.state.active);
+                self.entries[previous].changes_service
+                    || self.entries[next.unwrap_or(self.state.active)].changes_service
+            }
+        }
+    }
     pub(super) fn apply_rule(&mut self, edit: Edit, tx: &mut Tx) {
-        if self.persistent() && self.layer != Some(Layer::Dialog(Dialog::Rule(edit))) {
+        if self.confirm_rule(edit) && self.layer != Some(Layer::Dialog(Dialog::Rule(edit))) {
             return;
         }
         self.layer = None;
@@ -93,7 +116,7 @@ impl Center {
             Err(msg) => {
                 self.notice = Some((msg, true));
                 if let Some(edit) = edit
-                    && self.persistent()
+                    && self.confirm_rule(edit)
                 {
                     self.dialog(Dialog::Rule(edit), tx);
                     return;

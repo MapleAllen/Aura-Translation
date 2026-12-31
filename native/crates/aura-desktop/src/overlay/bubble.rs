@@ -144,8 +144,8 @@ pub(super) fn poll(s: &mut Bubble, _: f64, tx: &mut Tx) -> bool {
 
 fn control(s: &Bubble, panel: &Panel, action: Action, x: f32, p: &Palette) -> El {
     let (label, path) = match action {
-        Action::Theme if s.prefs.dark => ("浅色", &SUN),
-        Action::Theme => ("深色", &MOON),
+        Action::Theme(false) => ("浅色", &SUN),
+        Action::Theme(true) => ("深色", &MOON),
         Action::Pin if panel.pinned => ("取消固定", &PIN),
         Action::Pin => ("固定浮窗", &PIN),
         Action::Copy => ("复制译文", &COPY),
@@ -185,7 +185,7 @@ pub(super) fn view(s: &Bubble, cx: &mut Cx<Bubble>) -> El {
             panel.token,
         );
     }
-    let p = Palette::new(s.prefs.dark);
+    let p = Palette::new(s.prefs.is_dark(cx.system_dark()));
     let (w, h) = cx.window_size();
     let width = w - 2. * PAD;
     let inner = width - 34.;
@@ -214,7 +214,7 @@ pub(super) fn view(s: &Bubble, cx: &mut Cx<Bubble>) -> El {
                 .color(p.dim)
                 .absolute(17., 13.),
         )
-        .child(control(s, panel, Action::Theme, width - 141., &p))
+        .child(control(s, panel, Action::Theme(!p.dark), width - 141., &p))
         .child(control(s, panel, Action::Close, width - 39., &p));
     if panel.done || panel.pinned {
         card = card.child(control(s, panel, Action::Pin, width - 107., &p));
@@ -400,7 +400,7 @@ mod tests {
         for (name, action) in [
             ("固定浮窗", Action::Pin),
             ("复制译文", Action::Copy),
-            ("深色", Action::Theme),
+            ("深色", Action::Theme(true)),
             ("关闭浮窗", Action::Close),
         ] {
             let ([x, y, w, h], _) = rt.presented(name).unwrap();

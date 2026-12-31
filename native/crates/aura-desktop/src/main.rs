@@ -12,7 +12,6 @@ compile_error!("Choose exactly one product");
 
 use aura_runtime::{aura_guard as guard, selection as shared};
 
-#[cfg(any(feature = "standalone", test))]
 mod center;
 mod desktop;
 mod editor;
@@ -30,6 +29,7 @@ use std::{sync::mpsc, thread, time::Duration};
 #[derive(Default, Clone, Copy)]
 struct Preferences {
     dark: bool,
+    system: bool,
     long: bool,
     english: bool,
     paused: bool,
@@ -40,6 +40,16 @@ struct Preferences {
     display_failed: bool,
 }
 impl Preferences {
+    fn is_dark(self, system_dark: bool) -> bool {
+        if self.system { system_dark } else { self.dark }
+    }
+    fn read(&mut self, c: &aura_runtime::config::AppConfig) {
+        self.paused = c.desktop.paused();
+        self.clipboard = c.aura_mode_enabled;
+        self.dark = c.desktop.theme == "dark";
+        self.system = c.desktop.theme == "system";
+        self.english = c.desktop.language == "en";
+    }
     fn language(self) -> &'static str {
         if self.english { "en" } else { "zh-CN" }
     }
@@ -59,12 +69,17 @@ struct Options {
     remote: bool,
     stdio: bool,
     fixture: Option<u64>,
-    dormant: bool,
+    sdk_idle: bool,
+    companion: bool,
+    manage: bool,
+    theme: Option<&'static str>,
 }
 impl Options {
     fn parse(mut args: impl Iterator<Item = String>) -> Option<Self> {
         let first = args.next();
-        let dormant = cfg!(feature = "dsh-companion") && first.is_none();
+        let companion = cfg!(feature = "dsh-companion") && first.is_none();
+        let sdk_idle = cfg!(feature = "dsh-companion") && first.as_deref() == Some("--stage2-idle");
+        let manage = cfg!(feature = "standalone") && first.as_deref() == Some("--manage");
         let fixture = first
             .as_deref()
             .and_then(|arg| arg.strip_prefix("--stage2-fixture="))
@@ -72,7 +87,13 @@ impl Options {
             .filter(|n| *n <= 340);
         let editor_check = first.as_deref() == Some("--editor-check");
         let editor = first.as_deref() == Some("--editor") || editor_check;
-        if first.as_deref() != Some("--listen") && !editor && !dormant && fixture.is_none() {
+        if first.as_deref() != Some("--listen")
+            && !editor
+            && !companion
+            && !sdk_idle
+            && !manage
+            && fixture.is_none()
+        {
             return None;
         }
         let mut opts = Self {
@@ -85,12 +106,19 @@ impl Options {
             remote: false,
             stdio: false,
             fixture,
-            dormant,
+            sdk_idle,
+            companion,
+            manage,
+            theme: None,
         };
         for arg in args {
             match arg.as_str() {
-                "--dark" => opts.prefs.dark = true,
-                "--en" => opts.prefs.english = true,
+                _ if sdk_idle => return None,
+                "--dark" if opts.theme.is_none() => opts.theme = Some("dark"),
+                "--light" if opts.theme.is_none() => opts.theme = Some("light"),
+                "--system" if opts.theme.is_none() => opts.theme = Some("system"),
+                "--en" if !opts.prefs.english => opts.prefs.english = true,
+                _ if manage => return None,
                 "--long" => opts.prefs.long = true,
                 "--mock" => opts.prefs.mock = true,
                 "--allow-remote" => opts.remote = true,
@@ -128,17 +156,27 @@ impl Options {
         }
         Some(opts)
     }
+    fn managed(self) -> bool {
+        !self.editor
+            && !self.sdk_idle
+            && self.fixture.is_none()
+            && !self.prefs.mock
+            && self.port.is_none()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
-    Theme,
+    Theme(bool),
     Pin,
     Copy,
     Close,
 }
 
 enum Event {
+    Center(Box<center::Message>),
+    #[cfg(feature = "dsh-companion")]
+    Probed(u64, bool),
     Editor(Box<editor::Command>),
     Started,
     DisplayFailed(u64),
@@ -201,8 +239,8 @@ impl Drop for Instance {
 mod i18n;
 
 fn main() -> Result<(), String> {
-    // Management windows run without desktop triggers or translation services.
-    // Only explicit development modes bind storage. A companion must handshake first.
+    // The isolated preview and profile editor have no runtime. A companion must
+    // always handshake before opening storage or creating any window.
     #[cfg(feature = "standalone")]
     match std::env::args_os()
         .nth(1)
@@ -213,7 +251,6 @@ fn main() -> Result<(), String> {
             return center::run(std::env::args().skip(2), center::Mode::Preview);
         }
         Some("--profiles") => return center::run(std::env::args().skip(2), center::Mode::Profiles),
-        Some("--manage") => return center::run(std::env::args().skip(2), center::Mode::Manage),
         _ => {}
     }
     #[cfg(all(debug_assertions, feature = "standalone"))]
@@ -232,16 +269,21 @@ fn main() -> Result<(), String> {
             1
         }))
     else {
+        if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--manage")) {
+            return Err("Invalid management preview option".into());
+        }
         return Err("Start explicitly with --listen or --editor.".into());
     };
     if opts.fixture.is_some() || opts.editor_check {
         workload::init();
     }
     let _lock = Instance::claim()?;
-    let service = service::Service::open(&mut opts)?;
+    let (service, book) = service::Service::open(&mut opts)?;
     let (tx, rx) = mpsc::channel();
     rune::orderly_exit();
-    let mut app = editor::application(service.editor_seed(), opts, tx.clone());
+    rune::set_app_icon(center::MARK)?;
+    let mut app = editor::application(service.editor_seed(!opts.manage), opts, tx.clone());
+    let center = book.map(|book| center::Link::attach(&mut app, book, opts, tx.clone()));
     let (windows, logo) = overlay::Windows::attach(&mut app, opts.prefs, tx.clone())?;
     let menu_tx = tx.clone();
     let tray = Tray::new(
@@ -272,7 +314,7 @@ fn main() -> Result<(), String> {
     let worker_tx = tx.clone();
     let worker = thread::Builder::new()
         .name("aura-selection".into())
-        .spawn(move || desktop::run(windows, tray, opts, worker_tx, rx, service))
+        .spawn(move || desktop::run(windows, tray, opts, worker_tx, rx, service, center))
         .map_err(|e| e.to_string())?;
     let result = app.try_run();
     let _ = tx.send(Event::Shutdown);

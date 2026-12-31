@@ -7,7 +7,7 @@ publish = false
 [features]
 default = ["standalone"]
 standalone = ["aura-runtime/standalone", "rune/native-file-dialog"]
-dsh-companion = ["aura-runtime/dsh"]
+dsh-companion = ["aura-runtime/dsh", "rune/native-file-dialog"]
 
 [dependencies]
 aura-runtime = { path = "../../../src-tauri/crates/aura-runtime" }

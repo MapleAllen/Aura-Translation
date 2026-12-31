@@ -128,7 +128,7 @@ fn primary(
         .px(19.)
         .radius(10.)
         .fill(if enabled {
-            Color::srgb(0x087980)
+            Color::srgb(0x2173dd)
         } else {
             p.tint
         })
@@ -140,7 +140,7 @@ fn primary(
     if enabled {
         b.hit()
             .cursor(Cursor::Pointer)
-            .hover(Color::srgb(0x06686f))
+            .hover(Color::srgb(0x1c68cc))
             .on_press(action)
     } else {
         b
@@ -159,6 +159,7 @@ fn header(s: &Editor, p: &Palette) -> El {
         .child(el().size(28., 28.).pixels(logo))
         .child(text("Aura").font(font(20., 690.)).color(p.ink));
     if matches!(s.page, Page::Edit) {
+        let dark = p.dark;
         bar = bar
             .child(space())
             .child(button(
@@ -181,10 +182,12 @@ fn header(s: &Editor, p: &Palette) -> El {
             .child(button(
                 p,
                 "theme",
-                s.tr(if s.prefs.dark { "浅色" } else { "深色" }),
+                s.tr(if dark { "浅色" } else { "深色" }),
                 true,
-                |s, _| {
-                    let _ = s.send.send(Event::Menu("theme".into()));
+                move |s, _| {
+                    let _ = s
+                        .send
+                        .send(Event::Menu(if dark { "light" } else { "dark" }.into()));
                 },
             ))
     } else {
@@ -916,7 +919,7 @@ pub(super) fn render(s: &Editor, cx: &mut Cx<Editor>) -> El {
             s.epoch,
         );
     }
-    let p = Palette::new(s.prefs.dark);
+    let p = Palette::new(s.prefs.is_dark(cx.system_dark()));
     let compact = cx.window_size().0 < 830.;
     let body = match &s.page {
         Page::Edit => edit(s, &p, compact, cx.window_size().1),
@@ -972,7 +975,7 @@ pub(super) fn render(s: &Editor, cx: &mut Cx<Editor>) -> El {
         .px(18.)
         .py(13.)
         .gap(10.)
-        .fill(Color::srgb(if s.prefs.dark { 0x19282b } else { 0xf3f7f7 }))
+        .fill(Color::srgb(if p.dark { 0x2b323b } else { 0xf3f5f7 }))
         .child(header(s, &p))
         .child(body)
         .child(bottom)

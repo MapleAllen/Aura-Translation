@@ -3,8 +3,7 @@
 use super::{PROFILES, store};
 use aura_runtime::{
     StartupLoadIssues,
-    config::{AppConfig, Provider},
-    desktop,
+    config::AppConfig,
     history::{TranslationHistoryStatus, TranslationHistoryStore},
     profiles::{DEFAULT_PROFILE_ID, TranslationProfilesStore},
     recovery::{Pending, Target},
@@ -16,9 +15,9 @@ pub(super) const UNAVAILABLE: &str = "无法加载近期翻译记录。";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Open,
+    AfterReplay(usize),
     Leave,
     Copy(usize),
-    Inspect(usize),
     Delete(usize),
     Clear,
     Repair,
@@ -33,6 +32,13 @@ pub(super) struct Record {
     pub service: String,
     pub success: bool,
     pub created: u64,
+    pub reroute: bool,
+}
+fn reroute(entry: &crate::editor::Entry, c: &AppConfig) -> bool {
+    entry.provider != c.provider
+        || entry.model != c.model
+        || entry.replay_endpoint() != c.provider.canonical_base_url(&c.api_base_url)
+        || aura_runtime::history::verify_stdio_binding(c, entry.stdio_binding.as_deref()).is_err()
 }
 
 #[derive(Default)]
@@ -40,8 +46,8 @@ pub(super) struct View {
     pub records: Vec<Record>,
     pub failed: bool,
     pub repairable: bool,
-    pub routes: Option<[bool; 2]>,
     pub backup: Option<String>,
+    pub previous: Option<usize>,
 }
 
 #[derive(Default)]
@@ -52,6 +58,27 @@ pub(super) struct Archive {
     pending: Pending,
 }
 impl Archive {
+    pub fn replay(
+        &self,
+        index: usize,
+        confirmed: bool,
+        config: &AppConfig,
+    ) -> Result<crate::editor::Entry, &'static str> {
+        let id = self
+            .ids
+            .get(index)
+            .filter(|v| !v.trim().is_empty())
+            .ok_or(STALE)?;
+        let entry = self
+            .store
+            .as_ref()
+            .and_then(|h| h.for_replay(id))
+            .ok_or(STALE)?;
+        if self.examples || (reroute(&entry, config) && !confirmed) {
+            return Err(STALE);
+        }
+        Ok(entry)
+    }
     pub fn examples(profiles: &TranslationProfilesStore) -> Self {
         let mut h = TranslationHistoryStore::in_memory();
         for (example, profile) in PROFILES.iter().zip(&profiles.profiles).rev() {
@@ -97,7 +124,12 @@ impl Archive {
             }
             return Ok(View::default());
         }
-        if action == Action::Open {
+        let previous = if let Action::AfterReplay(i) = action {
+            self.ids.get(i).cloned()
+        } else {
+            None
+        };
+        if matches!(action, Action::Open | Action::AfterReplay(_)) {
             self.open();
         }
         let h = self.store.as_mut().ok_or(STALE)?;
@@ -150,44 +182,29 @@ impl Archive {
                     }
                 })?;
             }
-            Action::Inspect(i) | Action::Copy(i) => {
+            Action::Copy(i) => {
                 let entry = h.for_replay(id(i)?).ok_or(STALE)?;
-                if matches!(action, Action::Copy(_)) {
-                    if self.examples
-                        || entry.status != TranslationHistoryStatus::Success
-                        || entry.translated_text.is_empty()
-                    {
-                        return Err("没有可复制的历史译文");
-                    }
-                    rune::clipboard::clipboard_write_formats(
-                        rune::ClipboardOffer::new().text(entry.translated_text),
-                    )
-                    .map_err(|_| "复制失败")?;
-                } else {
-                    // This is a read-only check, never a grant. A sender must
-                    // separately revalidate and authorize the actual request.
-                    let permitted = |c: &AppConfig| {
-                        desktop::validate_model(&c.desktop, &c.model).is_ok()
-                            && desktop::validate(&c.desktop, &c.provider, &c.api_base_url).is_ok()
-                            && (c.provider != Provider::Mcp
-                                || (!c.api_base_url.starts_with("stdio:")
-                                    && c.recipe.approved == c.api_base_url))
-                    };
-                    let mut original = config.clone();
-                    let valid =
-                        aura_runtime::resolve_history_profile(&mut original, &entry, profiles)
-                            .is_ok()
-                            && permitted(&original);
-                    view.routes = Some([valid, permitted(config)]);
+                if self.examples
+                    || entry.status != TranslationHistoryStatus::Success
+                    || entry.translated_text.is_empty()
+                {
+                    return Err("没有可复制的历史译文");
                 }
-                // Copy and inspection refer to the already displayed snapshot.
+                rune::clipboard::clipboard_write_formats(
+                    rune::ClipboardOffer::new().text(entry.translated_text),
+                )
+                .map_err(|_| "复制失败")?;
                 // Do not reindex it as other records age out during the check.
                 return Ok(view);
             }
-            Action::Open | Action::Leave | Action::Repair => {}
+            Action::Open | Action::AfterReplay(_) | Action::Leave | Action::Repair => {}
         }
         self.ids.clear();
         for entry in h.list() {
+            if previous.as_ref() == Some(&entry.id) {
+                view.previous = Some(self.ids.len());
+            }
+            let reroute = reroute(&entry, config);
             self.ids.push(entry.id);
             let profile_id = entry.profile_id.as_deref().unwrap_or(DEFAULT_PROFILE_ID);
             let profile = profiles
@@ -197,6 +214,7 @@ impl Archive {
                 .map(|p| p.name.clone());
             let success = entry.status == TranslationHistoryStatus::Success;
             view.records.push(Record {
+                reroute,
                 source: entry.source_text,
                 result: if success {
                     entry.translated_text

@@ -1,5 +1,5 @@
 use super::{
-    store::{Book, Change, Fields, Origin, Outcome},
+    store::{Change, Fields, Origin, Outcome},
     *,
 };
 use crate::i18n::LANGUAGES;
@@ -7,6 +7,8 @@ use std::sync::mpsc::Sender;
 
 pub(super) enum Source {
     Examples(Box<Book>),
+    Live(Sender<crate::Event>),
+    #[cfg(any(feature = "standalone", test))]
     Development(Sender<Option<Change>>),
 }
 
@@ -18,6 +20,7 @@ pub(super) enum Next {
     New,
     Copy,
     Close,
+    Quit,
     Apps(Option<rules::Edit>),
     History(archive::Action),
     Setting(preferences::Field),
@@ -92,7 +95,7 @@ impl Draft {
 
 impl Center {
     pub(super) fn persistent(&self) -> bool {
-        matches!(self.source, Source::Development(_))
+        !matches!(self.source, Source::Examples(_))
     }
     // A blank draft uses the active service without losing the user's place
     // in the list. A duplicate takes its defaults from the browsed profile.
@@ -225,10 +228,7 @@ impl Center {
             }
             Next::Page(page) => {
                 if self.page == Page::History {
-                    self.recent = history::Recent::default();
-                    if let Source::Development(send) = &self.source {
-                        let _ = send.send(Some(Change::History(archive::Action::Leave)));
-                    }
+                    self.leave_history();
                 }
                 self.page = page;
                 if page == Page::History {
@@ -237,6 +237,7 @@ impl Center {
                 tx.focus(page.id(), tx.focus_visible());
             }
             Next::Close => tx.close_window(),
+            Next::Quit => self.quit(),
             Next::Apps(_) | Next::History(_) | Next::Setting(_) => {
                 unreachable!("management actions have no profile draft")
             }
@@ -263,7 +264,11 @@ impl Center {
         if self.dirty() || self.composing() || self.saving.is_some() {
             return;
         }
-        if self.persistent() {
+        if self.managed && index == self.state.active {
+            return;
+        }
+        if self.persistent() && (!self.managed || self.entries[index].changes_service) {
+            self.load_entry(index);
             self.dialog(Dialog::Activate, tx)
         } else {
             self.submit(
@@ -336,6 +341,12 @@ impl Center {
                 let result = book.apply(change);
                 self.saved(result, tx)
             }
+            Source::Live(channel) => {
+                if channel.send(Message::change(change)).is_err() {
+                    self.saved(Err(store::FAILED), tx)
+                }
+            }
+            #[cfg(any(feature = "standalone", test))]
             Source::Development(channel) => {
                 if channel.send(Some(change)).is_err() {
                     self.saved(Err(store::FAILED), tx)
@@ -361,14 +372,13 @@ impl Center {
                     self.entries = data.entries;
                     self.state.rules = data.rules;
                     self.settings = data.settings;
-                    self.notice = Some(
-                        data.warning
-                            .map_or(("设置已保存", false), |warning| (warning, true)),
-                    );
+                    self.reflect_settings();
+                    self.reflect_appearance(f);
+                    self.notice = data.warning.map(|warning| (warning, true));
                 }
                 Err(error) => self.notice = Some((error, true)),
             }
-            tx.focus(f.anchor(), tx.focus_visible());
+            tx.focus(self.setting_anchor(f), tx.focus_visible());
             return;
         }
         match result {

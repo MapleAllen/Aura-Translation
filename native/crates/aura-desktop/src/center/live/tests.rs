@@ -1,0 +1,436 @@
+use super::*;
+use aura_runtime::{RuntimeScope, config::AppConfig, fixture, history::TranslationHistoryStore};
+use std::sync::mpsc::{Receiver, channel};
+
+struct Session {
+    ui: rune::Runtime<Center>,
+    link: Link,
+    events: Receiver<Event>,
+    service: Service,
+}
+impl Session {
+    fn new(config: &AppConfig) -> Self {
+        config.save().unwrap();
+        let mut opts = Options::parse(["--listen".into()].into_iter()).unwrap();
+        let (service, owner) = Service::load(
+            &mut opts,
+            RuntimeScope::NativeDev,
+            aura_runtime::Runtime::isolated().unwrap(),
+        )
+        .unwrap();
+        let book = owner.unwrap();
+        let (send, events) = channel();
+        let state = Center::new(
+            Appearance {
+                theme: Theme::System,
+                english: false,
+            },
+            Source::Live(send.clone()),
+            book.snapshot(),
+        );
+        let app = build(state);
+        let link = Link {
+            window: app.handle(),
+            book,
+            send,
+            #[cfg(feature = "dsh-companion")]
+            authorization: 0,
+        };
+        let mut ui = app.headless_runtime(MIN, rune::Env::default());
+        ui.window_focus(true);
+        ui.frame(0.);
+        Self {
+            ui,
+            link,
+            events,
+            service,
+        }
+    }
+    fn apply(&mut self) {
+        self.apply_with(|_| Ok(()));
+    }
+    fn apply_with(&mut self, register: impl FnMut(&str) -> Result<(), ()>) {
+        let Event::Center(message) = self.events.try_recv().unwrap() else {
+            panic!("expected management action")
+        };
+        self.link.handle(*message, &mut self.service, register);
+        self.ui.frame(0.05);
+    }
+    fn history(&mut self) {
+        self.ui.click("history");
+        self.apply();
+        assert!(self.events.try_recv().is_err());
+        assert!(self.ui.find("inspect-record").is_none());
+        assert!(self.ui.find("retranslate").is_some());
+    }
+}
+fn record(config: &AppConfig) {
+    TranslationHistoryStore::load_with_issues()
+        .0
+        .record_success(
+            fixture::SOURCE,
+            "previous",
+            "English",
+            "Chinese",
+            config,
+            None,
+        )
+        .unwrap();
+}
+
+#[test]
+fn same_service_replays_once_and_respects_history_policy() {
+    for history in ["none", "manual"] {
+        let (mut config, _, server) = fixture::local();
+        config.desktop.history = history.into();
+        let path = aura_runtime::config::settings_dir().join("history.json");
+        if path.exists() {
+            std::fs::remove_file(path).unwrap();
+        }
+        record(&config);
+        let mut session = Session::new(&config);
+        session.history();
+        session.ui.click("retranslate");
+        session.ui.update(|s, tx| s.retranslate(0, tx));
+        session.apply();
+        assert!(session.ui.find("cancel-replay").is_some());
+        let mut streamed = String::new();
+        loop {
+            let Event::Editor(event) = session.events.recv_timeout(Duration::from_secs(6)).unwrap()
+            else {
+                panic!("duplicate request")
+            };
+            match *event {
+                editor::Command::Chunk(key, buf) => {
+                    session.link.chunk(key.history_id().unwrap(), buf);
+                    session.ui.frame(0.1);
+                    streamed = session.ui.state.recent.translation.clone().unwrap();
+                }
+                editor::Command::Complete(key, _, result) => {
+                    assert_eq!(streamed, fixture::OUTPUT);
+                    assert_eq!(session.service.editor_finish(key, &result), Some(false));
+                    assert_eq!(session.service.editor_finish(key, &result), None);
+                    session
+                        .link
+                        .complete(key.history_id().unwrap(), result, false);
+                    session.ui.frame(0.15);
+                    break;
+                }
+                _ => panic!("unexpected editor event"),
+            }
+        }
+        server.join().unwrap();
+        if history == "manual" {
+            session.apply();
+            assert_eq!(session.ui.state.history, 1);
+            assert_eq!(
+                session.ui.state.recent.view.records[0].result,
+                fixture::OUTPUT
+            );
+        }
+        assert_eq!(
+            session.ui.state.recent.translation.as_deref(),
+            Some(fixture::OUTPUT)
+        );
+        assert_eq!(
+            session.ui.state.recent.view.records[session.ui.state.history].result,
+            "previous"
+        );
+        assert_eq!(
+            TranslationHistoryStore::load_with_issues().0.list().len(),
+            if history == "manual" { 2 } else { 1 }
+        );
+        session.ui.click("delete-record");
+        session.ui.click("confirm");
+        session.apply();
+        assert_eq!(
+            session.ui.state.recent.view.records.len(),
+            usize::from(history == "manual")
+        );
+    }
+}
+
+#[test]
+fn endpoint_change_requires_one_confirmation_and_stale_records_cannot_send() {
+    let mut cfg = AppConfig {
+        provider: aura_runtime::config::Provider::Compatible,
+        model: "local".into(),
+        api_base_url: "http://127.0.0.1:65001/v1".into(),
+        ..Default::default()
+    };
+    record(&cfg);
+    cfg.api_base_url = "http://127.0.0.1:65002/v1".into();
+    let mut session = Session::new(&cfg);
+    session.history();
+    assert!(session.link.book.replay(0, false).is_err());
+    session.ui.click("retranslate");
+    assert_eq!(
+        session.ui.state.layer,
+        Some(Layer::Dialog(Dialog::Reroute(0)))
+    );
+    session.ui.click("dismiss");
+    assert!(session.events.try_recv().is_err());
+    session.ui.click("retranslate");
+    TranslationHistoryStore::load_with_issues()
+        .0
+        .clear()
+        .unwrap();
+    session.ui.click("confirm");
+    session.apply();
+    assert_eq!(session.ui.state.notice, Some((archive::STALE, true)));
+    assert!(session.ui.state.recent.running.is_none());
+    assert!(session.events.try_recv().is_err());
+}
+
+#[test]
+fn changing_appearance_keeps_the_current_stream_alive() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let config = AppConfig {
+        provider: aura_runtime::config::Provider::Compatible,
+        model: "local".into(),
+        api_base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+        ..Default::default()
+    };
+    record(&config);
+    let mut session = Session::new(&config);
+    session.history();
+    let (connected, socket) = channel();
+    let server = std::thread::spawn(move || connected.send(listener.accept().unwrap().0).unwrap());
+    session.ui.click("retranslate");
+    session.apply();
+    let mut socket = socket.recv_timeout(Duration::from_secs(5)).unwrap();
+    server.join().unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut reader = BufReader::new(&mut socket);
+    let length = reader
+        .by_ref()
+        .lines()
+        .map(Result::unwrap)
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| {
+            line.to_ascii_lowercase()
+                .strip_prefix("content-length: ")?
+                .parse::<usize>()
+                .ok()
+        })
+        .last()
+        .unwrap();
+    let mut request = vec![0; length];
+    reader.read_exact(&mut request).unwrap();
+    assert!(
+        std::str::from_utf8(&request)
+            .unwrap()
+            .contains(fixture::SOURCE)
+    );
+    session.ui.click("language");
+    session.apply();
+    assert!(session.ui.state.appearance.english);
+    session.ui.click("theme");
+    session.ui.click("choice-1");
+    session.apply();
+    assert_eq!(session.ui.state.appearance.theme, Theme::Light);
+    let data = "data: {\"choices\":[{\"delta\":{\"content\":\"finished\"}}]}\n\ndata: [DONE]\n\n";
+    let _ = write!(
+        socket,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
+        data.len()
+    );
+    loop {
+        let Event::Editor(event) = session.events.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!()
+        };
+        if let editor::Command::Complete(_, _, result) = *event {
+            assert_eq!(result.unwrap().translated_text, "finished");
+            break;
+        }
+    }
+}
+
+#[test]
+fn leaving_history_or_cancelling_invalidates_a_queued_replay() {
+    let cfg = AppConfig::default();
+    record(&cfg);
+    let mut session = Session::new(&cfg);
+    session.history();
+    for button in ["cancel-replay", "overview"] {
+        session.ui.click("retranslate");
+        let id = session.ui.state.recent.running.unwrap();
+        session.ui.click(button);
+        let Event::Center(message) = session.events.try_recv().unwrap() else {
+            panic!()
+        };
+        let Operation::Replay(_, _, reg, _) = message.0 else {
+            panic!()
+        };
+        assert!(reg.while_active(|| ()).is_none());
+        assert!(
+            matches!(session.events.try_recv(), Ok(Event::Editor(cmd)) if matches!(*cmd,editor::Command::Cancel(_)))
+        );
+        session
+            .link
+            .complete(id, Err("untrusted backend detail".into()), false);
+        session.ui.frame(0.1);
+        assert!(session.ui.state.notice.is_none());
+        assert!(session.ui.state.recent.translation.is_none());
+    }
+    assert!(session.ui.state.recent.view.records.is_empty());
+}
+
+#[test]
+fn overview_tray_and_appearance_share_settings_without_overwriting_a_draft() {
+    let mut session = Session::new(&AppConfig::default());
+    assert_eq!(session.ui.state.state.status(), Status::Off);
+    session.ui.click("enable-selection");
+    session.ui.click("dismiss");
+    assert!(session.events.try_recv().is_err());
+    session.ui.click("enable-selection");
+    session.ui.click("confirm");
+    session.apply();
+    assert_eq!(session.service.config.desktop.trigger("fixture"), "icon");
+    assert_eq!(session.ui.state.state.status(), Status::Ready);
+    session.ui.click("pause");
+    session.ui.click("choice-0");
+    session.apply();
+    assert!(session.service.config.desktop.paused());
+    session.ui.click("profiles");
+    session.ui.click("new");
+    session.ui.paste("Keep this draft");
+    session.ui.frame(0.05);
+    session.ui.click("theme");
+    session.ui.click("choice-0");
+    session.apply();
+    session.ui.click("language");
+    session.apply();
+    let mut prefs = crate::Preferences::default();
+    prefs.read(&session.service.config);
+    assert!(prefs.paused && prefs.dark && prefs.english);
+    session.link.tray("pause", prefs, &mut session.service);
+    session.ui.frame(0.1);
+    assert_eq!(session.ui.state.state.status(), Status::Ready);
+    assert_eq!(session.ui.state.draft.name.text, "Keep this draft");
+    let (cfg, _, _) = Book::management().unwrap().values();
+    assert_eq!(cfg.desktop.language, "en");
+    assert_eq!(cfg.desktop.theme, "dark");
+    assert_eq!(cfg.desktop.paused_until, 0);
+}
+
+#[test]
+fn shortcut_conflict_keeps_existing_registration_and_preference() {
+    let cfg = AppConfig {
+        hotkey: KEYS[0].into(),
+        ..Default::default()
+    };
+    let mut session = Session::new(&cfg);
+    session.ui.click("shortcut");
+    session.ui.click("choice-1");
+    session.apply_with(|key| {
+        assert_eq!(key, KEYS[1]);
+        Err(())
+    });
+    assert_eq!(session.ui.state.state.shortcut, 0);
+    assert_eq!(session.service.config.hotkey, KEYS[0]);
+    assert_eq!(AppConfig::load_with_issues().0.hotkey, KEYS[0]);
+    assert_eq!(
+        session.ui.state.notice,
+        Some(("快捷键冲突，请选择其他组合。", true))
+    );
+    session.ui.click("shortcut");
+    session.ui.click("choice-1");
+    session.apply();
+    assert_eq!(session.ui.state.state.shortcut, 1);
+    assert_eq!(AppConfig::load_with_issues().0.hotkey, KEYS[1]);
+}
+
+#[test]
+fn account_approval_is_explicit_revocable_and_separate_from_local_mode() {
+    let mut session = Session::new(&AppConfig::default());
+    session.service.scope = RuntimeScope::NativeDshDev;
+    session.service.config.desktop.local_only = false;
+    assert!(!session.service.permitted());
+    session.service.config.setup_completed = true;
+    assert!(session.service.permitted());
+    session.service.config.desktop.local_only = true;
+    assert!(!session.service.permitted());
+    // Render both states with synthetic display data. The isolated standalone
+    // store must reject even a confirmed account edit from this view.
+    session.ui.update(|s, _| {
+        s.settings.host = true;
+        s.settings.account = false;
+        s.reflect_settings();
+    });
+    session.ui.frame(0.1);
+    for english in [true, false] {
+        session
+            .ui
+            .update(move |s, _| s.appearance.english = english);
+        session.ui.frame(0.1);
+        session.ui.click("account");
+        let issues = session.ui.a11y_audit_with(&rune::A11yAuditOptions::all());
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(
+            session.ui.state.layer,
+            Some(Layer::Dialog(Dialog::Setting(Field::Account, 1)))
+        );
+        assert!(session.events.try_recv().is_err());
+        session.ui.click("dismiss");
+        assert!(session.events.try_recv().is_err());
+    }
+    session.ui.click("account");
+    session.ui.click("confirm");
+    session.apply();
+    assert!(!AppConfig::load_with_issues().0.setup_completed);
+    session.ui.update(|s, _| {
+        s.settings.account = true;
+        s.reflect_settings();
+    });
+    session.ui.frame(0.2);
+    session.ui.click("settings");
+    assert!(session.ui.find("setting-Local").is_none());
+    session.ui.click("setting-Account");
+    assert!(session.ui.state.layer.is_none());
+    assert!(
+        matches!(session.events.try_recv(), Ok(Event::Center(op)) if matches!(op.0, Operation::Apply(Change::Setting(Field::Account, 0))))
+    );
+}
+
+#[test]
+fn selecting_a_profile_from_overview_uses_that_row_and_updates_automatic_translation() {
+    let mut config = AppConfig::default();
+    config.desktop.selection = "icon".into();
+    config.save().unwrap();
+    let mut book = Book::management().unwrap();
+    let data = book
+        .apply(Change::Save {
+            base: "default".into(),
+            origin: store::Origin::New,
+            fields: store::Fields {
+                name: "Work".into(),
+                to: "English".into(),
+                ..store::Fields::blank()
+            },
+        })
+        .unwrap();
+    let mut session = Session::new(&config);
+    session.ui.click("profile");
+    session.ui.click("choice-1");
+    assert!(session.ui.state.layer.is_none());
+    session.apply();
+    assert_eq!(session.service.config.active_profile_id, data.entries[1].id);
+    assert_eq!(session.service.config.target_lang, "English");
+    assert!(session.service.current());
+    assert_eq!(session.ui.state.state.active, 1);
+    session.ui.click("apps");
+    session.ui.click("default-on");
+    session.apply();
+    assert!(!session.service.config.desktop.allows("fixture"));
+    assert_eq!(session.ui.state.state.status(), Status::NoApps);
+    session.ui.click("default-on");
+    assert!(session.events.try_recv().is_err());
+    session.ui.click("confirm");
+    session.apply();
+    assert_eq!(session.service.config.desktop.trigger("fixture"), "icon");
+}

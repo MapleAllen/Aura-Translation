@@ -114,7 +114,15 @@ fn title(s: &Center, p: &Style, trailing: f32) -> El {
                 .gap(2.)
                 .child(
                     hit(p, "language", language, |s, tx| {
-                        s.appearance.english = !s.appearance.english;
+                        if s.managed {
+                            s.change_setting(
+                                preferences::Field::Language,
+                                usize::from(!s.appearance.english),
+                                tx,
+                            );
+                        } else {
+                            s.appearance.english = !s.appearance.english;
+                        }
                         tx.instant()
                     })
                     .help(language_hint)
@@ -141,6 +149,25 @@ fn title(s: &Center, p: &Style, trailing: f32) -> El {
 
 fn footer(s: &Center, p: &Style) -> El {
     if s.persistent() {
+        let note = if s.page == Page::Overview
+            && let Some((msg, true)) = s.notice
+        {
+            (msg, true)
+        } else if s.conflict {
+            ("快捷键冲突，请选择其他组合。", true)
+        } else if s.host_error {
+            ("请在 DeepSeek Harness 登录账号，并确认账号服务可用。", true)
+        } else if !s.managed {
+            ("开发版 · 本机保存，未启动翻译或桌面监听。", false)
+        } else if !s.listening {
+            ("管理模式 · 未启动桌面监听，仅可使用本机服务。", false)
+        } else if s.settings.host {
+            ("账号和计费由 DeepSeek Harness 管理。", false)
+        } else if s.local_session {
+            ("本次运行仅允许本机翻译。", false)
+        } else {
+            ("原生开发版", false)
+        };
         return row()
             .w_full()
             .h(FOOTER)
@@ -151,19 +178,21 @@ fn footer(s: &Center, p: &Style) -> El {
             .child(icon(&SHIELD, 15.).color(p.accent))
             .child(
                 label(
-                    s.tr("开发版 · 本机保存，未启动翻译或桌面监听。"),
+                    s.tr(note.0),
                     12.,
                     450.,
-                    p.dim,
+                    if note.1 { p.warning } else { p.dim },
                 )
+                .role(if note.1 { "alert" } else { "status" })
+                .w(0.)
+                .grow(1.)
                 .truncate(),
             )
-            .child(gap())
             .child(label(
                 match s.page {
                     Page::Apps | Page::History => "Ctrl+F",
                     Page::Profiles => "Ctrl+N  /  Ctrl+S",
-                    _ => "Ctrl+2–5",
+                    _ => "Ctrl+1–5",
                 },
                 12.,
                 450.,

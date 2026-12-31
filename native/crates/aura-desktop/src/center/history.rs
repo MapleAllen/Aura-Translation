@@ -15,6 +15,8 @@ pub(super) struct Recent {
     pub pair: usize,
     pub view: View,
     pairs: Vec<(String, String)>,
+    pub running: Option<u64>,
+    pub translation: Option<String>,
 }
 impl Recent {
     fn matches(&self, record: &Record, query: &str) -> bool {
@@ -40,6 +42,72 @@ impl Recent {
     }
 }
 impl Center {
+    pub(super) fn leave_history(&mut self) {
+        self.stop_replay();
+        self.recent = Recent::default();
+        let leave = store::Change::History(Action::Leave);
+        match &self.source {
+            Source::Live(send) => {
+                let _ = send.send(Message::change(leave));
+            }
+            #[cfg(any(feature = "standalone", test))]
+            Source::Development(send) => {
+                let _ = send.send(Some(leave));
+            }
+            Source::Examples(_) => {}
+        }
+    }
+    pub(super) fn stop_replay(&mut self) {
+        if let Some(id) = self.recent.running.take() {
+            self.registry.cancel(id);
+            if let Source::Live(send) = &self.source {
+                let _ = send
+                    .send(crate::editor::Command::Cancel(crate::editor::Key::history(id)).into());
+            }
+            self.recent.translation = None;
+        }
+    }
+    pub(super) fn retranslate(&mut self, index: usize, tx: &mut Tx) {
+        if self.page != Page::History
+            || self.history != index
+            || self.recent.running.is_some()
+            || self.saving.is_some()
+            || self.composing()
+        {
+            return;
+        }
+        let Some(record) = self.recent.view.records.get(index) else {
+            return;
+        };
+        if self.state.service_paused {
+            self.notice = Some(("请先在概览中允许账号翻译。", true));
+            return;
+        }
+        let confirmed = self.layer == Some(Layer::Dialog(Dialog::Reroute(index)));
+        if record.reroute && !confirmed {
+            return self.dialog(Dialog::Reroute(index), tx);
+        }
+        let Source::Live(send) = &self.source else {
+            return;
+        };
+        self.layer = None;
+        self.request += 1;
+        let id = self.request;
+        let Ok((registration, signal)) = self.registry.register(id) else {
+            return;
+        };
+        if send
+            .send(Message::replay(index, confirmed, registration, signal))
+            .is_err()
+        {
+            self.notice = Some(("翻译失败。", true));
+            return;
+        }
+        self.recent.running = Some(id);
+        self.recent.translation = Some(String::new());
+        self.notice = None;
+        tx.focus("cancel-replay", tx.focus_visible());
+    }
     pub(super) fn history_pairs(&self) -> Vec<String> {
         std::iter::once(self.tr("全部语言对").to_owned())
             .chain(
@@ -51,8 +119,9 @@ impl Center {
             .collect()
     }
     fn choose_record(&mut self, index: usize, tx: &mut Tx) {
+        self.stop_replay();
+        self.recent.translation = None;
         self.history = index;
-        self.recent.view.routes = None;
         self.notice = None;
         tx.scroll_to("entry-body", 0., 0.);
     }
@@ -78,6 +147,7 @@ impl Center {
             }
             self.layer = None;
         }
+        self.stop_replay();
         self.submit(store::Change::History(action), Next::History(action), tx);
     }
     pub(super) fn history_updated(&mut self, action: Action, result: store::Outcome, tx: &mut Tx) {
@@ -93,13 +163,6 @@ impl Center {
                 return;
             }
         };
-        if let Action::Inspect(i) = action {
-            if i == self.history && self.recent.view.records.get(i).is_some() {
-                self.recent.view.routes = view.routes;
-                self.dialog(Dialog::History(action), tx);
-            }
-            return;
-        }
         if let Action::Copy(_) = action {
             self.notice = Some(("已复制", false));
             tx.focus("copy-record", tx.focus_visible());
@@ -117,9 +180,16 @@ impl Center {
         r.pair = old_pair
             .and_then(|p| r.pairs.iter().position(|v| v == &p))
             .map_or(0, |n| n + 1);
+        let previous = view.previous;
         r.view = view;
+        // Refresh storage after recording without replacing the text being
+        // compared, even if the user has filtered out the new entry.
+        if let Some(index) = previous {
+            self.history = index;
+            return;
+        }
         self.filter_history(tx);
-        if action != Action::Open {
+        if !matches!(action, Action::Open | Action::AfterReplay(_)) {
             tx.focus("history-search", tx.focus_visible());
         }
         self.notice = match action {
@@ -198,60 +268,11 @@ fn tools(s: &Center, p: &Style) -> El {
     bar
 }
 
-pub(super) fn destinations(s: &Center, p: &Style, index: usize) -> El {
-    let v = &s.recent.view.records[index];
-    let active = &s.entries[s.state.active];
-    let checks = s.recent.view.routes.unwrap_or_default();
-    let mut panel = col().w_full().gap(8.);
-    for ((key, name, service), ok) in [
-        (
-            "原方案",
-            v.profile.as_deref().unwrap_or(s.tr("方案已移除")),
-            v.service.as_str(),
-        ),
-        (
-            "当前方案",
-            active.fields.name.as_str(),
-            active.service.as_str(),
-        ),
-    ]
-    .into_iter()
-    .zip(checks)
-    {
-        let summary = format!("{name} · {service}");
-        panel = panel
-            .child(
-                row()
-                    .w_full()
-                    .center_y()
-                    .child(label(s.tr(key), 14., 550., p.ink))
-                    .child(gap())
-                    .child(label(
-                        s.tr(if ok {
-                            "目的地匹配"
-                        } else {
-                            "无法核实目的地"
-                        }),
-                        13.,
-                        500.,
-                        if ok { p.accent } else { p.warning },
-                    )),
-            )
-            .child(
-                label(&summary, 13., 450., p.dim)
-                    .w_full()
-                    .truncate()
-                    .help(summary),
-            );
-    }
-    panel
-}
-
 fn detail(s: &Center, p: &Style, v: &Record) -> El {
     let name = v.profile.as_deref().unwrap_or(s.tr("方案已移除"));
     let title = format!("{} → {}", s.lang(&v.from), s.lang(&v.to));
     let mut body = scroll("entry-body").gap(10.);
-    for (key, passage) in [
+    let mut sections = vec![
         ("原文", v.source.as_str()),
         (
             "译文",
@@ -261,7 +282,21 @@ fn detail(s: &Center, p: &Style, v: &Record) -> El {
                 s.tr("翻译失败。")
             },
         ),
-    ] {
+    ];
+    if let Some(text) = s.recent.translation.as_deref() {
+        sections.insert(
+            0,
+            (
+                "当前方案译文",
+                if text.is_empty() {
+                    s.tr("正在翻译…")
+                } else {
+                    text
+                },
+            ),
+        );
+    }
+    for (key, passage) in sections {
         body = body
             .child(label(s.tr(key), 13., 550., p.subtle))
             .child(
@@ -287,21 +322,48 @@ fn detail(s: &Center, p: &Style, v: &Record) -> El {
             .help(s.tr("删除记录"))
             .child(icon(&TRASH, 17.).color(p.dim)),
         )
-        .child(gap())
-        .child(button(
+        .child(gap());
+    if s.recent.running.is_some() {
+        actions = actions.child(button(
             p,
-            "inspect-record",
-            s.tr("核对目的地"),
+            "cancel-replay",
+            s.tr("取消翻译"),
             false,
-            |s, tx| s.history_action(Action::Inspect(s.history), tx),
+            |s, tx| {
+                s.stop_replay();
+                tx.focus("retranslate", tx.focus_visible());
+            },
         ));
-    if s.persistent() && v.success && !v.result.is_empty() {
+    } else if matches!(s.source, Source::Live(_)) {
+        actions = actions.child(
+            button(p, "retranslate", s.tr("重新翻译"), false, |s, tx| {
+                s.retranslate(s.history, tx);
+                tx.scroll_to("entry-body", 0., 0.);
+            })
+            .help(s.tr("使用当前方案重译")),
+        );
+    }
+    if s.recent.running.is_none()
+        && s.persistent()
+        && (s.recent.translation.is_some() || v.success && !v.result.is_empty())
+    {
         actions = actions.child(button(
             p,
             "copy-record",
             s.tr("复制译文"),
             true,
-            |s, tx| s.history_action(Action::Copy(s.history), tx),
+            |s, tx| {
+                if let Some(text) = &s.recent.translation
+                    && let Source::Live(send) = &s.source
+                {
+                    s.saving = Some(Next::History(Action::Copy(s.history)));
+                    if send.send(Message::copy(text.clone())).is_err() {
+                        s.saved(Err("复制失败"), tx);
+                    }
+                } else {
+                    s.history_action(Action::Copy(s.history), tx);
+                }
+            },
         ));
     }
     let meta = format!("{name}  ·  {}  ·  {}", v.service, stamp(v.created));

@@ -88,8 +88,9 @@ async function exercise(blocked) {
       assert.equal(options.env.AURA_SPIKE_NOT_FOR_CHILD, undefined)
       diag.keys = Object.keys(options.env).sort()
       diag.path = options.env.PATH
-      // Forward exactly what startCompanion selected. In particular no stderr or env changes.
-      child = spawn(file, args, options)
+      // Assert the SDK arguments above, then isolate the lifecycle test. Windows
+      // known folders ignore APPDATA overrides; never open a user's live profile.
+      child = spawn(file, business ? [...args, '--stage2-idle'] : args, options)
       diag.pid = child.pid
       closed = once(child, 'close')
       child.stdout.on('data', data => chunks.push(data))

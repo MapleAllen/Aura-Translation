@@ -1,5 +1,5 @@
 //! A closed set of management changes. Service configuration and credentials
-//! never travel with the form. Each confirmation commits one preference.
+//! never travel with the form. Only increased access or data loss needs a dialog.
 use super::{controls::*, icons::*, style::*, *};
 use aura_runtime::config::AppConfig;
 use rune::{El, col, el, row};
@@ -15,6 +15,11 @@ pub(super) enum Field {
     Selection,
     Modifier,
     Clipboard,
+    Account,
+    Theme,
+    Language,
+    Pause,
+    Shortcut,
 }
 const SCOPES: [&str; 3] = ["manual", "all", "none"];
 const COUNTS: [usize; 3] = [20, 50, 100];
@@ -22,6 +27,8 @@ const DAYS: [u64; 4] = [7, 30, 90, 0];
 const LIMITS: [usize; 3] = [500, 2000, 5000];
 const SELECTION: [&str; 4] = ["icon", "modifier", "instant", "off"];
 const MODIFIERS: [&str; 3] = ["Alt", "Ctrl", "Shift"];
+const THEMES: [&str; 3] = ["dark", "light", "system"];
+pub(super) const SHORTCUTS: [&str; 3] = [KEYS[0], KEYS[1], ""];
 
 pub(super) struct Settings {
     scope: String,
@@ -33,8 +40,18 @@ pub(super) struct Settings {
     selection: String,
     modifier: String,
     clipboard: bool,
+    pub host: bool,
+    pub account: bool,
+    pub configured: bool,
+    theme: usize,
+    english: bool,
+    pub hotkey: String,
+    paused_until: u64,
 }
 impl Settings {
+    pub fn records(&self) -> bool {
+        matches!(self.scope.as_str(), "manual" | "all")
+    }
     pub fn read(config: &AppConfig) -> Self {
         let d = &config.desktop;
         Self {
@@ -47,6 +64,13 @@ impl Settings {
             selection: d.selection.clone(),
             modifier: d.modifier.clone(),
             clipboard: config.aura_mode_enabled,
+            host: aura_runtime::scope::host_managed(),
+            account: config.setup_completed && !d.local_only,
+            configured: config.setup_completed,
+            theme: THEMES.iter().position(|&v| v == d.theme).unwrap_or(2),
+            english: d.language == "en",
+            hotkey: config.hotkey.clone(),
+            paused_until: d.paused_until,
         }
     }
     pub fn selected(&self, f: Field) -> Option<usize> {
@@ -60,6 +84,11 @@ impl Settings {
             Field::Selection => SELECTION.iter().position(|&v| v == self.selection),
             Field::Modifier => MODIFIERS.iter().position(|&v| v == self.modifier),
             Field::Clipboard => Some(self.clipboard as usize),
+            Field::Account => Some(self.account as usize),
+            Field::Theme => Some(self.theme),
+            Field::Language => Some(self.english as usize),
+            Field::Pause => None,
+            Field::Shortcut => SHORTCUTS.iter().position(|&key| key == self.hotkey),
         }
     }
 }
@@ -75,9 +104,21 @@ impl Field {
             Self::Selection => "划词翻译",
             Self::Modifier => "划词修饰键",
             Self::Clipboard => "复制后翻译",
+            Self::Account => "账号翻译",
+            Self::Theme => "主题",
+            Self::Language => "界面语言",
+            Self::Pause => "暂停自动翻译",
+            Self::Shortcut => "快捷键翻译",
         }
     }
     pub fn anchor(self) -> String {
+        match self {
+            Self::Theme => return "theme".into(),
+            Self::Language => return "language".into(),
+            Self::Pause => return "pause".into(),
+            Self::Shortcut => return "shortcut".into(),
+            _ => {}
+        }
         format!("setting-{self:?}")
     }
     pub fn options(self, s: &Center) -> Vec<String> {
@@ -100,28 +141,32 @@ impl Field {
             Self::Limit => LIMITS.map(|v| format!("{v} {}", s.tr("字符"))).to_vec(),
             Self::Modifier => MODIFIERS.map(str::to_owned).to_vec(),
             Self::Selection => labels(&["点击图标翻译", "按住指定键划词", "选中即译", "关闭"]),
+            Self::Account => labels(&["暂停账号翻译", "允许账号翻译"]),
+            Self::Shortcut => labels(&KEYS),
             _ => labels(&["已关闭", "已开启"]),
         }
     }
     pub fn explanation(self, index: usize) -> &'static str {
         match (self, index) {
             (Self::Scope, 2) => "不再保存新翻译和手动草稿。现有历史不会被删除。",
-            (Self::Scope, _) => {
-                "所选范围的原文和译文将以明文保存在本机。下次启动翻译服务时按保留规则清理。"
-            }
+            (Self::Scope, _) => "所选范围的原文和译文将以明文保存在本机，并按保留规则清理。",
             (Self::Keep | Self::Days, _) => {
-                "超出限制的记录将从列表隐藏，并在下次启动翻译服务时永久删除。"
+                "超出限制的记录将隐藏，并在保存新译文或下次启动翻译服务时永久删除。"
             }
             (Self::Local, 0) => {
                 "允许使用非本机服务。联网仍需启动时明确授权，可能发送原文、提示词和术语并产生费用。"
             }
             (Self::Guard, 0) => "关闭后，疑似密码或密钥的内容也可能自动发送给翻译服务。",
+            (Self::Account, 1) => {
+                "原文、提示词和相关术语将通过 DeepSeek Harness 发送给 DeepSeek。翻译、重试和自动翻译可能扣减当前账号余额。可随时关闭。"
+            }
             (Self::Clipboard, 1) => {
-                "启用后，下次运行桌面监听时将读取允许应用的复制内容并交给相应方案翻译。"
+                "桌面监听开启时，Aura 会读取允许应用的复制内容并自动翻译，可能产生费用。"
             }
             (Self::Selection, 0..=2) => {
-                "下次运行桌面监听时可读取允许应用的选区。自动翻译可能会发送原文并产生费用。"
+                "桌面监听开启时，Aura 可读取允许应用的选区。自动翻译会发送原文，可能产生费用。"
             }
+            (Self::Shortcut, _) => "按下快捷键时，Aura 会读取允许应用的选区并使用当前方案翻译。",
             _ => "更改将保存在本机，下次启动原生开发版翻译时生效。",
         }
     }
@@ -132,7 +177,24 @@ impl Field {
             Self::Scope => d.history = SCOPES.get(index).ok_or(invalid)?.to_string(),
             Self::Keep if d.records(false) => d.keep = *COUNTS.get(index).ok_or(invalid)?,
             Self::Days if d.records(false) => d.days = *DAYS.get(index).ok_or(invalid)?,
-            Self::Local if index <= 1 => d.local_only = index == 1,
+            Self::Local if index <= 1 && !aura_runtime::scope::host_managed() => {
+                d.local_only = index == 1
+            }
+            Self::Account if index <= 1 && aura_runtime::scope::host_managed() => {
+                d.local_only = index == 0;
+                c.setup_completed = true;
+            }
+            Self::Theme => d.theme = THEMES.get(index).ok_or(invalid)?.to_string(),
+            Self::Language if index <= 1 => d.language = ["zh-CN", "en"][index].into(),
+            Self::Shortcut => c.hotkey = SHORTCUTS.get(index).ok_or(invalid)?.to_string(),
+            Self::Pause => {
+                d.paused_until = match index {
+                    0 | 1 => aura_runtime::desktop::now() + [300, 1800][index],
+                    2 => u64::MAX,
+                    3 => 0,
+                    _ => return Err(invalid),
+                }
+            }
             Self::Guard if index <= 1 => c.aura_guard_enabled = index == 1,
             Self::Limit => d.limit = *LIMITS.get(index).ok_or(invalid)?,
             Self::Selection => d.selection = SELECTION.get(index).ok_or(invalid)?.to_string(),
@@ -145,12 +207,64 @@ impl Field {
 }
 
 impl Center {
+    pub(super) fn setting_anchor(&self, f: Field) -> String {
+        match (self.page, f) {
+            (Page::Overview, Field::Selection) => "selection".into(),
+            (Page::Overview, Field::Clipboard) => "clipboard".into(),
+            (Page::Overview, Field::Account) if self.state.service_paused => "account".into(),
+            (Page::Overview, Field::Account) => "service".into(),
+            _ => f.anchor(),
+        }
+    }
+    pub(super) fn reflect_settings(&mut self) {
+        let d = &self.settings;
+        self.state.selection = d.selected(Field::Selection).unwrap_or(3);
+        self.state.shortcut = d.selected(Field::Shortcut).unwrap_or(2);
+        self.state.clipboard = d.clipboard;
+        self.state.service_paused = d.host && !d.account;
+        let left = d.paused_until.saturating_sub(aura_runtime::desktop::now());
+        self.state.pause = match left {
+            0 => Pause::Off,
+            1..=86400 => Pause::Until {
+                deadline: Instant::now() + Duration::from_secs(left),
+                minutes: left.div_ceil(60),
+            },
+            _ => Pause::Indefinite,
+        };
+    }
+    pub(super) fn reflect_appearance(&mut self, f: Field) {
+        match f {
+            Field::Theme => self.appearance.theme = Theme::ALL[self.settings.theme],
+            Field::Language => self.appearance.english = self.settings.english,
+            _ => {}
+        }
+    }
     pub(super) fn change_setting(&mut self, f: Field, i: usize, tx: &mut Tx) {
-        if self.page != Page::Settings || self.settings.selected(f) == Some(i) {
+        if !self.managed || self.saving.is_some() || self.composing() || self.layer.is_some() {
+            return;
+        }
+        if self.settings.selected(f) == Some(i) && !(self.conflict && f == Field::Shortcut) {
+            self.reflect_appearance(f);
             return;
         }
         self.notice = None;
-        self.dialog(Dialog::Setting(f, i), tx)
+        let confirm = match (f, i) {
+            (Field::Account | Field::Clipboard, 1) | (Field::Guard | Field::Local, 0) => true,
+            (Field::Scope, 0) => self.settings.scope == "none",
+            (Field::Scope, 1) => true,
+            (Field::Keep, n) => COUNTS.get(n).is_some_and(|&v| v < self.settings.keep),
+            (Field::Days, n) => DAYS
+                .get(n)
+                .is_some_and(|&v| v != 0 && (self.settings.days == 0 || v < self.settings.days)),
+            (Field::Selection, 0..=2) => self.state.selection == 3 || i == 2,
+            (Field::Shortcut, 0..=1) => self.settings.hotkey.is_empty(),
+            _ => false,
+        };
+        if confirm {
+            self.dialog(Dialog::Setting(f, i), tx)
+        } else {
+            self.commit_setting(f, i, tx)
+        }
     }
     pub(super) fn commit_setting(&mut self, f: Field, i: usize, tx: &mut Tx) {
         self.layer = None;
@@ -178,13 +292,19 @@ pub(super) fn body(s: &Center, p: &Style) -> El {
     for (title, fields) in groups {
         panel = panel.child(group(p, s.tr(title)).h(heading));
         for &f in fields {
-            if matches!(f, Field::Keep | Field::Days)
-                && !matches!(s.settings.scope.as_str(), "manual" | "all")
-            {
+            let f = if f == Field::Local && s.settings.host {
+                Field::Account
+            } else {
+                f
+            };
+            if matches!(f, Field::Keep | Field::Days) && !s.settings.records() {
                 continue;
             }
             let index = s.settings.selected(f);
-            let value = if matches!(f, Field::Local | Field::Guard | Field::Clipboard) {
+            let value = if matches!(
+                f,
+                Field::Local | Field::Guard | Field::Clipboard | Field::Account
+            ) {
                 let on = index == Some(1);
                 switch(p, f.anchor(), s.tr(f.label()), on, move |s, tx| {
                     s.change_setting(f, usize::from(!on), tx)

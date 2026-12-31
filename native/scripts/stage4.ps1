@@ -58,7 +58,9 @@ try {
         $info.ArgumentList.Add('--center-preview')
         Write-Host '[2/2] 正在打开预览窗口…'
     }
-    $info.ArgumentList.Add("--$($Theme.ToLowerInvariant())")
+    if($Step -ne 'Manage' -or $PSBoundParameters.ContainsKey('Theme')){
+        $info.ArgumentList.Add("--$($Theme.ToLowerInvariant())")
+    }
     if($Language -eq 'en'){$info.ArgumentList.Add('--en')}
     $preparing=$false
     $child=[Diagnostics.Process]::Start($info)
@@ -79,12 +81,14 @@ try {
         }
         $drain=$child.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
         if($Step -in 'Profiles','Manage'){
-            Write-Host "方案管理已就绪（PID $($child.Id)）。Ctrl+2 方案与术语库，Ctrl+3 应用管理。Ctrl+N 新建，Ctrl+S 保存。"
+            Write-Host "管理中心已就绪（PID $($child.Id)）。Ctrl+2 方案与术语库，Ctrl+3 应用管理。Ctrl+N 新建，Ctrl+S 保存。"
             Write-Host '方案名称、提示词、术语及应用规则路径以明文保存。应用页点刷新才识别当前可见应用。'
             if($Step -eq 'Manage'){
-                Write-Host 'Ctrl+4 读取开发版历史，Ctrl+5 设置。历史可能包含明文原文及译文。复制译文会写入系统剪贴板。'
+                Write-Host 'Ctrl+1 概览，Ctrl+4 历史，Ctrl+5 设置。历史可能包含明文原文及译文。复制译文会写入系统剪贴板。'
+                Write-Host '此入口不监听桌面。重新翻译只允许当前方案的本机服务。全局快捷键与自动触发在 --listen 中启用。'
+            }else{
+                Write-Host '启用后下次启动原生开发版翻译时生效。此窗口不运行桌面监听或翻译服务。'
             }
-            Write-Host '启用后下次启动原生开发版翻译时生效。此窗口不运行桌面监听或翻译服务。'
         }else{
             Write-Host "管理中心已就绪（PID $($child.Id)）。仅使用示例数据，不连接账号、不读取选区，也不监听剪贴板。"
             Write-Host 'Ctrl+1 至 Ctrl+5 切换页面。关闭窗口即结束试用，所有示例修改均不保存。'

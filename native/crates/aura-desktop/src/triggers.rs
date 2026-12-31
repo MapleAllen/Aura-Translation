@@ -2,7 +2,7 @@
 //! listener, switching applications and our own writes establish a baseline.
 use crate::{
     Event,
-    selection::{Target, checked, cursor},
+    selection::{ReadPolicy, Target, cursor},
     shared::{ReadError, Selection, Source, win32},
 };
 use aura_runtime::{config::AppConfig, windows_events::quiet};
@@ -113,7 +113,11 @@ impl Clipboard {
     }
 }
 
-pub fn read_copy(allowed: impl Fn() -> bool, read: impl FnOnce() -> Option<String>) -> Selection {
+pub fn read_copy(
+    policy: ReadPolicy,
+    allowed: impl Fn() -> bool,
+    read: impl FnOnce() -> Option<String>,
+) -> Selection {
     if !allowed() {
         return Err(ReadError::Blocked);
     }
@@ -121,7 +125,7 @@ pub fn read_copy(allowed: impl Fn() -> bool, read: impl FnOnce() -> Option<Strin
     if !allowed() {
         return Err(ReadError::Blocked);
     }
-    checked(text)
+    policy.checked(text)
 }
 
 #[cfg(all(debug_assertions, feature = "standalone"))]
@@ -219,9 +223,17 @@ mod tests {
     }
     #[test]
     fn denies_before_and_after_clipboard_access_and_filters_credentials() {
-        assert!(read_copy(|| false, || panic!()).is_err());
+        let policy = ReadPolicy::automatic(&AppConfig::default());
+        assert!(read_copy(policy, || false, || panic!()).is_err());
         let live = std::cell::Cell::new(true);
-        assert!(read_copy(|| live.replace(false), || Some("sample".into())).is_err());
-        assert!(read_copy(|| true, || Some("password=not-a-real-secret".into())).is_err());
+        assert!(read_copy(policy, || live.replace(false), || Some("sample".into())).is_err());
+        assert!(
+            read_copy(
+                policy,
+                || true,
+                || Some("password=not-a-real-secret".into())
+            )
+            .is_err()
+        );
     }
 }

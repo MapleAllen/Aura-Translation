@@ -6,6 +6,7 @@ mod controls;
 mod edit;
 mod history;
 mod icons;
+mod live;
 mod overview;
 mod pages;
 mod preferences;
@@ -18,12 +19,14 @@ mod tests;
 mod view;
 
 use edit::{Draft, Next, Source};
+pub(crate) use live::{Effect, Link, Message};
 use rune::{App, AppSpec, CloseResponse, CpuFirst, Key, KeyEvent, TextEdit, Titlebar, Tx};
 use std::time::{Duration, Instant};
+pub(crate) use store::Book;
 
 const INITIAL: (f32, f32) = (1040., 716.);
 const MIN: (f32, f32) = (740., 530.);
-const MARK: &[u8] = include_bytes!("../../../../../static/aura-mark.png");
+pub(crate) const MARK: &[u8] = include_bytes!("../../../../../static/aura-mark.png");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
@@ -94,6 +97,7 @@ struct Appearance {
     english: bool,
 }
 impl Appearance {
+    #[cfg(any(feature = "standalone", test))]
     fn parse(args: impl Iterator<Item = String>) -> Result<Self, String> {
         let mut theme = None;
         let mut english = false;
@@ -178,6 +182,7 @@ enum Dialog {
     Rule(rules::Edit),
     Setting(preferences::Field, usize),
     History(archive::Action),
+    Reroute(usize),
 }
 impl Dialog {
     fn anchor(self) -> &'static str {
@@ -193,8 +198,8 @@ impl Dialog {
             Self::Setting(..) => "settings",
             Self::History(archive::Action::Delete(_)) => "delete-record",
             Self::History(archive::Action::Repair) => "repair-history",
-            Self::History(archive::Action::Inspect(_)) => "inspect-record",
             Self::History(_) => "clear-history",
+            Self::Reroute(_) => "retranslate",
         }
     }
 }
@@ -286,6 +291,7 @@ const PAUSES: [&str; 3] = ["5 分钟", "30 分钟", "直到恢复"];
 /// One in-memory set of choices shared by every page. Browsing a profile
 /// never activates it. A pause temporarily masks the configured triggers.
 struct Preview {
+    managed: bool,
     active: usize,
     selection: usize,
     shortcut: usize,
@@ -297,6 +303,7 @@ struct Preview {
 impl Default for Preview {
     fn default() -> Self {
         Self {
+            managed: false,
             active: 0,
             selection: 0,
             shortcut: 0,
@@ -315,7 +322,7 @@ impl Preview {
             Status::Paused
         } else if self.selection == TRIGGERS.len() - 1 && !self.clipboard {
             Status::Off
-        } else if self.rules.allowed() == 0 {
+        } else if (!self.managed || !self.rules.default_on) && self.rules.allowed() == 0 {
             Status::NoApps
         } else {
             Status::Ready
@@ -338,20 +345,27 @@ struct Center {
     history: usize,
     recent: history::Recent,
     managed: bool,
+    listening: bool,
+    local_session: bool,
+    conflict: bool,
+    host_error: bool,
+    request: u64,
+    registry: aura_runtime::request::CancellationRegistry,
     settings: preferences::Settings,
     search: TextEdit,
     filter: usize,
 }
 impl Center {
     fn new(appearance: Appearance, source: Source, data: store::Snapshot) -> Self {
-        let page = if matches!(source, Source::Development(_)) {
+        let page = if !matches!(source, Source::Examples(_)) && !data.managed {
             Page::Profiles
         } else {
             Page::Overview
         };
-        Self {
+        let mut center = Self {
             appearance,
             state: Preview {
+                managed: data.managed,
                 active: data.active,
                 rules: data.rules,
                 ..Preview::default()
@@ -368,10 +382,20 @@ impl Center {
             history: 0,
             recent: history::Recent::default(),
             managed: data.managed,
+            listening: false,
+            local_session: false,
+            conflict: false,
+            host_error: false,
+            request: 0,
+            registry: Default::default(),
             settings: data.settings,
             search: TextEdit::default(),
             filter: 0,
+        };
+        if center.managed {
+            center.reflect_settings();
         }
+        center
     }
     fn tr(&self, key: &'static str) -> &'static str {
         crate::i18n::text(
@@ -390,9 +414,7 @@ impl Center {
         self.leave(Next::Page(page), tx)
     }
     fn has_page(&self, page: Page) -> bool {
-        !self.persistent()
-            || matches!(page, Page::Profiles | Page::Apps)
-            || self.managed && matches!(page, Page::History | Page::Settings)
+        !self.persistent() || matches!(page, Page::Profiles | Page::Apps) || self.managed
     }
     fn open_menu(&mut self, menu: Menu, tx: &mut Tx) {
         if self.composing() || self.saving.is_some() {
@@ -420,7 +442,7 @@ impl Center {
                 match layer {
                     Layer::Menu(m) => m.anchor(),
                     Layer::Dialog(Dialog::Rule(edit)) => edit.anchor(),
-                    Layer::Dialog(Dialog::Setting(f, _)) => f.anchor(),
+                    Layer::Dialog(Dialog::Setting(f, _)) => self.setting_anchor(f),
                     Layer::Dialog(d) => d.anchor().into(),
                 },
                 tx.focus_visible(),
@@ -461,6 +483,20 @@ impl Center {
             return;
         }
         self.dismiss(tx);
+        if self.managed {
+            use preferences::Field;
+            let field = match menu {
+                Menu::Theme => Some(Field::Theme),
+                Menu::Pause => Some(Field::Pause),
+                Menu::Shortcut => Some(Field::Shortcut),
+                Menu::Selection => Some(Field::Selection),
+                _ => None,
+            };
+            if let Some(field) = field {
+                self.change_setting(field, index, tx);
+                return;
+            }
+        }
         match menu {
             Menu::Pause => {
                 self.state.pause = match index {
@@ -565,6 +601,7 @@ impl Center {
     }
 }
 
+#[cfg(any(feature = "standalone", test))]
 fn application(appearance: Appearance) -> App<Center> {
     build(Center::new_examples(appearance))
 }
@@ -591,7 +628,6 @@ fn build(center: Center) -> App<Center> {
 pub enum Mode {
     Preview,
     Profiles,
-    Manage,
 }
 #[cfg(feature = "standalone")]
 pub fn run(args: impl Iterator<Item = String>, mode: Mode) -> Result<(), String> {
@@ -601,11 +637,7 @@ pub fn run(args: impl Iterator<Item = String>, mode: Mode) -> Result<(), String>
     if !matches!(mode, Mode::Preview) {
         let _lock = crate::Instance::claim()?;
         aura_runtime::RuntimeScope::NativeDev.bind()?;
-        let mut book = if matches!(mode, Mode::Manage) {
-            store::Book::management()?
-        } else {
-            store::Book::open()?
-        };
+        let mut book = store::Book::open()?;
         let (send, rx) = std::sync::mpsc::channel();
         let app = build(Center::new(
             appearance,

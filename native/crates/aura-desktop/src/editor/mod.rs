@@ -78,6 +78,15 @@ pub struct Key {
     window: u64,
     request: u64,
 }
+impl Key {
+    // Editor window epochs start at one; zero belongs to management history.
+    pub fn history(request: u64) -> Self {
+        Self { window: 0, request }
+    }
+    pub fn history_id(self) -> Option<u64> {
+        (self.window == 0).then_some(self.request)
+    }
+}
 
 #[derive(Clone)]
 pub struct Replay {
@@ -269,6 +278,37 @@ impl Editor {
     }
     pub fn preferences(&mut self, p: Preferences) {
         self.prefs = p;
+    }
+    pub fn configure(&mut self, choices: Vec<Choice>, active: String, records: bool) {
+        let changed = self.seed.active != active;
+        let current = &self.choice().route.active_profile_id;
+        let selected = choices
+            .iter()
+            .position(|c| c.route.active_profile_id == *current);
+        let follow = changed
+            || selected.is_none()
+            || selected.is_some_and(|i| {
+                self.choice().from != choices[i].from || self.choice().to != choices[i].to
+            });
+        self.profile = selected.filter(|_| !changed).unwrap_or_else(|| {
+            choices
+                .iter()
+                .position(|c| c.route.active_profile_id == active)
+                .unwrap_or(0)
+        });
+        self.seed.choices = choices;
+        self.seed.active = active;
+        self.seed.allow_save = records;
+        self.seed.records = records;
+        if follow {
+            self.from = self.choice().from.clone();
+            self.to = self.choice().to.clone();
+            // Keep the history binding: a settings edit must not turn a
+            // loaded record into a fresh, unconfirmed manual submission.
+            if matches!(self.page, Page::Replay(_) | Page::Pick(_)) {
+                self.page = Page::Edit;
+            }
+        }
     }
     fn post(&self, cmd: Command) {
         let _ = self.send.send(cmd.into());

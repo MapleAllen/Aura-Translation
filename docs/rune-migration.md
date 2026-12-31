@@ -1,6 +1,6 @@
 # Aura 桌面端迁移到 Rust + Rune
 
-**当前：Stage 4D-1 本机历史与隐私设置，待手工验收。** Stage 0–2 已手工验收，Stage 3 的编辑、草稿和历史回归已完成，输入法和读屏体验仍需实机确认。Stage 4A–4C 已实现管理中心布局、翻译方案、术语库和应用规则。Windows 先交付无 WebView2 的 DSH 预览版，再切换独立版。现有 Tauri 版本继续维护。
+**当前：Stage 4D 精简管理中心，待手工验收。** 已接通五页管理中心、托盘、DSH 账号授权与历史重译。Stage 0–2 已手工验收，Stage 3 的编辑、草稿和历史回归已完成，输入法和读屏体验仍需实机确认。下一步是 4E 译文浮窗与轻量手动输入。Windows 先交付无 WebView2 的 DSH 预览版，再切换独立版。现有 Tauri 版本继续维护。
 
 在仓库根目录用 PowerShell 7 运行 `./native/scripts/stage4.ps1 -Step Manage`，打开[本机开发版管理窗口](#4d-1-本机历史与隐私设置)。只用方案和应用两页且不读取历史时使用 `-Step Profiles`。只想查看五页示例、不保存更改时使用 `-Step Manual`。
 
@@ -30,7 +30,7 @@
 | --- | --- |
 | 托盘、`global-shortcut` | Rune 托盘和 [shortcuts](https://github.com/anomalyco/rune/blob/ee8292efbc2fae95cba793cdda7db67c8221f25f/crates/rune/src/shortcuts/windows.rs)。保留暂停、动态菜单与[注册冲突回滚](../src-tauri/src/lib.rs#L1299)。 |
 | `clipboard-manager` | Win32 文本读写，沿用[变化监听](../src-tauri/crates/aura-runtime/src/windows_events.rs)、序列号和自复制抑制。关闭监听后不读，取词拒绝时不能回退读取剪贴板。 |
-| `notification` | 系统通知用 `rune-notify`，遵守用户偏好。应用内提示由 Rune 重建 `NotificationCenter`。 |
+| 操作反馈 | 在操作所在页面显示简短提示；快捷键冲突同时在托盘显示。省去独立通知中心。 |
 | `single-instance`、开机启动 | Windows 适配层按用户与会话互斥，仅转发允许的唤起动作。保留 `--login`、`--settings`、`--translate` 语义及[启动项归属](../src-tauri/src/autostart.rs)。 |
 | [文件选择器](../src-tauri/src/transfer/dialog.rs) | 优先用 `native-file-dialog` 的 [STA 实现](https://github.com/anomalyco/rune/blob/ee8292efbc2fae95cba793cdda7db67c8221f25f/crates/rune/src/file_dialog/windows.rs)。验证 JSON 过滤、取消、覆盖确认、不写最近文件及随窗口清理。禁止将 [with_raw_handle](https://github.com/anomalyco/rune/blob/ee8292efbc2fae95cba793cdda7db67c8221f25f/crates/rune/src/window/handle/requests.rs#L245-L256) 借出的 HWND 带出回调。 |
 | `updater`、`guest-trial` | 独立版改用 Rust 更新器，DSH 和 Scoop 由各自渠道更新。Rune 不迁移游客在线试译、端点及专属词库，保留已配置服务的试译。旧构建保留[排除检查](../scripts/check-trial-bundle.mjs)，新产物也须验证。 |
@@ -58,7 +58,7 @@
 | Stage 1 · 原生划词图标与浮窗 | 显式启动后[读取真实选区](../src-tauri/src/selection.rs)，仅用可控延迟的固定中英文流。还原图标、明暗主题、固定、复制与关闭。旧分片不得覆盖新选区，关闭后可再次唤起。Rust 与 Svelte 共用 [en.json](../ui/lib/locales/en.json) 和消息测试样例。 |
 | Stage 2 · 共享运行时与桌面服务 | 抽取 `aura-runtime`，接通托盘、快捷键、剪贴板、按应用规则和模拟宿主。纳入 [MCP HTTP/stdio](../src-tauri/crates/aura-runtime/src/mcp.rs) 与 [Job Object 清理](../src-tauri/crates/aura-runtime/src/mcp_job.rs)，DSH 排除独立服务执行路径。验收流式增量、用量、重试、撤权、取消及宿主断开。 |
 | Stage 3 · 双语编辑与历史 | 重建 `TranslationWindowView`、`TranslationPopup`、语言选择、历史列表与回放确认。保留草稿、原方案及 MCP 绑定校验。验证 IME、键盘与屏幕阅读器、重译和回放不重复发送。 |
-| Stage 4 · DSH 管理中心与翻译浮窗 | [按 4A–4F 分步交付](#交付顺序)。覆盖账号授权与计费、触发、应用、方案术语、导入路由告知、历史隐私、诊断和恢复。调整[构建](../scripts/dsh/build.ps1)、[组包](../scripts/dsh/package.mjs)与 [CI](../.github/workflows/dsh.yml)。保留 `aura-dsh.exe`、架构选择和完整性校验。在无 WebView2 环境验证组件，另用真实 DSH 验证启停、翻译、取消、回退到上一固定包。 |
+| Stage 4 · DSH 管理中心与翻译浮窗 | [按 4A–4F 分步交付](#交付顺序)。覆盖账号授权与计费、触发、应用、方案术语、历史隐私、译文浮窗及手动输入。调整[构建](../scripts/dsh/build.ps1)、[组包](../scripts/dsh/package.mjs)与 [CI](../.github/workflows/dsh.yml)。保留 `aura-dsh.exe`、架构选择和完整性校验。在无 WebView2 环境验证组件，另用真实 DSH 验证启停、翻译、取消。 |
 | Stage 5 · 独立版完整设置与旧数据兼容 | 补齐服务商、凭据、代理、MCP 工具与执行授权、开机启动。用隔离副本验证首次读取、保存后旧版回读、受损数据恢复和[保存失败保留旧凭据](../src-tauri/crates/aura-runtime/src/settings_commit_tests.rs)。 |
 
 **请求与写入**　按窗口实例和请求编号区分任务，自动选区另验令牌。发送与重试前复核服务、代理、暂停、敏感内容及授权。仅自动重试连接建立失败；已收到部分结果、HTTP 5xx 或执行结果不明时停止。关闭或替换后丢弃迟到事件，按最新策略仅为有效成功请求写一次历史。保留 [选区竞态](../src-tauri/src/selection.rs) 和 [窗口重建](../src-tauri/src/translate.rs) 用例。
@@ -102,7 +102,7 @@
 | `2C` | Windows 事件窗口、应用规则、无系统剪贴板读写的阻断测试、真实快捷键冲突和 Rune 布局。 |
 | `2D` | 分别链接两个 x64 Release，记录直接导入、单文件 ZIP、受限 SDK 启动、断流与实际 CPU 气泡。持续约六分钟，另计构建时间。 |
 
-DSH 使用 `--no-default-features --features dsh-companion`。开发组件只在父进程通过 v2 握手后启动，默认不监听取词、不调用账号。SDK 启停测试保留原始启动参数。业务测试通过 SDK 的 `connect` 连接显式合成负载，宿主模拟探测、增量、用量及取消。独立版走回环 SSE。二者均关闭真实输入、历史和气泡命中；先后启动，活动阶段错开，收起后的空闲观察期重叠。`summary.json` 的内存单位为字节，CPU 百分比以一个逻辑核为 100%，时间单位为毫秒。首帧及间隔取数据更新后的 `after_presented` 确认，包含模拟服务发包节奏，不能作为显示器刷新率。数据仅用于开发回归，真实账号、分发包和人工交互另行验收。
+DSH 使用 `--no-default-features --features dsh-companion`。开发组件只在父进程通过 v2 握手后启动，默认不监听取词、不调用账号。SDK 启停测试断言原始启动参数，再在测试进程附加 `--stage2-idle`，防止 Windows 已知文件夹解析到用户的开发目录。业务测试通过 SDK 的 `connect` 连接显式合成负载，宿主模拟探测、增量、用量及取消。独立版走回环 SSE。二者均关闭真实输入、历史和气泡命中；先后启动，活动阶段错开，收起后的空闲观察期重叠。`summary.json` 的内存单位为字节，CPU 百分比以一个逻辑核为 100%，时间单位为毫秒。首帧及间隔取数据更新后的 `after_presented` 确认，包含模拟服务发包节奏，不能作为显示器刷新率。数据仅用于开发回归，真实账号、分发包和人工交互另行验收。
 
 ## Stage 3 双语编辑器试用
 
@@ -187,25 +187,38 @@ workbench → 工作台
 2. 用 Ctrl+F 按应用名或程序文件名搜索，也可筛选允许、禁止和自定义规则。默认权限影响没有单独指定权限的应用。行内开关切换回默认值时，清除该项权限覆盖，保留已选方案和划词方式。
 3. 在应用行的「翻译方案」列选择固定方案，或选择「跟随当前方案」。确认时核对应用名、文件名、语言和服务。固定方案用于该应用的自动翻译，不改变全局生效方案。已绑定的方案须先解绑才能删除。
 4. 在「划词方式」列选择跟随全局、点击图标、按住修饰键、选中即译或不划词。全局划词关闭、应用被禁止或处于暂停状态时，应用规则不能开启划词。设置规则不会开启复制监听、绕过仅本机限制或授予执行权限。
-5. 每项更改须在开发版确认后才写入。行尾还原按钮清除该应用的权限、方案和划词方式覆盖。重新打开窗口验证。原生开发版下次启动翻译服务会读取已保存的规则。全局触发设置见下节。
+5. 两页的 `Profiles` 工具保留逐项确认。完整管理中心在扩大权限、切换服务或还原规则时确认，其他修改直接保存。行尾还原按钮清除该应用的权限、方案和划词方式覆盖。
 
 应用规则使用现有 Windows 路径匹配和版本目录归并逻辑。列表只显示名称及文件名。`-Step Test` 在隔离目录内验证术语冲突、应用绑定、权限、失败恢复、凭据和历史保护，并用合成文本经本机回环核对按应用选中的术语是否进入翻译请求。
 
-### 4D-1 本机历史与隐私设置
+### 4D 精简管理中心
 
 ```powershell
 ./native/scripts/stage4.ps1 -Step Manage
 ```
 
-独立版 `--manage` 使用同一原生开发目录和单实例锁。默认打开方案页，Ctrl+3 进入应用，Ctrl+4 查看历史，Ctrl+5 打开设置。此入口不启动托盘、选区或剪贴板监听，不发起翻译，不调用 DSH 账号。`-Step Manual` 可用内存示例试用历史交互；`-Step Profiles` 保留原有的两页范围。
+Ctrl+1 至 Ctrl+5 依次打开概览、方案、应用、历史和设置。右上角切换深色、浅色、跟随系统和中英文。完整管理中心记住外观，普通设置选完即保存。授权、扩大数据访问范围、改用其他翻译服务和破坏性操作保留确认。
+
+| 入口 | 行为 |
+| --- | --- |
+| 独立版 `--manage`（上面的 `Manage` 命令） | 默认进入概览，使用 `%APPDATA%\aura-translation-native-dev` 和独立版单实例锁。关闭窗口即退出。只允许手动重译到本机服务，保存触发偏好但不监听桌面、不注册全局快捷键。 |
+| 独立版 `--listen` | 按 Stage 2 的自配服务方式启动。从托盘打开管理中心或翻译窗口，暂停、恢复或退出。管理窗口关闭后仍在托盘运行。联网需同时满足 `--allow-remote` 及配置授权，stdio 还须 `--approve-stdio` 和匹配的执行授权。 |
+| DSH `--aura-companion` | 由宿主完成 v2 握手，使用 `%APPDATA%\aura-translation-dsh-native-dev`。首次启动打开概览，授权后可从托盘重开。拒绝直接启动 `--manage`、`--profiles` 或 `--center-preview`。 |
+| `-Step Manual` / `-Step Profiles` | 分别保留五页内存示例和两页持久化工具。两个入口均不会提交翻译。 |
+
+**账号。** DSH 默认关闭账号翻译。点概览的「允许账号翻译」可查看接收方、发送内容和余额扣费说明。取消不探测、不翻译。确认后由宿主检查账号可用性，探测不带原文。请求只使用 DeepSeek Harness 的 DeepSeek Flash；账号凭据由宿主管理。设置 → 隐私与安全 → 账号翻译可立即撤销，停止相关请求和自动触发。重新开启需再次确认。授权后仍须单独开启划词或复制后翻译。
+
+**概览和托盘。** 选择方案后，下次翻译使用该方案，应用单独绑定的方案仍优先用于自动翻译。可暂停 5 分钟、30 分钟或直到手动恢复。概览、托盘和翻译窗口共用后台线程提交的偏好和方案；编辑中的文字保留。快捷键可选 `Ctrl+Alt+T`、`Ctrl+Shift+T` 或未设置。监听模式下，新组合被占用时保留原组合，并提示改选。关闭复制后翻译时释放对应的 Windows 监听。
 
 **历史。** 首次进入历史页或点刷新时才加载 `history.json`。用 Ctrl+F 搜索原文、译文、方案或服务，按状态和语言对筛选。Esc 清空搜索。退出历史页时释放列表和搜索内容。点「复制译文」会写入系统剪贴板。失败记录不显示服务端错误详情。历史、草稿和修复备份可能包含私人明文。
 
-- 「核对目的地」重新核对历史记录、原方案路由和当前方案的本机限制，不读取密钥、不授权、不发送。对无法验证的程序启动信息保守拒绝。管理中心的重译发送与取消尚待接入。
+- 点「重新翻译」使用当前方案和语言方向。服务、地址、模型或 MCP 启动绑定变化时才要求额外确认。发送前复核记录、配置版本、当前服务和授权。点击取消、切换记录或离开历史页会停止本次重译。新译文可直接复制；成功后按当前历史策略保存，原记录保留至正常清理。
 - 删除单条记录和清空全部均须确认。单条删除保留其他记录，包括已隐藏的记录；清空全部也删除筛选以外及已隐藏的记录。文件发生变化时拒绝覆盖，先刷新再操作。
 - 历史文件损坏时只对可安全修复的文件提供入口。明确确认后，复核文件、在同一目录备份原始内容并重建空列表。新版本文件、链接和已变化的文件不自动替换。
 
-**设置。** 可确认更改历史保存范围、条数和期限，以及本机限制、疑似密码与密钥拦截、自动翻译长度、划词方式、修饰键和复制后翻译。浏览和保存偏好不会直接清理历史；超出限制的记录先隐藏，下一次启动翻译服务时按生效策略清理。「不保存」停止新增记录和持久化手动草稿，保留现有历史。联网仍要求 `--allow-remote`，程序执行仍须单独批准。主题和界面语言仅对当前窗口生效。
+**设置。** 提供历史保存范围、条数和期限，以及本机限制（DSH 为账号翻译）、疑似密码与密钥拦截、自动翻译长度、划词方式、修饰键和复制后翻译。自动取词的长度上限可选 500、2,000 或 5,000 字符。浏览和保存偏好不会直接清理历史；超限记录先隐藏，写入新译文或再次启动翻译服务时清理。「不保存」停止新增记录和持久化手动草稿，保留现有历史。
+
+4D 只在当前页面或托盘提示操作结果。独立通知中心、诊断面板、配置和方案恢复向导、导入冲突处理均不在本轮范围内。
 
 ### 交付顺序
 
@@ -216,8 +229,7 @@ workbench → 工作台
 | 4C-1 | [方案编辑](../native/crates/aura-desktop/src/center/profile_view.rs)、[草稿与离开确认](../native/crates/aura-desktop/src/center/edit.rs)、[开发目录持久化](../native/crates/aura-desktop/src/center/store.rs)。 |
 | 4C-2 | [术语库编辑](../native/crates/aura-desktop/src/center/profile_view.rs)、格式和译法冲突校验。 |
 | 4C-3 | [应用权限和方案绑定](../native/crates/aura-desktop/src/center/apps.rs)、[Windows 应用识别与规则](../native/crates/aura-desktop/src/center/rules.rs)。 |
-| 4D-1 | [历史浏览与操作](../native/crates/aura-desktop/src/center/history.rs)、[目的地核对与损坏历史恢复](../native/crates/aura-desktop/src/center/archive.rs)、[保留策略、触发和隐私](../native/crates/aura-desktop/src/center/preferences.rs)。 |
-| 4D 后续 | 管理中心重译确认及发送、取消，DSH 账号授权和计费说明，通知、脱敏诊断及配置与方案恢复。 |
+| 4D | [历史浏览、重译与取消](../native/crates/aura-desktop/src/center/history.rs)、[保留策略、触发和隐私](../native/crates/aura-desktop/src/center/preferences.rs)、[账号授权与桌面联动](../native/crates/aura-desktop/src/center/live.rs)、外观与快捷键记忆。 |
 | 4E | 统一译文浮窗。通过托盘或专用快捷键主动唤起手动输入，保留草稿、组词、取消和迟到响应保护；历史详情可对照原文。用新流程替代独立双语编辑器入口。 |
 | 4F | 接入 DSH 宿主、构建及组包，验证安装、授权、启停、回退、完整性及无 WebView2 环境。真实账号、计费请求及对外发布另行授权。 |
 
