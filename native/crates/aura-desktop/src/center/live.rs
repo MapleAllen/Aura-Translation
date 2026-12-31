@@ -1,6 +1,7 @@
 //! The desktop worker owns both the settings transaction and the runtime.
 //! The secondary Rune window only sends explicit edits and history row indices.
 use super::{preferences::Field, store::Change, *};
+use crate::triggers::Binding;
 use crate::{Event, Options, editor, service::Service};
 use aura_runtime::{
     ReplayDestination,
@@ -119,8 +120,11 @@ impl Link {
             }
         });
     }
-    pub fn conflict(&self, conflict: bool) {
-        self.window.update(move |s, _| s.conflict = conflict);
+    pub fn conflicts(&self, prefs: crate::Preferences) {
+        self.window.update(move |s, _| {
+            s.conflict = prefs.conflict;
+            s.input_conflict = prefs.input_conflict;
+        });
     }
     pub fn clipboard_failed(&self) {
         self.window
@@ -195,7 +199,7 @@ impl Link {
         &mut self,
         message: Message,
         service: &mut Service,
-        mut register: impl FnMut(&str) -> Result<(), ()>,
+        mut register: impl FnMut(Binding, &str) -> Result<(), ()>,
     ) -> Effect {
         let change = match message.0 {
             Operation::Closed => return Effect::Closed,
@@ -235,21 +239,31 @@ impl Link {
                 return Effect::None;
             }
         };
-        let shortcut = if let Change::Setting(Field::Shortcut, i) = change {
-            preferences::SHORTCUTS.get(i).copied()
-        } else {
-            None
+        let shortcut = match change {
+            Change::Setting(Field::Shortcut, i) => preferences::SHORTCUTS
+                .get(i)
+                .map(|&key| (Binding::Selection, key)),
+            Change::Setting(Field::InputKey, i) => crate::triggers::INPUT_KEYS
+                .get(i)
+                .map(|&key| (Binding::Input, key)),
+            _ => None,
         };
-        if let Some(key) = shortcut
-            && register(key).is_err()
+        if let Some((binding, key)) = shortcut
+            && register(binding, key).is_err()
         {
             self.window
                 .update(|s, tx| s.saved(Err("快捷键冲突，请选择其他组合。"), tx));
             return Effect::None;
         }
         let (result, effect) = self.apply(service, change);
-        if result.is_err() && shortcut.is_some() {
-            let _ = register(&service.config.hotkey);
+        if result.is_err()
+            && let Some((binding, _)) = shortcut
+        {
+            let old = match binding {
+                Binding::Selection => &service.config.hotkey,
+                Binding::Input => &service.config.desktop.manual_hotkey,
+            };
+            let _ = register(binding, old);
         }
         self.window.update(move |s, tx| s.saved(result, tx));
         effect

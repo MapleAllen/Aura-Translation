@@ -31,6 +31,173 @@ fn runtime() -> (rune::Runtime<Editor>, mpsc::Receiver<Event>) {
     rt.frame(0.);
     (rt, rx)
 }
+fn manual(english: bool) -> (rune::Runtime<Editor>, mpsc::Receiver<Event>) {
+    let (s, rx) = setup();
+    let mut opts = crate::Options::parse(["--listen".into()].into_iter()).unwrap();
+    opts.prefs.english = english;
+    opts.prefs.dark = !english;
+    let mut rt =
+        application(s.seed, opts, s.send).headless_runtime(input::MIN, rune::Env::default());
+    rt.set_renderer_kind(rune::RendererKind::Cpu);
+    rt.window_focus(true);
+    rt.frame(0.);
+    rt.update(|s, tx| s.ready(tx));
+    rt.frame(0.01);
+    (rt, rx)
+}
+
+#[test]
+fn manual_input_waits_for_ime_commit_and_blocks_double_submission() {
+    use rune::{Ime, Mods};
+    let (mut rt, rx) = manual(false);
+    assert!(rt.ime_area().is_some());
+    let enter = KeyEvent {
+        key: InputKey::Enter,
+        mods: Mods::NONE,
+    };
+    let send = KeyEvent {
+        key: InputKey::Enter,
+        mods: Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::NONE
+        },
+    };
+    rt.key(send.clone());
+    rt.paste("Hello");
+    rt.key(enter);
+    rt.frame(0.02);
+    assert_eq!(rt.state.input.text, "Hello\n");
+    rt.ime(Ime::Preedit("zhong".into(), Some((5, 5)), vec![]));
+    rt.frame(0.03);
+    rt.update(|s, tx| {
+        assert!(!s.key(&send, tx));
+        assert!(!s.key(
+            &KeyEvent {
+                key: InputKey::Escape,
+                mods: Mods::NONE
+            },
+            tx
+        ));
+        assert!(matches!(s.close_request(tx), CloseResponse::Defer));
+    });
+    assert!(rx.try_recv().is_err());
+    rt.ime(Ime::Commit("中".into()));
+    rt.frame(0.04);
+    rt.key(send.clone());
+    rt.key(send);
+    rt.frame(0.05);
+    let Command::Manual(draft, route, _) = command(&rx) else {
+        panic!()
+    };
+    assert_eq!(draft.text, "Hello\n中");
+    assert_eq!(draft.profile, route.active_profile_id);
+    assert!(rx.try_recv().is_err());
+    rt.update(|s, tx| {
+        assert!(matches!(s.close_request(tx), CloseResponse::Defer));
+        s.submitted(Err("账号翻译已暂停".into()), tx);
+        assert!(s.error && s.dirty());
+    });
+    rt.frame(0.06);
+    assert_eq!(rt.state.input.text, draft.text);
+    click(&mut rt, "send");
+    assert!(matches!(command(&rx), Command::Manual(..)));
+    rt.update(|s, tx| {
+        s.submitted(Ok(()), tx);
+        assert!(!s.dirty());
+        s.focus_input(tx);
+    });
+    assert_eq!(rt.state.input.text, draft.text);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn manual_input_keeps_unsent_text_on_close_and_uses_the_active_profile_on_restore() {
+    let (mut rt, rx) = manual(false);
+    rt.paste("未发送");
+    rt.frame(0.02);
+    rt.update(|s, tx| {
+        assert!(matches!(s.close_request(tx), CloseResponse::Close));
+        s.closed(tx);
+        assert!(s.dirty());
+        s.ready(tx);
+    });
+    assert!(matches!(command(&rx), Command::Closed));
+    assert_eq!(rt.state.input.text, "未发送");
+    click(&mut rt, "save");
+    let Command::Save(epoch, Some(d)) = command(&rx) else {
+        panic!()
+    };
+    rt.update(|s, tx| {
+        s.saved(epoch, Ok(()), tx);
+        let cfg = AppConfig {
+            active_profile_id: "active".into(),
+            target_lang: "English".into(),
+            ..Default::default()
+        };
+        s.configure(
+            vec![s.choice().clone(), Choice::new(&cfg, "Active".into())],
+            "active".into(),
+            true,
+        );
+        s.input.replace_text_recorded("other");
+        s.request(Next::Restore(d.clone()), tx);
+        assert!(matches!(s.page, Page::Unsaved(_)));
+    });
+    click(&mut rt, "discard");
+    assert_eq!(rt.state.input.text, d.text);
+    assert_eq!(rt.state.draft().profile, "active");
+    assert_eq!(rt.state.to, "English");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn compact_input_fits_long_drafts_and_dialogs_in_both_languages() {
+    for english in [true, false] {
+        let (mut rt, rx) = manual(english);
+        assert!(rt.find("manual-input").is_some() && rt.find("result-scroll").is_none());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(rt.state.tr("手动输入")))
+        );
+        assert!(rt.find_by_role("textbox", rt.state.tr("原文")).is_ok());
+        rt.update(|s, _| {
+            s.input.replace_text("文本 text\n".repeat(4500));
+            s.seed.allow_save = true;
+            s.seed.saved = Ok(Some(s.draft()));
+        });
+        rt.frame(0.05);
+        assert!(rt.scroll_max_f64("source-scroll").unwrap().1 > 1000.);
+        assert!(!rt.state.can_send());
+        rt.update(|s, _| s.save(true, None));
+        assert!(rx.try_recv().is_err() && rt.state.error);
+        let check = |rt: &rune::Runtime<Editor>, keys: &[&str]| {
+            for key in keys {
+                let ([x, y, w, h], _) = rt.presented(key).unwrap();
+                assert!(
+                    x >= 0. && y >= 0. && x + w <= input::MIN.0 && y + h <= input::MIN.1,
+                    "{key}: {x} {y} {w} {h}"
+                );
+            }
+            let issues = rt.a11y_audit_with(&rune::A11yAuditOptions::all());
+            assert!(issues.is_empty(), "{issues:?}");
+        };
+        check(
+            &rt,
+            &["send", "save", "draft", "clear-input", "close-input"],
+        );
+        click(&mut rt, "draft");
+        rt.frame(0.4);
+        check(&rt, &["cancel-dialog", "remove-draft", "restore-draft"]);
+        click(&mut rt, "cancel-dialog");
+        rt.update(|s, tx| s.request_exit(tx));
+        rt.frame(0.45);
+        rt.frame(0.8);
+        check(&rt, &["cancel-dialog", "discard", "save-and-continue"]);
+        assert!(rx.try_recv().is_err());
+    }
+}
 fn click(rt: &mut rune::Runtime<Editor>, key: &str) {
     rt.frame(0.25);
     let ([x, y, w, h], _) = rt.presented(key).unwrap_or_else(|| panic!("missing {key}"));

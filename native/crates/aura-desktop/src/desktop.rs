@@ -1,7 +1,7 @@
 //! Single owner for selection tickets, desktop permissions and request lifetime.
 use crate::center::{Effect, Link};
 use crate::editor::{self, Command};
-use crate::triggers::{self, Clipboard, KEYS, Shortcut};
+use crate::triggers::{self, Binding, Clipboard, KEYS, Shortcut};
 use crate::workload::{self, mark};
 use crate::{
     Action, Event, Options,
@@ -34,12 +34,12 @@ pub fn menu(options: Options) -> Vec<TrayItem> {
     if options.managed() {
         let mut items = vec![TrayItem::action("center", p.text("管理中心"))];
         if !options.manage {
-            items.push(TrayItem::action("editor", p.text("翻译窗口")));
+            items.push(TrayItem::action("editor", p.text("手动输入")));
             items.push(TrayItem::action(
                 "pause",
                 p.text(if p.paused { "恢复" } else { "暂停" }),
             ));
-            if p.conflict {
+            if p.conflict || p.input_conflict {
                 items.push(TrayItem::action("shortcut-conflict", p.text("快捷键冲突")));
             }
         }
@@ -49,7 +49,14 @@ pub fn menu(options: Options) -> Vec<TrayItem> {
         ]);
         return items;
     }
-    let mut items = vec![TrayItem::action("editor", p.text("翻译窗口"))];
+    let mut items = vec![TrayItem::action(
+        "editor",
+        p.text(if options.editor && !options.input {
+            "翻译窗口"
+        } else {
+            "手动输入"
+        }),
+    )];
     if !options.editor {
         items.extend([
             TrayItem::action("pause", p.text(if p.paused { "恢复" } else { "暂停" })),
@@ -94,6 +101,7 @@ struct Desktop {
     editor_open: bool,
     clipboard: Clipboard,
     keys: Shortcut,
+    input_key: Shortcut,
     immediate: Option<u64>,
     origin: Option<(u64, Purpose)>,
     service: crate::service::Service,
@@ -121,6 +129,18 @@ impl Desktop {
             self.windows.app.update(|s, tx| s.request_exit(tx));
             return true;
         }
+        if self.options.managed() && !self.options.manage {
+            let send = self.send.clone();
+            self.windows.app.update_if(move |s, _| {
+                let _ = send.send(if s.dirty() {
+                    Command::ConfirmQuit.into()
+                } else {
+                    Event::Shutdown
+                });
+                false
+            });
+            return true;
+        }
         false
     }
     fn manage(&mut self, operation: Management<'_>) -> bool {
@@ -131,16 +151,27 @@ impl Desktop {
         let was_local = self.service.config.desktop.local_only;
         let prefs = &mut self.options.prefs;
         let effect = match operation {
-            Management::Window(message) => link.handle(message, &mut self.service, |key| {
-                if self.options.manage || !permitted {
-                    return Ok(());
-                }
-                self.keys
-                    .change(&self.windows.app, self.send.clone(), key)?;
-                prefs.shortcut = KEYS.iter().position(|v| *v == key);
-                prefs.conflict = false;
-                Ok(())
-            }),
+            Management::Window(message) => {
+                link.handle(message, &mut self.service, |binding, key| {
+                    if self.options.manage || !permitted {
+                        return Ok(());
+                    }
+                    match binding {
+                        Binding::Selection => {
+                            self.keys
+                                .change(&self.windows.app, self.send.clone(), key)?;
+                            prefs.shortcut = KEYS.iter().position(|v| *v == key);
+                            prefs.conflict = false;
+                        }
+                        Binding::Input => {
+                            self.input_key
+                                .change(&self.windows.app, self.send.clone(), key)?;
+                            prefs.input_conflict = false;
+                        }
+                    }
+                    Ok(())
+                })
+            }
             Management::Tray(id) => link.tray(id, *prefs, &mut self.service),
         };
         match effect {
@@ -156,7 +187,7 @@ impl Desktop {
             Effect::None => {}
             Effect::Settings | Effect::Appearance => {
                 prefs.read(&self.service.config);
-                link.conflict(prefs.conflict);
+                link.conflicts(*prefs);
                 if effect == Effect::Settings {
                     let choices = self.service.choices();
                     let active = self.service.config.active_profile_id.clone();
@@ -191,6 +222,7 @@ impl Desktop {
                             self.service.config.hotkey.clone()
                         };
                         self.shortcut(&key);
+                        self.sync_input_key();
                     }
                     self.dismiss(true);
                     self.clipboard.reset();
@@ -210,12 +242,40 @@ impl Desktop {
             self.windows.app.show()
         } else {
             self.windows.app.open();
+            self.windows.app.update(|s, tx| s.focus_input(tx));
         }
     }
 
     fn editor(&mut self, cmd: Command) -> bool {
         let app = &self.windows.app;
         match cmd {
+            Command::Manual(draft, approved, at) => {
+                if !self.editor_open || self.options.editor && !self.options.input {
+                    return true;
+                }
+                let id = self.session.manual(at);
+                let result = if self.options.prefs.mock {
+                    self.stream = Some(Stream::start(
+                        self.send.clone(),
+                        id,
+                        mock::sample(&draft.text, self.options.prefs.long),
+                        self.options.delay,
+                    ));
+                    Ok(())
+                } else {
+                    self.service.manual(id, draft, &approved, self.send.clone())
+                };
+                let accepted = result.is_ok();
+                app.update(move |s, tx| s.submitted(result, tx));
+                if accepted {
+                    self.editor_open = false;
+                    self.clipboard.reset();
+                    app.hide();
+                    self.windows.present(self.session.panel().unwrap().clone());
+                } else {
+                    self.session.close(id);
+                }
+            }
             Command::Submit(q) => {
                 let key = q.key;
                 let request = if self.editor_open
@@ -287,6 +347,9 @@ impl Desktop {
             }
             Command::Closed => {
                 self.editor_open = false;
+                if self.options.input {
+                    return false;
+                }
                 self.clipboard.reset();
                 self.clipboard_changed(false);
             }
@@ -297,6 +360,10 @@ impl Desktop {
                 if self.options.editor && self.options.port.is_some() {
                     return false;
                 }
+            }
+            Command::ConfirmQuit => {
+                self.open_editor();
+                self.windows.app.update(|s, tx| s.request_exit(tx));
             }
             Command::Quit => return false,
         }
@@ -365,9 +432,11 @@ impl Desktop {
                 {
                     return;
                 }
-                if !self.session.confirm(id, read.text.ok(), Instant::now()) {
+                let source = read.text.ok();
+                if !self.session.confirm(id, source.as_deref(), Instant::now()) {
                     return;
                 }
+                let source = source.expect("confirmed text");
                 self.origin = Some((id, read.purpose));
                 if quiet()
                     || matches!(read.purpose,Purpose::Clipboard(seq) if !self.options.prefs.clipboard || rune::clipboard::revision()!=Some(seq))
@@ -380,7 +449,7 @@ impl Desktop {
                     self.windows.rebind_pinned(id);
                 }
                 if self.options.prefs.mock {
-                    let text = mock::sample(&panel.source, self.options.prefs.long);
+                    let text = mock::sample(&source, self.options.prefs.long);
                     self.stream = Some(Stream::start(
                         self.send.clone(),
                         id,
@@ -391,7 +460,7 @@ impl Desktop {
                     let target = self.session.target().unwrap().clone();
                     if let Err(reason) = self.service.start(
                         id,
-                        &panel.source,
+                        &source,
                         &target,
                         read.purpose,
                         panel.pinned,
@@ -477,7 +546,23 @@ impl Desktop {
             p.shortcut = KEYS.iter().position(|k| *k == key);
         }
         if let Some(center) = &self.center {
-            center.conflict(p.conflict);
+            center.conflicts(*p);
+        }
+        self.tray.set_menu(menu(self.options));
+    }
+    fn sync_input_key(&mut self) {
+        let saved = self.service.config.desktop.manual_hotkey.as_str();
+        let key = if self.service.permitted() && triggers::INPUT_KEYS.contains(&saved) {
+            saved
+        } else {
+            ""
+        };
+        self.options.prefs.input_conflict = self
+            .input_key
+            .change(&self.windows.app, self.send.clone(), key)
+            .is_err();
+        if let Some(center) = &self.center {
+            center.conflicts(self.options.prefs);
         }
         self.tray.set_menu(menu(self.options));
     }
@@ -535,7 +620,7 @@ impl Desktop {
         {
             return true;
         }
-        if self.options.fixture.is_some() && matches!(event, Event::Control(..) | Event::Hotkey(_))
+        if self.options.fixture.is_some() && matches!(event, Event::Control(..) | Event::Hotkey(..))
         {
             return true;
         }
@@ -619,13 +704,21 @@ impl Desktop {
                 };
                 self.session.offer(id, Some(&text));
                 self.session.accept(id);
-                self.session.confirm(id, Some(text), Instant::now());
+                self.session.confirm(id, Some(&text), Instant::now());
             }
             Event::Wake => {}
-            Event::Hotkey(generation) => {
-                if self.editor_open && generation == self.keys.generation {
-                    self.windows.app.open();
-                } else if generation == self.keys.generation
+            Event::Hotkey(Binding::Input, generation) => {
+                if generation == self.input_key.generation
+                    && self.service.current()
+                    && self.service.permitted()
+                    && !self.service.config.desktop.manual_hotkey.is_empty()
+                {
+                    self.open_editor();
+                }
+            }
+            Event::Hotkey(Binding::Selection, generation) => {
+                if !self.editor_open
+                    && generation == self.keys.generation
                     && self.service.current()
                     && self.service.permitted()
                     && !self.options.prefs.paused
@@ -720,6 +813,15 @@ impl Desktop {
                     return true;
                 }
                 match action {
+                    Action::Edit => {
+                        if self
+                            .session
+                            .panel()
+                            .is_some_and(|p| p.manual && (p.done || p.error.is_some()))
+                        {
+                            self.open_editor();
+                        }
+                    }
                     Action::Theme(dark) => self.preference(if dark { "dark" } else { "light" }),
                     Action::Pin => {
                         if let Some(p) = self.session.pin(id) {
@@ -735,6 +837,9 @@ impl Desktop {
                             }
                             self.stream = None;
                             self.windows.clear_panel();
+                            if self.options.input {
+                                return false;
+                            }
                         }
                     }
                     Action::Copy => {
@@ -780,6 +885,7 @@ pub fn run(
         center_open: false,
         editor_open: false,
         keys: Shortcut::default(),
+        input_key: Shortcut::input(),
         clipboard: Clipboard::default(),
         immediate: None,
         origin: None,
@@ -810,6 +916,9 @@ pub fn run(
     let mut changes = 0;
     if desktop.service.permitted() && !desktop.service.config.hotkey.is_empty() {
         desktop.shortcut(&desktop.service.config.hotkey.clone());
+    }
+    if desktop.service.permitted() && !desktop.service.config.desktop.manual_hotkey.is_empty() {
+        desktop.sync_input_key();
     }
     let mut gestures = Gestures::default();
     loop {

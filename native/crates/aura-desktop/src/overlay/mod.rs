@@ -81,7 +81,7 @@ impl Windows {
     pub fn offer(&self, token: u64, point: CursorAnchor) {
         let icon = self.icon.clone();
         self.app.update_if(move |_, _| {
-            if let Some((display, rect)) = placement::locate(point, (ICON, ICON)) {
+            if let Some((display, rect)) = placement::locate(point, (ICON, ICON), false) {
                 icon.set_display(display);
                 icon.set_placement(Some(rect));
                 icon.update(move |s, tx| {
@@ -122,7 +122,9 @@ impl Windows {
         self.visible = Some(panel.token);
         self.app.update_if(move |_, _| {
             if reveal && !stay {
-                let Some((display, rect)) = placement::locate(panel.anchor, (WIDTH, HEIGHT)) else {
+                let Some((display, rect)) =
+                    placement::locate(panel.anchor, (WIDTH, HEIGHT), panel.manual)
+                else {
                     let _ = events.send(Event::DisplayFailed(id));
                     return false;
                 };

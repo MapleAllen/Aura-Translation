@@ -1,7 +1,7 @@
 #Requires -Version 7.2
 [CmdletBinding()]
 param(
-    [ValidateSet('Test','Manual','Profiles','Manage')][string]$Step='Manual',
+    [ValidateSet('Test','Manual','Profiles','Manage','Input')][string]$Step='Manual',
     [ValidateSet('Dark','Light','System')][string]$Theme='Dark',
     [ValidateSet('zh-CN','en')][string]$Language='zh-CN'
 )
@@ -23,11 +23,11 @@ try {
     $env:CARGO_TARGET_DIR=$env:CARGO_ENCODED_RUSTFLAGS=$env:RUSTFLAGS=$null
     $app=@('--locked','--target',$target,'-p','aura-desktop')
     if($Step -eq 'Test'){
-        cargo +1.99.1 test @app --bin aura-desktop center:: 2>&1 | Tee-Object "$dir/tests.log"
-        if($LASTEXITCODE -or !(Select-String "$dir/tests.log" -Pattern 'center::tests::.* \.\.\. ok')){throw 'Center tests failed'}
+        cargo +1.99.1 test @app 2>&1 | Tee-Object "$dir/tests.log"
+        if($LASTEXITCODE -or !(Select-String "$dir/tests.log" -Pattern 'center::tests::.* \.\.\. ok')){throw 'Native tests failed'}
         return
     }
-    Write-Host '[1/2] 正在构建 Aura 管理中心。首次 Release 链接可能需要几分钟。'
+    Write-Host '[1/2] 正在构建 Aura。首次 Release 链接可能需要几分钟。'
     cargo +1.99.1 build --release @app 2>&1 | Tee-Object "$dir/build.log" | ForEach-Object {Write-Host "$_"}
     if($LASTEXITCODE){throw 'Center build failed'}
     $exe=Join-Path $dir 'aura-desktop.exe'
@@ -35,6 +35,13 @@ try {
     $dll=& dumpbin.exe /nologo /dependents $exe
     if($LASTEXITCODE -or !$dll -or ($dll -match '(VCRUNTIME\d+|WebView2Loader).*\.dll')){throw 'Unexpected runtime dependency'}
     $dll | Set-Content "$dir/dependents.txt"
+    if($Step -eq 'Input'){
+        Write-Host '[2/2] 打开手动输入，使用本机模拟服务。'
+        $preparing=$false
+        & node "$PSScriptRoot/stage2-run.mjs" $exe $dir input 0 0 $Theme.ToLowerInvariant() $Language
+        if($LASTEXITCODE){throw '手动输入试用失败。'}
+        return
+    }
     $info=[Diagnostics.ProcessStartInfo]::new($exe)
     $info.WorkingDirectory=$dir
     $info.UseShellExecute=$false

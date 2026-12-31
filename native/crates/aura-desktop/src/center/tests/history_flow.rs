@@ -208,10 +208,10 @@ fn damaged_history_is_repaired_only_after_fresh_confirmation_and_backup() {
 fn all_privacy_and_trigger_controls_are_visible_at_minimum_size() {
     let (mut rt, _, _) = managed();
     rt.click("settings");
-    let [_, y, _, h] = bounds(&rt, "setting-Clipboard");
+    let [_, y, _, h] = bounds(&rt, "setting-InputKey");
     assert!(
         y + h <= MIN.1 - style::FOOTER,
-        "clipboard control bottom: {}",
+        "manual shortcut bottom: {}",
         y + h
     );
     rt.click("setting-Clipboard");

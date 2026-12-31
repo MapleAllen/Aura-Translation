@@ -2,6 +2,7 @@
 //! Only explicit submission crosses to the desktop worker. A repaint, opening
 //! history or restoring a window cannot schedule provider work.
 pub(crate) mod benchmark;
+mod input;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -33,6 +34,7 @@ pub struct Choice {
     name: String,
     from: String,
     to: String,
+    second: String,
 }
 impl Choice {
     pub fn new(c: &AppConfig, name: String) -> Self {
@@ -43,6 +45,7 @@ impl Choice {
             name,
             from: c.source_lang.clone(),
             to: c.target_lang.clone(),
+            second: c.recipe.second.clone(),
         }
     }
 }
@@ -107,6 +110,7 @@ pub enum HistoryAction {
     Clear,
 }
 pub enum Command {
+    Manual(Draft, ReplayDestination, crate::shared::CursorAnchor),
     Submit(Submission),
     Cancel(Key),
     Chunk(Key, Buffer),
@@ -119,6 +123,7 @@ pub enum Command {
     Copied(u64, bool),
     OpenFailed,
     Closed,
+    ConfirmQuit,
     Quit,
 }
 impl From<Command> for Event {
@@ -168,6 +173,8 @@ struct Answer {
     usage: Option<TranslationUsage>,
 }
 pub struct Editor {
+    compact: bool,
+    submitting: bool,
     send: Sender<Event>,
     prefs: Preferences,
     window: Arc<Mutex<Option<WindowHandle>>>,
@@ -197,10 +204,20 @@ pub struct Editor {
 }
 
 pub fn application(seed: Seed, opts: crate::Options, send: Sender<Event>) -> App<Editor> {
-    let mut spec = AppSpec::without_init("Aura Translation · Native Dev", INITIAL, view::render);
-    spec.min_size = Some(MIN);
+    // The old two-pane view is only available to the explicit Stage 3 tools.
+    let compact = !opts.editor || opts.input;
+    let mut spec = if compact {
+        AppSpec::without_init("Aura Translation · Input", input::INITIAL, input::render)
+    } else {
+        AppSpec::without_init("Aura Translation · Native Dev", INITIAL, view::render)
+    };
+    spec.min_size = Some(if compact { input::MIN } else { MIN });
     spec.poll = Some(Editor::poll);
-    let editor = Editor::new(seed, opts.prefs, send);
+    let mut editor = Editor::new(seed, opts.prefs, send);
+    if compact {
+        editor.compact = true;
+        editor.use_active_profile();
+    }
     let slot = editor.window.clone();
     let mut app = spec
         .with_state(editor)
@@ -215,11 +232,16 @@ pub fn application(seed: Seed, opts: crate::Options, send: Sender<Event>) -> App
         .on_close_request(Editor::close_request)
         .on_close(Editor::closed)
         .on_open_failed(|s, _, _| s.post(Command::OpenFailed));
+    if compact {
+        app = app.titlebar(rune::Titlebar::new(input::HEADER).controls(false));
+    }
     let handle = app.handle();
     app = app.on_ready(move |_| {
         handle.update(move |s, tx| {
             s.ready(tx);
-            if opts.editor && opts.port.is_some() {
+            if opts.input {
+                eprintln!("AURA_INPUT_READY")
+            } else if opts.editor && opts.port.is_some() {
                 eprintln!("AURA_EDITOR_READY")
             }
         })
@@ -239,6 +261,8 @@ impl Editor {
             .unwrap_or(0);
         let p = &seed.choices[active];
         let mut s = Self {
+            compact: false,
+            submitting: false,
             send,
             prefs,
             window: Default::default(),
@@ -327,8 +351,8 @@ impl Editor {
     fn composing(&self) -> bool {
         self.input.is_composing() || self.query.is_composing()
     }
-    fn dirty(&self) -> bool {
-        self.input.text != self.baseline
+    pub fn dirty(&self) -> bool {
+        (!self.compact || !self.input.text.is_empty()) && self.input.text != self.baseline
     }
     fn notice(&mut self, msg: impl Into<String>, error: bool) {
         self.status = msg.into();
@@ -351,6 +375,10 @@ impl Editor {
         false
     }
     fn ready(&mut self, tx: &mut Tx) {
+        if self.compact {
+            self.focus_input(tx);
+            return;
+        }
         if let Some(w) = self.window.lock().unwrap().as_ref() {
             w.set_always_on_top(self.pinned);
             if let Some(p) = self.seed.placement {
@@ -388,6 +416,9 @@ impl Editor {
         tx.instant();
     }
     fn capture_placement(&mut self) {
+        if self.compact {
+            return;
+        }
         let Some(p) = self
             .window
             .lock()
@@ -419,8 +450,11 @@ impl Editor {
         self.capture_placement();
     }
     fn close_request(&mut self, tx: &mut Tx) -> CloseResponse {
-        if self.composing() || matches!(self.page, Page::Saving(..)) {
+        if self.composing() || self.submitting || matches!(self.page, Page::Saving(..)) {
             return CloseResponse::Defer;
+        }
+        if self.compact {
+            return CloseResponse::Close;
         }
         self.capture_placement();
         if self.dirty() {
@@ -450,7 +484,7 @@ impl Editor {
         self.request(Next::Quit, tx)
     }
     fn request(&mut self, action: Next, tx: &mut Tx) {
-        if self.composing() || matches!(self.page, Page::Saving(..)) {
+        if self.composing() || self.submitting || matches!(self.page, Page::Saving(..)) {
             return;
         }
         if let Next::Replay(r) = &action
@@ -517,6 +551,10 @@ impl Editor {
     fn restore(&mut self, d: Draft) {
         self.input = TextEdit::new(&d.text);
         self.baseline = d.text;
+        if self.compact {
+            self.use_active_profile();
+            return;
+        }
         self.from = d.source;
         self.to = d.target;
         self.answer = None;
@@ -533,10 +571,15 @@ impl Editor {
         }
     }
     fn save(&mut self, keep: bool, next: Option<Next>) {
-        if self.composing() || matches!(self.page, Page::Saving(..)) {
+        if self.composing() || self.submitting || matches!(self.page, Page::Saving(..)) {
             return;
         }
         if keep && self.input.text.is_empty() || self.running.is_some() && next.is_none() {
+            return;
+        }
+        if keep && (self.input.text.chars().count() > 32000 || self.input.text.contains('\0')) {
+            self.page = Page::Edit;
+            self.notice("请检查原文长度。", true);
             return;
         }
         let d = keep.then(|| self.draft());
@@ -552,6 +595,7 @@ impl Editor {
         };
         if let Err(msg) = result {
             self.notice(msg, true);
+            self.focus_input(tx);
             return;
         }
         if let Some(d) = &d {
@@ -819,6 +863,9 @@ impl Editor {
         }
     }
     fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.compact {
+            return self.input_key(event, tx);
+        }
         if self.composing() || event.mods.alt || event.mods.shift || tx.key_repeat() {
             return false;
         }

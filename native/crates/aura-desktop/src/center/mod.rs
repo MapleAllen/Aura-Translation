@@ -5,7 +5,7 @@ mod archive;
 mod controls;
 mod edit;
 mod history;
-mod icons;
+pub(crate) mod icons;
 mod live;
 mod overview;
 mod pages;
@@ -17,6 +17,7 @@ mod style;
 #[cfg(test)]
 mod tests;
 mod view;
+pub(crate) use view::logo;
 
 use edit::{Draft, Next, Source};
 pub(crate) use live::{Effect, Link, Message};
@@ -348,6 +349,7 @@ struct Center {
     listening: bool,
     local_session: bool,
     conflict: bool,
+    input_conflict: bool,
     host_error: bool,
     request: u64,
     registry: aura_runtime::request::CancellationRegistry,
@@ -385,6 +387,7 @@ impl Center {
             listening: false,
             local_session: false,
             conflict: false,
+            input_conflict: false,
             host_error: false,
             request: 0,
             registry: Default::default(),

@@ -18,6 +18,8 @@ pub struct Preferences {
     pub mode: String,
     pub selection: String,
     pub modifier: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub manual_hotkey: String,
     pub delay: u64,
     pub font: u8,
     pub opacity: u8,
@@ -46,6 +48,7 @@ impl Default for Preferences {
             mode: "aura".into(),
             selection: "off".into(),
             modifier: "Alt".into(),
+            manual_hotkey: String::new(),
             delay: 300,
             font: 17,
             opacity: 96,
@@ -338,6 +341,10 @@ mod tests {
             serde_json::from_str(r#"{"aura_mode_enabled":true,"hotkey":"Alt+Q"}"#).unwrap();
         assert_eq!(c.desktop.selection, "off");
         assert_eq!(c.hotkey, "Alt+Q");
+        assert!(c.desktop.manual_hotkey.is_empty());
+        assert!(!serde_json::to_string(&c.desktop)
+            .unwrap()
+            .contains("manual_hotkey"));
         assert!(c.desktop.records(true));
         let c: AppConfig =
             serde_json::from_str(&serde_json::to_string(&AppConfig::default()).unwrap()).unwrap();

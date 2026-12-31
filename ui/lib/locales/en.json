@@ -1,4 +1,9 @@
 {
+  "手动输入": "Manual input",
+  "编辑原文": "Edit source",
+  "清空输入": "Clear input",
+  "手动输入快捷键": "Manual input shortcut",
+  "手动输入快捷键已被占用。": "Manual input shortcut is in use.",
   "管理中心": "Management",
   "关闭敏感内容拦截？": "Turn off sensitive text filtering?",
   "账号翻译未开启": "Account translation is off",

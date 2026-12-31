@@ -1,7 +1,7 @@
 use super::{controls::*, icons::*, style::*, *};
 use rune::{Current, Cx, El, HasPopup, Pixels, col, el, icon, row};
 
-pub(super) fn logo(size: f32) -> El {
+pub(crate) fn logo(size: f32) -> El {
     static LOGO: std::sync::OnceLock<Pixels> = std::sync::OnceLock::new();
     let mark = LOGO.get_or_init(|| {
         let (w, h, data) = rune::image::png_rgba_bytes(MARK).expect("bundled Aura mark");
@@ -153,6 +153,8 @@ fn footer(s: &Center, p: &Style) -> El {
             && let Some((msg, true)) = s.notice
         {
             (msg, true)
+        } else if s.input_conflict {
+            ("手动输入快捷键已被占用。", true)
         } else if s.conflict {
             ("快捷键冲突，请选择其他组合。", true)
         } else if s.host_error {

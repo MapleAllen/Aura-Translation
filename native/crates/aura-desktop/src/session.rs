@@ -5,10 +5,7 @@ use crate::{
     selection::{Target, Ticket},
     shared::{CursorAnchor, fingerprint},
 };
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 mod race;
@@ -18,7 +15,7 @@ pub const LOADING_DELAY: Duration = Duration::from_millis(160);
 #[derive(Clone)]
 pub struct Panel {
     pub token: u64,
-    pub source: Arc<str>,
+    pub manual: bool,
     pub output: String,
     pub error: Option<String>,
     pub retry: Option<u8>,
@@ -29,7 +26,9 @@ pub struct Panel {
 }
 
 struct Active {
-    ticket: Ticket,
+    // Only automatic translations have a source to recheck. The original
+    // text never travels to the result overlay, including its accessibility tree.
+    ticket: Option<Ticket>,
     panel: Panel,
     started: Instant,
     visible: bool,
@@ -84,42 +83,59 @@ impl Session {
         Some(target)
     }
 
-    pub fn confirm(&mut self, id: u64, value: Option<String>, now: Instant) -> bool {
+    pub fn confirm(&mut self, id: u64, value: Option<&str>, now: Instant) -> bool {
         if !matches!(&self.pending,Some(Pending::Confirming(t)) if t.id==id) {
             return false;
         }
         let Some(Pending::Confirming(ticket)) = self.pending.take() else {
             return false;
         };
-        let Some(text) = value.filter(|s| fingerprint(s) == ticket.fingerprint) else {
+        if !value.is_some_and(|s| fingerprint(s) == ticket.fingerprint) {
             return false;
-        };
+        }
         let kept = self.current.as_ref().filter(|j| j.panel.pinned);
-        let panel = Panel {
-            token: id,
-            source: text.into(),
-            output: String::new(),
-            error: None,
-            retry: None,
-            warning: false,
-            done: false,
-            pinned: kept.is_some(),
-            anchor: kept.map_or(ticket.target.point, |j| j.panel.anchor),
-        };
+        let anchor = kept.map_or(ticket.target.point, |j| j.panel.anchor);
+        self.activate(Some(ticket), anchor, kept.is_some(), now);
+        true
+    }
+
+    pub fn manual(&mut self, anchor: CursorAnchor) -> u64 {
+        self.dismiss(true);
+        self.next += 1;
+        self.activate(None, anchor, false, Instant::now());
+        self.next
+    }
+    fn activate(
+        &mut self,
+        ticket: Option<Ticket>,
+        anchor: CursorAnchor,
+        pinned: bool,
+        now: Instant,
+    ) {
+        let manual = ticket.is_none();
         self.current = Some(Active {
             ticket,
-            panel,
+            panel: Panel {
+                token: self.next,
+                manual,
+                output: String::new(),
+                error: None,
+                retry: None,
+                warning: false,
+                done: false,
+                pinned,
+                anchor,
+            },
             started: now,
-            visible: false,
+            visible: manual,
         });
-        true
     }
 
     pub fn panel(&self) -> Option<&Panel> {
         self.current.as_ref().map(|a| &a.panel)
     }
     pub fn target(&self) -> Option<&Target> {
-        self.current.as_ref().map(|a| &a.ticket.target)
+        self.current.as_ref()?.ticket.as_ref().map(|t| &t.target)
     }
 
     pub fn loading(&mut self, now: Instant) -> Option<Panel> {
@@ -202,7 +218,7 @@ impl Session {
                 .current
                 .as_ref()
                 .filter(|a| !a.panel.pinned)
-                .map(|a| &a.ticket),
+                .and_then(|a| a.ticket.as_ref()),
         }
     }
 

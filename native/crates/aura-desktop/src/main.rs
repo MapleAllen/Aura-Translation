@@ -37,6 +37,7 @@ struct Preferences {
     clipboard: bool,
     shortcut: Option<usize>,
     conflict: bool,
+    input_conflict: bool,
     display_failed: bool,
 }
 impl Preferences {
@@ -61,6 +62,7 @@ impl Preferences {
 #[derive(Clone, Copy)]
 struct Options {
     editor: bool,
+    input: bool,
     editor_check: bool,
     prefs: Preferences,
     delay: Duration,
@@ -86,7 +88,8 @@ impl Options {
             .and_then(|s| s.parse::<u64>().ok())
             .filter(|n| *n <= 340);
         let editor_check = first.as_deref() == Some("--editor-check");
-        let editor = first.as_deref() == Some("--editor") || editor_check;
+        let input = first.as_deref() == Some("--input") && cfg!(feature = "standalone");
+        let editor = first.as_deref() == Some("--editor") || editor_check || input;
         if first.as_deref() != Some("--listen")
             && !editor
             && !companion
@@ -98,6 +101,7 @@ impl Options {
         }
         let mut opts = Self {
             editor,
+            input,
             editor_check,
             prefs: Preferences::default(),
             delay: Duration::from_millis(380),
@@ -138,7 +142,7 @@ impl Options {
         if editor && (opts.prefs.mock || opts.source_pid.is_some()) {
             return None;
         }
-        if editor_check && (opts.port.is_none() || opts.stdio || opts.remote) {
+        if (editor_check || input) && (opts.port.is_none() || opts.stdio || opts.remote) {
             return None;
         }
         if cfg!(feature = "dsh-companion")
@@ -167,6 +171,7 @@ impl Options {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
+    Edit,
     Theme(bool),
     Pin,
     Copy,
@@ -182,7 +187,7 @@ enum Event {
     DisplayFailed(u64),
     Exercise(u8),
     Wake,
-    Hotkey(u64),
+    Hotkey(triggers::Binding, u64),
     Menu(String),
     Read(selection::Reading),
     Accept(u64),

@@ -47,9 +47,9 @@ impl Session {
         }
     }
     fn apply(&mut self) {
-        self.apply_with(|_| Ok(()));
+        self.apply_with(|_, _| Ok(()));
     }
-    fn apply_with(&mut self, register: impl FnMut(&str) -> Result<(), ()>) {
+    fn apply_with(&mut self, register: impl FnMut(Binding, &str) -> Result<(), ()>) {
         let Event::Center(message) = self.events.try_recv().unwrap() else {
             panic!("expected management action")
         };
@@ -327,7 +327,8 @@ fn shortcut_conflict_keeps_existing_registration_and_preference() {
     let mut session = Session::new(&cfg);
     session.ui.click("shortcut");
     session.ui.click("choice-1");
-    session.apply_with(|key| {
+    session.apply_with(|binding, key| {
+        assert_eq!(binding, Binding::Selection);
         assert_eq!(key, KEYS[1]);
         Err(())
     });
@@ -343,6 +344,34 @@ fn shortcut_conflict_keeps_existing_registration_and_preference() {
     session.apply();
     assert_eq!(session.ui.state.state.shortcut, 1);
     assert_eq!(AppConfig::load_with_issues().0.hotkey, KEYS[1]);
+}
+
+#[test]
+fn manual_shortcut_changes_never_enable_selection_and_a_conflict_keeps_the_old_key() {
+    let mut session = Session::new(&AppConfig::default());
+    session.ui.click("settings");
+    for (i, conflict, expected) in [
+        (0, false, "Ctrl+Alt+I"),
+        (1, true, "Ctrl+Alt+I"),
+        (2, false, ""),
+    ] {
+        session.ui.click("setting-InputKey");
+        session.ui.click(&format!("choice-{i}"));
+        let mut called = false;
+        session.apply_with(|binding, key| {
+            assert_eq!(binding, Binding::Input);
+            assert_eq!(key, crate::triggers::INPUT_KEYS[i]);
+            called = true;
+            if conflict { Err(()) } else { Ok(()) }
+        });
+        assert!(called);
+        let c = AppConfig::load_with_issues().0;
+        assert_eq!(c.desktop.manual_hotkey, expected);
+        assert_eq!(session.service.config.desktop.manual_hotkey, expected);
+        assert_eq!(c.desktop.selection, "off");
+        assert!(c.hotkey.is_empty() && !c.aura_mode_enabled);
+        assert!(session.events.try_recv().is_err());
+    }
 }
 
 #[test]

@@ -44,7 +44,7 @@ fn short(value: &str, limit: usize) -> String {
     }
     out
 }
-fn lang(s: &Editor, code: &str) -> String {
+pub(super) fn lang(s: &Editor, code: &str) -> String {
     LANGUAGES
         .iter()
         .find(|(value, _)| *value == code)
@@ -754,7 +754,7 @@ fn details(s: &Editor, p: &Palette, e: &Arc<Entry>) -> El {
     sheet(p, &info).child(content).child(rule(p)).child(buttons)
 }
 
-fn confirm(s: &Editor, p: &Palette) -> El {
+pub(super) fn confirm(s: &Editor, p: &Palette) -> El {
     let mut actions = row()
         .gap(6.)
         .center_y()

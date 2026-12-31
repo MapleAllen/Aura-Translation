@@ -9,11 +9,12 @@ import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { connect } from '../../packages/host-sdk/index.js'
 
-const [exe, folder, mode, seconds='0', sourcePid] = process.argv.slice(2)
+const [exe, folder, mode, seconds='0', sourcePid, theme='system', language='zh-CN'] = process.argv.slice(2)
 const root=resolve(folder)
 const editor=mode==='editor'
+const input=mode==='input'
 const editorCheck=mode==='editor-check'
-const manual=mode==='manual'||editor
+const manual=mode==='manual'||editor||input
 const host=['dsh','eof'].includes(mode)
 assert.ok(host||manual||editorCheck||mode==='standalone')
 const env={SystemRoot:process.env.SystemRoot,WINDIR:process.env.WINDIR,PATH:join(process.env.SystemRoot,'System32')}
@@ -41,7 +42,8 @@ async function translate({instruction,text},signal,emit){
       await delay(10_000,undefined,{signal})
       assert.fail('Orphaned host call')
     }
-    const parts=editorCheck ? (id===1?Array(90).fill('本机流式译文。\n'.repeat(4)):['重译成功'])
+    const parts=input ? [...(text.length > 100 ? '松林上空，夜色泛起绿光。一束微光越过山脊，映在湖面上。\n'.repeat(16) : '一束微光越过山脊，映在湖面上。')]
+      :editorCheck ? (id===1?Array(90).fill('本机流式译文。\n'.repeat(4)):['重译成功'])
       :manual ? [...`本机回环已收到：${text}`] : Array(id===1?72:id===4?12:120).fill('原生翻译。')
     for(let i=0;i<parts.length;){
       const size=manual?Math.max(1,Math.ceil(parts.length/90)):1
@@ -55,7 +57,12 @@ async function translate({instruction,text},signal,emit){
     aborts.push(id)
   } finally {active--}
 }
-const args=editor||editorCheck?[`--${mode}`]:manual?['--listen']:[`--stage2-fixture=${seconds}`]
+const args=editor||editorCheck||input?[`--${mode}`]:manual?['--listen']:[`--stage2-fixture=${seconds}`]
+if(input){
+  assert.ok(['system','light','dark'].includes(theme))
+  args.push(`--${theme}`)
+  if(language==='en')args.push('--en')
+}
 if(host)args.unshift('--aura-companion')
 else {
   server=createServer(async(req,res)=>{
@@ -89,17 +96,22 @@ try {
   write('pid.json',{pid:child.pid,start})
   if (manual) {
     timer=setTimeout(()=>{
-      startupError=editor?'编辑窗口启动超时。':'启动超时，托盘或划词监听未就绪。'
+      startupError=editor||input?'输入窗口启动超时。':'启动超时，托盘或划词监听未就绪。'
       child.kill()
     },30_000)
     // Only surface fixed startup diagnostics. Do not log arbitrary stderr or selections.
     createInterface({input:child.stderr}).on('line',line=>{
       if (line==='AURA_MANUAL_LISTENER_FAILED') startupError='Windows 桌面事件监听初始化失败。'
       if (line.includes('Aura native development shell is already running.')) startupError='已有 Aura 开发版正在运行，请先从其托盘退出。'
-      if (line!==(editor?'AURA_EDITOR_READY':'AURA_MANUAL_READY')||ready||startupError)return
+      if (line!==(input?'AURA_INPUT_READY':editor?'AURA_EDITOR_READY':'AURA_MANUAL_READY')||ready||startupError)return
       clearTimeout(timer)
       ready=true
       write('ready.json',{pid:child.pid,readyMs:Date.now()-start})
+      if(input){
+        console.log(`手动输入已就绪（PID ${child.pid}）。Ctrl+Enter 提交，Enter 换行。`)
+        console.log('仅使用本机模拟译文，不记录历史或读取选区。关闭输入窗或浮窗即退出试用。')
+        return
+      }
       if(editor){
         console.log(`双语编辑窗口已就绪（PID ${child.pid}）。Ctrl+Enter 提交，Ctrl+S 保存草稿，Ctrl+H 查看历史。`)
         console.log('仅在本机回显；草稿和历史仅保留到本次退出。关闭窗口后从托盘重开，结束时从托盘退出。')
@@ -120,7 +132,7 @@ try {
   clearTimeout(timer)
   await dispose?.()
   const frames=Buffer.concat(protocol).toString().trim().split(/\r?\n/).filter(Boolean).map(JSON.parse)
-  if(manual&&!ready)startupError??=`Aura 在${editor?'编辑窗口':'划词监听'}就绪前退出（${exit[0]??exit[1]}）。`
+  if(manual&&!ready)startupError??=`Aura 在${editor||input?'输入窗口':'划词监听'}就绪前退出（${exit[0]??exit[1]}）。`
   write('result.json',{exit,calls,aborts,active,probes,warnings,frames:frames.map(({type,id})=>({type,id})),elapsed:Date.now()-start,...(manual?{ready,startupError}:{})})
   if(startupError){
     console.error(startupError)

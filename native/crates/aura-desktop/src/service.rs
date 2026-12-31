@@ -126,7 +126,7 @@ impl Service {
         let mut config = config;
         let mut history =
             (!ephemeral && !opts.manage).then(|| TranslationHistoryStore::load_with_issues().0);
-        if opts.editor && opts.port.is_some() {
+        if opts.editor && !opts.input && opts.port.is_some() {
             config.desktop.history = "manual".into();
             history = Some(TranslationHistoryStore::in_memory());
         }
@@ -142,7 +142,7 @@ impl Service {
                 },
                 &config,
             ));
-            if opts.editor && opts.port.is_some() {
+            if opts.editor && !opts.input && opts.port.is_some() {
                 let mut alternate = TranslationProfile::from_config("english", "English", &config);
                 alternate.target_lang = "English".into();
                 alternate.model = "local-en".into();
@@ -321,6 +321,32 @@ impl Service {
             automatic,
             config: c,
         };
+        self.start_panel(id, intent, send, allowed)
+    }
+    pub fn manual(
+        &mut self,
+        id: u64,
+        draft: Draft,
+        approved: &ReplayDestination,
+        send: Sender<Event>,
+    ) -> Result<(), String> {
+        if approved.active_profile_id != self.config.active_profile_id
+            || draft.source != self.config.source_lang
+            || draft.target != self.config.target_lang
+        {
+            return Err("记录或配置已变更，请取消后重试。".into());
+        }
+        let intent = self.editor_intent(draft, approved, None)?;
+        self.cancel();
+        self.start_panel(id, intent, send, || true)
+    }
+    fn start_panel(
+        &mut self,
+        id: u64,
+        intent: Intent,
+        send: Sender<Event>,
+        allowed: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Result<(), String> {
         let (registration, cancel) = self.requests.register(id).map_err(|_| "选区已失效")?;
         let live = Arc::new(AtomicBool::new(true));
         let guard = live.clone();
@@ -706,6 +732,57 @@ mod tests {
     }
 
     #[test]
+    fn manual_result_requires_authorization_and_records_only_one_completed_request() {
+        use aura_runtime::fixture;
+        let (mut config, text, server) = fixture::local();
+        config.desktop.history = "manual".into();
+        let mut service = isolated(config);
+        let draft = Draft {
+            profile: service.config.active_profile_id.clone(),
+            source: service.config.source_lang.clone(),
+            target: service.config.target_lang.clone(),
+            text,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let route = ReplayDestination::from_config(&service.config);
+        service.scope = RuntimeScope::NativeDshDev;
+        service.config.setup_completed = false;
+        assert!(
+            service
+                .manual(1, draft.clone(), &route, tx.clone())
+                .is_err()
+        );
+        service.scope = RuntimeScope::NativeDev;
+        let mut stale = route.clone();
+        stale.model.push('x');
+        assert!(
+            service
+                .manual(2, draft.clone(), &stale, tx.clone())
+                .is_err()
+        );
+        assert!(service.active.is_none() && rx.try_recv().is_err());
+        service.manual(3, draft, &route, tx).unwrap();
+        let mut stream = String::new();
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap() {
+                Event::Delta(3, buf) => stream.push_str(&std::mem::take(&mut *buf.lock().unwrap())),
+                Event::Complete(3, result) => {
+                    assert_eq!(stream, fixture::OUTPUT);
+                    assert_eq!(result.as_ref().unwrap().translated_text, stream);
+                    assert!(!service.finish(3, &result));
+                    assert!(!service.finish(3, &result));
+                    break;
+                }
+                _ => panic!("unexpected manual translation event"),
+            }
+        }
+        server.join().unwrap();
+        let list = service.history.unwrap().list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].source_text, fixture::SOURCE);
+    }
+
+    #[test]
     fn shell_loopback_selection() {
         use crate::{
             session::Session,
@@ -722,18 +799,11 @@ mod tests {
         let id = session.begin(target);
         session.offer(id, Some(&text)).unwrap();
         session.accept(id).unwrap();
-        assert!(session.confirm(id, Some(text), std::time::Instant::now()));
+        assert!(session.confirm(id, Some(&text), std::time::Instant::now()));
         let mut service = isolated(config.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         service
-            .dispatch(
-                id,
-                &session.panel().unwrap().source,
-                config,
-                true,
-                tx,
-                || true,
-            )
+            .dispatch(id, &text, config, true, tx, || true)
             .unwrap();
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap() {

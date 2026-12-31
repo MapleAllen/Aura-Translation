@@ -20,6 +20,7 @@ pub(super) enum Field {
     Language,
     Pause,
     Shortcut,
+    InputKey,
 }
 const SCOPES: [&str; 3] = ["manual", "all", "none"];
 const COUNTS: [usize; 3] = [20, 50, 100];
@@ -46,6 +47,7 @@ pub(super) struct Settings {
     theme: usize,
     english: bool,
     pub hotkey: String,
+    manual_hotkey: String,
     paused_until: u64,
 }
 impl Settings {
@@ -70,6 +72,7 @@ impl Settings {
             theme: THEMES.iter().position(|&v| v == d.theme).unwrap_or(2),
             english: d.language == "en",
             hotkey: config.hotkey.clone(),
+            manual_hotkey: d.manual_hotkey.clone(),
             paused_until: d.paused_until,
         }
     }
@@ -89,6 +92,9 @@ impl Settings {
             Field::Language => Some(self.english as usize),
             Field::Pause => None,
             Field::Shortcut => SHORTCUTS.iter().position(|&key| key == self.hotkey),
+            Field::InputKey => crate::triggers::INPUT_KEYS
+                .iter()
+                .position(|&key| key == self.manual_hotkey),
         }
     }
 }
@@ -109,6 +115,7 @@ impl Field {
             Self::Language => "界面语言",
             Self::Pause => "暂停自动翻译",
             Self::Shortcut => "快捷键翻译",
+            Self::InputKey => "手动输入快捷键",
         }
     }
     pub fn anchor(self) -> String {
@@ -143,6 +150,10 @@ impl Field {
             Self::Selection => labels(&["点击图标翻译", "按住指定键划词", "选中即译", "关闭"]),
             Self::Account => labels(&["暂停账号翻译", "允许账号翻译"]),
             Self::Shortcut => labels(&KEYS),
+            Self::InputKey => {
+                let [first, second, _] = crate::triggers::INPUT_KEYS;
+                labels(&[first, second, "未设置"])
+            }
             _ => labels(&["已关闭", "已开启"]),
         }
     }
@@ -187,6 +198,12 @@ impl Field {
             Self::Theme => d.theme = THEMES.get(index).ok_or(invalid)?.to_string(),
             Self::Language if index <= 1 => d.language = ["zh-CN", "en"][index].into(),
             Self::Shortcut => c.hotkey = SHORTCUTS.get(index).ok_or(invalid)?.to_string(),
+            Self::InputKey => {
+                d.manual_hotkey = crate::triggers::INPUT_KEYS
+                    .get(index)
+                    .ok_or(invalid)?
+                    .to_string()
+            }
             Self::Pause => {
                 d.paused_until = match index {
                     0 | 1 => aura_runtime::desktop::now() + [300, 1800][index],
@@ -243,7 +260,9 @@ impl Center {
         if !self.managed || self.saving.is_some() || self.composing() || self.layer.is_some() {
             return;
         }
-        if self.settings.selected(f) == Some(i) && !(self.conflict && f == Field::Shortcut) {
+        let retry =
+            self.conflict && f == Field::Shortcut || self.input_conflict && f == Field::InputKey;
+        if self.settings.selected(f) == Some(i) && !retry {
             self.reflect_appearance(f);
             return;
         }
@@ -273,10 +292,10 @@ impl Center {
 }
 
 pub(super) fn body(s: &Center, p: &Style) -> El {
-    // Leave all three trigger controls reachable above the footer even at
+    // Leave all trigger controls reachable above the footer even at
     // 740 × 530. Longer validation messages can still use the scroll view.
     let (spacing, heading, height) = if p.compact {
-        (6., 26., (p.row - 4.).clamp(36., 44.))
+        (4., 24., (p.row - 7.).clamp(34., 42.))
     } else {
         (12., GROUP, (p.row - 8.).clamp(40., 46.))
     };
@@ -286,7 +305,12 @@ pub(super) fn body(s: &Center, p: &Style) -> El {
         ("隐私与安全", &[Field::Local, Field::Guard, Field::Limit]),
         (
             "触发方式",
-            &[Field::Selection, Field::Modifier, Field::Clipboard],
+            &[
+                Field::Selection,
+                Field::Modifier,
+                Field::Clipboard,
+                Field::InputKey,
+            ],
         ),
     ];
     for (title, fields) in groups {
@@ -322,6 +346,7 @@ pub(super) fn body(s: &Center, p: &Style) -> El {
                 Field::Scope | Field::Keep | Field::Days => &HISTORY,
                 Field::Selection | Field::Modifier => &SELECT,
                 Field::Clipboard => &COPY,
+                Field::InputKey => &KEYBOARD,
                 _ => &SHIELD,
             };
             panel = panel

@@ -18,7 +18,7 @@ fn offer(s: &mut Session, x: f64, source: &str) -> u64 {
 fn start(s: &mut Session, x: f64, source: &str, now: Instant) -> u64 {
     let id = offer(s, x, source);
     assert!(s.accept(id).is_some());
-    assert!(s.confirm(id, Some(source.into()), now));
+    assert!(s.confirm(id, Some(source), now));
     id
 }
 
@@ -40,7 +40,7 @@ fn close_during_confirmation_revokes_the_pinned_replacement() {
     let b = offer(&mut s, 2., "B");
     s.accept(b).unwrap();
     assert!(s.close(a));
-    assert!(!s.confirm(b, Some("B".into()), now));
+    assert!(!s.confirm(b, Some("B"), now));
     assert!(s.panel().is_none());
 }
 
@@ -52,8 +52,8 @@ fn offers_are_consumed_once_and_old_clicks_cannot_take_the_new_offer() {
     assert!(s.accept(a).is_none());
     assert!(s.accept(b).is_some());
     assert!(s.accept(b).is_none());
-    assert!(s.confirm(b, Some("B".into()), Instant::now()));
-    assert!(!s.confirm(b, Some("B".into()), Instant::now()));
+    assert!(s.confirm(b, Some("B"), Instant::now()));
+    assert!(!s.confirm(b, Some("B"), Instant::now()));
 }
 
 #[test]
@@ -63,7 +63,7 @@ fn stale_native_read_or_changed_selection_never_starts_a_stream() {
     let b = offer(&mut s, 1., "B");
     assert!(s.offer(a, Some("A")).is_none());
     s.accept(b).unwrap();
-    assert!(!s.confirm(b, Some("Changed".into()), Instant::now()));
+    assert!(!s.confirm(b, Some("Changed"), Instant::now()));
     assert!(s.panel().is_none());
     assert!(s.accept(b).is_none());
 }
@@ -81,7 +81,7 @@ fn delayed_a_cannot_append_finish_expire_or_close_b() {
     assert!(s.still_valid(a, None));
     assert!(!s.close(a));
     assert!(s.pin(a).is_none());
-    assert_eq!(&*s.panel().unwrap().source, "B");
+    assert_eq!(s.monitored().unwrap().fingerprint, fingerprint("B"));
     assert_eq!(s.panel().unwrap().output, "新的");
     assert_eq!(
         s.chunk(part(b, "新的结果", true)).unwrap().output,
@@ -132,13 +132,30 @@ fn pin_survives_outside_and_only_an_accepted_offer_replaces_it() {
     let b = offer(&mut s, 200., "B");
     assert_eq!(s.copy(a), Some("first"));
     s.accept(b).unwrap();
-    assert!(s.confirm(b, Some("B".into()), now));
+    assert!(s.confirm(b, Some("B"), now));
     assert!(s.panel().unwrap().pinned);
     assert_eq!(s.panel().unwrap().anchor.x, 3.);
     assert!(s.copy(a).is_none());
     assert!(!s.pin(b).unwrap().pinned);
     s.dismiss(false);
     assert!(s.panel().is_none());
+}
+
+#[test]
+fn manual_result_has_no_selection_ticket_and_rejects_late_events_in_both_directions() {
+    let mut s = Session::default();
+    let auto = start(&mut s, 3., "private", Instant::now());
+    let manual = s.manual(CursorAnchor { x: 100., y: 300. });
+    assert!(s.panel().unwrap().manual);
+    assert!(s.monitored().is_none() && s.target().is_none());
+    assert!(s.chunk(part(auto, "old", true)).is_none() && !s.close(auto));
+    s.chunk(part(manual, "manual", true)).unwrap();
+    assert_eq!(s.copy(manual), Some("manual"));
+    let next = start(&mut s, 8., "different", Instant::now());
+    assert!(!s.panel().unwrap().manual);
+    assert!(s.copy(manual).is_none() && !s.close(manual));
+    assert!(s.update(manual, |_| panic!("old callback")).is_none());
+    assert_eq!(s.monitored().unwrap().id, next);
 }
 
 #[test]

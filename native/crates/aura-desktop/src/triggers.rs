@@ -9,9 +9,18 @@ use aura_runtime::{config::AppConfig, windows_events::quiet};
 use std::sync::mpsc::Sender;
 
 pub const KEYS: [&str; 2] = ["Ctrl+Alt+T", "Ctrl+Shift+T"];
+pub const INPUT_KEYS: [&str; 3] = ["Ctrl+Alt+I", "Ctrl+Shift+I", ""];
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Binding {
+    #[default]
+    Selection,
+    Input,
+}
 
 #[derive(Default)]
 pub struct Shortcut {
+    binding: Binding,
     current: Option<rune::ShortcutId>,
     pub generation: u64,
 }
@@ -35,6 +44,12 @@ fn replace<T: Copy>(
     Ok(())
 }
 impl Shortcut {
+    pub fn input() -> Self {
+        Self {
+            binding: Binding::Input,
+            ..Default::default()
+        }
+    }
     pub fn change<S: 'static>(
         &mut self,
         app: &rune::AppHandle<S>,
@@ -42,6 +57,7 @@ impl Shortcut {
         key: &str,
     ) -> Result<(), ()> {
         let next = self.generation + 1;
+        let binding = self.binding;
         replace(
             &mut self.current,
             !key.is_empty(),
@@ -56,7 +72,7 @@ impl Shortcut {
                 let chord =
                     rune::Shortcut::parse_on(&key, rune::KeyPlatform::Windows).map_err(|_| ())?;
                 app.register_shortcut(chord, move |_, _| {
-                    let _ = send.send(Event::Hotkey(next));
+                    let _ = send.send(Event::Hotkey(binding, next));
                 })
                 .map_err(|_| ())
             },
