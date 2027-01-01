@@ -128,7 +128,7 @@ pub(crate) fn body(s: &Center, f: &Form, p: &Style) -> El {
         let same = f.same_target();
         let placeholder = if f.remove {
             "保存时移除密钥"
-        } else if same {
+        } else if same && !f.base.repair_key {
             "留空保留当前密钥"
         } else {
             "请输入新密钥"
@@ -197,14 +197,18 @@ pub(crate) fn body(s: &Center, f: &Form, p: &Style) -> El {
             );
     }
     let pending = f.pending.is_some();
-    let (tip, bad) = s.notice.unwrap_or((
-        if f.kind == 5 {
-            "参数按明文保存，请勿填写密钥。"
-        } else {
-            "测试连接只检查模型列表，不发起翻译。"
-        },
-        false,
-    ));
+    let (tip, bad) = s.notice.unwrap_or(if f.base.repair_key {
+        (REPAIR, true)
+    } else {
+        (
+            if f.kind == 5 {
+                "参数按明文保存，请勿填写密钥。"
+            } else {
+                "测试连接只检查模型列表，不发起翻译。"
+            },
+            false,
+        )
+    });
     let status = if pending {
         s.tr("正在获取…").to_string()
     } else if let Some(text) = &f.sample {

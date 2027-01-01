@@ -296,21 +296,17 @@ impl Desktop {
         }
         self.tray.set_menu(menu(self.options));
     }
-    fn sync_input_key(&mut self) {
-        let saved = self.service.config.desktop.manual_hotkey.as_str();
-        let key = if self.service.permitted() && triggers::INPUT_KEYS.contains(&saved) {
-            saved
-        } else {
-            ""
-        };
+    fn sync_shortcuts(&mut self) {
+        let permitted = self.service.permitted();
+        let key = Binding::Input.saved(&self.service.config, permitted);
         self.options.prefs.input_conflict = self
             .input_key
             .change(&self.windows.app, self.send.clone(), key)
             .is_err();
-        if let Some(center) = &self.center {
-            center.conflicts(self.options.prefs);
-        }
-        self.tray.set_menu(menu(self.options));
+        let key = Binding::Selection
+            .saved(&self.service.config, permitted)
+            .to_owned();
+        self.shortcut(&key);
     }
 
     fn preference(&mut self, id: &str) {
@@ -689,12 +685,7 @@ pub fn run(
     }
     let mut listener: Option<Events> = None;
     let mut changes = 0;
-    if desktop.service.permitted() && !desktop.service.config.hotkey.is_empty() {
-        desktop.shortcut(&desktop.service.config.hotkey.clone());
-    }
-    if desktop.service.permitted() && !desktop.service.config.desktop.manual_hotkey.is_empty() {
-        desktop.sync_input_key();
-    }
+    desktop.sync_shortcuts();
     let mut gestures = Gestures::default();
     #[cfg(feature = "standalone-package")]
     let mut next_check: Option<Instant> = None;

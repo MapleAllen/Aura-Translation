@@ -365,6 +365,15 @@ fn record_custom_shortcuts_without_enabling_automatic_triggers() {
     let cfg = AppConfig::load_with_issues().0;
     assert_eq!(cfg.hotkey, "Ctrl+Shift+P");
     assert_eq!(cfg.desktop.manual_hotkey, "Ctrl+Shift+F8");
+    // Startup and DSH reauthorization obtain their keys from the saved profile.
+    for (binding, expected) in [
+        (Binding::Selection, "Ctrl+Shift+P"),
+        (Binding::Input, "Ctrl+Shift+F8"),
+    ] {
+        assert_eq!(binding.saved(&cfg, true), expected);
+        assert_eq!(binding.saved(&cfg, false), "");
+        assert!(crate::triggers::chord(binding.saved(&cfg, true)).is_some());
+    }
     assert_eq!(cfg.desktop.selection, "off");
     assert!(!cfg.aura_mode_enabled);
     assert!(
@@ -384,6 +393,45 @@ fn record_custom_shortcuts_without_enabling_automatic_triggers() {
             .apply(Change::Shortcut(Field::Shortcut, "B".into()))
             .is_err()
     );
+}
+
+#[test]
+fn inherited_instant_translation_requires_consent_before_saving() {
+    let mut config = AppConfig::default();
+    config.desktop.selection = "instant".into();
+    let app = r"c:\tools\reader.exe";
+    config.desktop.rules.insert(
+        app.into(),
+        aura_runtime::desktop::Rule {
+            trigger: "off".into(),
+            enabled: Some(true),
+            ..Default::default()
+        },
+    );
+    let mut s = Session::new(&config);
+    s.ui.click("apps");
+    for decision in ["dismiss", "confirm"] {
+        s.ui.click("trigger-0");
+        s.ui.click("choice-0");
+        assert!(s.events.try_recv().is_err(), "edit sent before consent");
+        assert!(s.ui.find("confirm").is_some());
+        assert_eq!(s.service.config.desktop.trigger(app), "off");
+        s.ui.click(decision);
+        if decision == "dismiss" {
+            assert!(s.events.try_recv().is_err());
+            assert_eq!(AppConfig::load_with_issues().0.desktop.trigger(app), "off");
+        }
+    }
+    s.apply();
+    assert_eq!(s.service.config.desktop.trigger(app), "instant");
+    s.ui.click("trigger-0");
+    s.ui.click("choice-1");
+    s.apply();
+    assert_eq!(s.service.config.desktop.trigger(app), "icon");
+    s.ui.click("trigger-0");
+    s.ui.click("choice-0");
+    assert!(s.ui.find("confirm").is_some());
+    assert!(s.events.try_recv().is_err());
 }
 
 #[cfg(feature = "standalone-package")]

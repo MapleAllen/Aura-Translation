@@ -114,13 +114,7 @@ impl Desktop {
                     #[cfg(feature = "dsh-companion")]
                     if permitted != self.service.permitted() {
                         link.authorization(&self.service);
-                        let key = if permitted {
-                            String::new()
-                        } else {
-                            self.service.config.hotkey.clone()
-                        };
-                        self.shortcut(&key);
-                        self.sync_input_key();
+                        self.sync_shortcuts();
                     }
                     self.dismiss(true);
                     self.clipboard.reset();

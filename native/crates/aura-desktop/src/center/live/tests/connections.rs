@@ -10,6 +10,91 @@ fn config() -> AppConfig {
         ..Default::default()
     }
 }
+
+fn interrupted_key() -> Session {
+    let c = config();
+    let mut uncommitted = AppConfig {
+        api_key: "uncommitted-fixture".into(),
+        ..c.clone()
+    };
+    drop(
+        aura_runtime::secrets::stage_api_key(&mut uncommitted, &c)
+            .unwrap()
+            .unwrap(),
+    );
+    let mut s = Session::new(&c);
+    let mut blocked = s.service.config.clone();
+    assert!(aura_runtime::secrets::hydrate_api_key(&mut blocked).is_err());
+    assert!(blocked.api_key.is_empty());
+    s.ui.click("service");
+    s
+}
+
+#[test]
+fn interrupted_key_can_be_explicitly_replaced_from_the_form() {
+    use aura_runtime::secrets;
+    let mut s = interrupted_key();
+    s.ui.click("api-key");
+    s.ui.paste("replacement-fixture");
+    s.ui.frame(0.1);
+    s.ui.click("connection-save");
+    s.ui.click("dismiss");
+    assert!(s.events.try_recv().is_err());
+    assert!(secrets::credential_warning(&s.service.config).is_some());
+    s.ui.click("connection-save");
+    s.ui.click("confirm");
+    s.apply();
+    assert!(s.ui.state.connection.is_none(), "{:?}", s.ui.state.notice);
+    let (mut saved, _, _) = Book::management().unwrap().values();
+    assert!(saved.api_key.is_empty());
+    secrets::hydrate_api_key(&mut saved).unwrap();
+    assert_eq!(saved.api_key, "replacement-fixture");
+}
+
+#[test]
+fn interrupted_key_can_be_explicitly_removed_from_the_form() {
+    let mut s = interrupted_key();
+    s.ui.click("remove-key");
+    s.ui.click("connection-save");
+    s.ui.click("confirm");
+    s.apply();
+    assert!(s.ui.state.connection.is_none(), "{:?}", s.ui.state.notice);
+    let (mut saved, _, _) = Book::management().unwrap().values();
+    aura_runtime::secrets::hydrate_api_key(&mut saved).unwrap();
+    assert!(saved.api_key.is_empty());
+}
+
+#[test]
+fn interrupted_key_stays_blocked_when_repair_cannot_commit() {
+    use aura_runtime::secrets;
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut s = interrupted_key();
+    let path = aura_runtime::config::settings_dir().join("config.json");
+    let before = std::fs::read(&path).unwrap();
+    let guard = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    s.ui.click("api-key");
+    s.ui.paste("retry-fixture");
+    s.ui.frame(0.1);
+    s.ui.click("connection-save");
+    s.ui.click("confirm");
+    s.apply();
+    assert!(s.ui.state.connection.is_some());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let mut saved = AppConfig::load_with_issues().0;
+    assert!(secrets::hydrate_api_key(&mut saved).is_err());
+    assert!(saved.api_key.is_empty());
+    drop(guard);
+    s.ui.click("connection-save");
+    s.ui.click("confirm");
+    s.apply();
+    secrets::hydrate_api_key(&mut saved).unwrap();
+    assert_eq!(saved.api_key, "retry-fixture");
+}
+
 #[test]
 fn legacy_config_without_profiles_survives_first_read_and_saved_profile_roundtrip() {
     let dir = aura_runtime::config::settings_dir();

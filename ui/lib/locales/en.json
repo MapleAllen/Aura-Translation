@@ -18,6 +18,7 @@
   "连接成功，请选择模型或工具。": "Connected. Choose a model or tool.",
   "请检查 MCP 启动参数。": "Check the MCP startup arguments.",
   "无法访问系统凭据库。请检查权限后重试。": "Cannot access the system credential store. Check permissions and retry.",
+  "上次密钥保存未完成。请在原服务重新填写或移除密钥并保存。": "The previous key update was interrupted. Re-enter or remove the key for the original service and save.",
   "保存时移除密钥": "Remove the key on save",
   "留空保留当前密钥": "Leave blank to keep the current key",
   "请输入新密钥": "Enter a new key",

@@ -64,7 +64,20 @@ impl Center {
                 !self.state.rules.items[i].enabled && enabled.unwrap_or(self.state.rules.default_on)
             }
             Edit::Reset(_) => true,
-            Edit::Trigger(_, n) => n == 3,
+            Edit::Trigger(i, n) => {
+                // Compare the actual persisted modes, even during a temporary
+                // pause. "Follow global" may remove a no-read override.
+                if !self.state.rules.selection_on {
+                    // Explicit approval also covers a dormant instant override
+                    // that will take effect when icon mode is turned on.
+                    return rules::TRIGGERS[n] == "instant";
+                }
+                let old = self
+                    .settings
+                    .trigger(&self.state.rules.items[i].rule.trigger);
+                let new = self.settings.trigger(rules::TRIGGERS[n]);
+                old != new && old != "instant" && new != "off"
+            }
             Edit::Profile(i, next) => {
                 let current = &self.state.rules.items[i].rule.profile;
                 let previous = self
@@ -166,7 +179,18 @@ pub(super) fn confirmation(s: &Center, p: &Style, edit: Edit) -> El {
             s.tr("自动翻译权限"),
             permission(on.unwrap_or(rules.default_on))
         ),
-        Edit::Trigger(_, n) => format!("{} · {}", s.tr("划词方式"), s.trigger_names()[n]),
+        Edit::Trigger(_, n) => {
+            let names = s.trigger_names();
+            let mut mode = names[n].clone();
+            if rules::TRIGGERS[n].is_empty()
+                && let Some(index) = rules::TRIGGERS
+                    .iter()
+                    .position(|&t| t == s.settings.trigger(""))
+            {
+                mode.push_str(&format!(" · {}", names[index]));
+            }
+            format!("{} · {mode}", s.tr("划词方式"))
+        }
         Edit::Profile(_, index) => {
             let profile = &s.entries[index.unwrap_or(s.state.active)];
             content = content.child(

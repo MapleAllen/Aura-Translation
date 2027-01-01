@@ -27,6 +27,7 @@ const PROVIDERS: [&str; 6] = [
 const PROXIES: [&str; 3] = ["跟随系统", "不使用代理", "自定义代理"];
 const INVALID: &str = "请检查服务地址，勿包含密钥、查询或片段";
 const CREDENTIAL: &str = "无法访问系统凭据库。请检查权限后重试。";
+const REPAIR: &str = "上次密钥保存未完成。请在原服务重新填写或移除密钥并保存。";
 const CHANGED_KEY: &str = "服务或环境变量名已更改，请为新目标配置不同的凭据。";
 const MISSING_KEY: &str = "尚未配置 API Key。请为当前服务商保存密钥。";
 
@@ -78,6 +79,7 @@ fn safe_model(name: &str) -> bool {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Config {
     profile: String,
+    repair_key: bool,
     kind: usize,
     address: String,
     args: String,
@@ -110,6 +112,7 @@ impl Config {
         };
         Self {
             profile: c.active_profile_id.clone(),
+            repair_key: secrets::credential_warning(c).is_some(),
             kind,
             address,
             args: if kind == 5 {
@@ -158,7 +161,7 @@ impl Submission {
     pub fn prepare(
         self,
         mut old: AppConfig,
-        discover: bool,
+        action: Action,
     ) -> Result<(AppConfig, AppConfig), &'static str> {
         let v = self.values;
         if aura_runtime::scope::host_managed()
@@ -204,7 +207,7 @@ impl Submission {
         desktop::validate(&next.desktop, &next.provider, &next.api_base_url)
             .map_err(|_| "仅在本机翻译已阻止此服务")?;
         next.model = v.model.trim().into();
-        if !discover && !safe_model(&next.model) {
+        if action != Action::Discover && !safe_model(&next.model) {
             return Err(if v.kind >= 4 {
                 "请选择翻译工具。"
             } else {
@@ -243,7 +246,25 @@ impl Submission {
         if self.key.chars().any(char::is_control) {
             return Err("API Key 包含无效字符，无法发送。");
         }
-        secrets::hydrate_api_key(&mut old).map_err(|_| CREDENTIAL)?;
+        let repair = secrets::credential_pending(&old).map_err(|_| CREDENTIAL)?;
+        if repair != v.repair_key {
+            return Err(store::CHANGED);
+        }
+        if repair {
+            // Never hydrate a blocked account or allow a probe, trial, implicit
+            // reuse, or a change of destination to serve as a repair.
+            if !matches!(action, Action::Save(_))
+                || !self.confirmed
+                || !same
+                || next.api_base_url != old.api_base_url
+                || self.remove != self.key.trim().is_empty()
+            {
+                return Err(REPAIR);
+            }
+            old.api_key.clear();
+        } else {
+            secrets::hydrate_api_key(&mut old).map_err(|_| CREDENTIAL)?;
+        }
         next.api_key_storage = ApiKeyStorage::System;
         next.api_key = if !next.provider.supports_key() || self.remove {
             String::new()
@@ -268,7 +289,12 @@ impl Submission {
             }
         }
         secrets::check_destination(&next, &old).map_err(|_| CHANGED_KEY)?;
-        desktop::validate_service(&next).map_err(|_| "请确认服务地址和授权。")?;
+        if repair {
+            desktop::validate_service_binding(&next)
+        } else {
+            desktop::validate_service(&next)
+        }
+        .map_err(|_| "请确认服务地址和授权。")?;
         Ok((next, old))
     }
 }
@@ -329,6 +355,7 @@ impl Form {
     fn values(&self) -> Config {
         Config {
             profile: self.base.profile.clone(),
+            repair_key: self.base.repair_key,
             kind: self.kind,
             address: self.address.text.trim().into(),
             args: self.args.text.clone(),

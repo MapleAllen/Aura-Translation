@@ -1,5 +1,7 @@
 use super::*;
 
+const SAVE: Action = Action::Save(Next::Stay);
+
 fn request(c: &AppConfig) -> Submission {
     Submission {
         values: Config::read(c),
@@ -25,8 +27,8 @@ fn mcp_approval_is_bound_to_the_command_arguments_and_environment() {
         remove: false,
         confirmed,
     };
-    assert!(retry(false).prepare(c.clone(), false).is_err());
-    let (mut next, _) = retry(true).prepare(c, false).unwrap();
+    assert!(retry(false).prepare(c.clone(), SAVE).is_err());
+    let (mut next, _) = retry(true).prepare(c, SAVE).unwrap();
     assert_eq!(next.recipe.args, ["--test", "one argument"]);
     assert!(next.recipe.stdio_approval.as_ref().unwrap().matches(&next));
     next.recipe.args.push("changed".into());
@@ -35,7 +37,7 @@ fn mcp_approval_is_bound_to_the_command_arguments_and_environment() {
     next.api_key.clear();
     assert!(!next.recipe.stdio_approval.as_ref().unwrap().matches(&next));
     next.recipe.args = vec!["--first".into(), "two\nlines".into(), String::new()];
-    let (resaved, _) = request(&next).prepare(next.clone(), false).unwrap();
+    let (resaved, _) = request(&next).prepare(next.clone(), SAVE).unwrap();
     assert_eq!(resaved.recipe.args, next.recipe.args);
 }
 
@@ -61,7 +63,7 @@ fn provider_defaults_and_local_only_rules_apply_before_discovery() {
             confirmed: true,
         };
         assert_eq!(
-            request.prepare(c.clone(), true).is_ok(),
+            request.prepare(c.clone(), Action::Discover).is_ok(),
             matches!(kind, 2 | 3)
         );
     }
@@ -78,7 +80,7 @@ fn invalid_proxy_embedded_credentials_and_changed_destination_never_accept_the_p
     q.values.proxy = ProxySettings::Custom {
         url: "http://user:secret@localhost:3000".into(),
     };
-    assert!(q.prepare(c.clone(), true).is_err());
+    assert!(q.prepare(c.clone(), Action::Discover).is_err());
     for address in [
         "https://localhost/?token=abc",
         "https://user:secret@localhost",
@@ -87,11 +89,29 @@ fn invalid_proxy_embedded_credentials_and_changed_destination_never_accept_the_p
         let mut q = request(&c);
         q.values.address = address.into();
         q.key = "test-secret".into();
-        assert!(q.prepare(c.clone(), true).is_err());
+        assert!(q.prepare(c.clone(), Action::Discover).is_err());
     }
     let mut q = request(&c);
     q.values.kind = 3;
     q.values.address = "http://127.0.0.1:8080".into();
-    let (next, _) = q.prepare(c, false).unwrap();
+    let (next, _) = q.prepare(c, SAVE).unwrap();
     assert!(next.api_key.is_empty());
+}
+
+#[test]
+fn interrupted_key_cannot_be_reused_probed_or_moved() {
+    let c = AppConfig::default();
+    let mut staged = c.clone();
+    staged.api_key = "interrupted-fixture".into();
+    drop(secrets::stage_api_key(&mut staged, &c).unwrap().unwrap());
+    assert!(request(&c).prepare(c.clone(), SAVE).is_err());
+    for action in [Action::Sample, Action::Discover, SAVE] {
+        let mut q = request(&c);
+        q.key = "new-fixture".into();
+        if action == SAVE {
+            q.values.address = "https://another.invalid".into();
+        }
+        assert_eq!(q.prepare(c.clone(), action).err(), Some(REPAIR));
+    }
+    assert!(secrets::credential_pending(&c).unwrap());
 }

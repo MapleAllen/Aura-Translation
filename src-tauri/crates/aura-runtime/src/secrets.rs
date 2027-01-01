@@ -156,13 +156,21 @@ fn pending_path(account: &str) -> PathBuf {
 }
 
 pub fn credential_warning(config: &AppConfig) -> Option<&'static str> {
+    credential_pending(config)
+        .unwrap_or(true)
+        .then_some(BLOCKED)
+}
+
+/// Only a known interrupted transaction can be repaired by resubmitting the
+/// credential. An inaccessible marker is an error, not permission to replace.
+pub fn credential_pending(config: &AppConfig) -> Result<bool, &'static str> {
     if !config.provider.supports_key() || config.api_key_storage != ApiKeyStorage::System {
-        return None;
+        return Ok(false);
     }
     let account = config
         .provider
         .profile_secret_account_name(&config.active_profile_id);
-    pending(&account).unwrap_or(true).then_some(BLOCKED)
+    pending(&account)
 }
 
 fn pending(account: &str) -> Result<bool, &'static str> {

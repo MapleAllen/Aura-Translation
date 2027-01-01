@@ -355,7 +355,7 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
                 rules::Edit::Permission(..) => {
                     "此权限控制来自该应用的翻译。不会开启全局划词或复制监听。"
                 }
-                rules::Edit::Trigger(..) => "只有全局划词已开启且允许此应用时，划词方式才会生效。",
+                rules::Edit::Trigger(..) => Field::Selection.explanation(0),
             },
             Some("保存"),
         ),

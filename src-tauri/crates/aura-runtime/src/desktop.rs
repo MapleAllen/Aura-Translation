@@ -108,20 +108,25 @@ impl Preferences {
                 .unwrap_or(self.default_on)
     }
     pub fn trigger(&self, id: &str) -> &str {
-        // An application may refine an explicitly enabled selection trigger. A missing,
-        // disabled or unrecognised global setting never grants permission to read.
-        let enabled = |trigger: &str| matches!(trigger, "instant" | "icon" | "modifier");
-        if !enabled(&self.selection) || !self.allows(id) {
+        if !self.allows(id) {
             return "off";
         }
-        match self.rule(id).map(|r| r.trigger.as_str()) {
-            None | Some("") => &self.selection,
-            Some(trigger) if enabled(trigger) => trigger,
-            _ => "off",
-        }
+        resolve_trigger(&self.selection, self.rule(id).map_or("", |r| &r.trigger))
     }
     pub fn records(&self, automatic: bool) -> bool {
         self.history == "all" || (!automatic && self.history == "manual")
+    }
+}
+
+/// Resolve persisted selection rules for dispatch and for consent previews.
+/// A per-application rule cannot enable a globally disabled selection trigger.
+pub fn resolve_trigger<'a>(global: &'a str, rule: &'a str) -> &'a str {
+    let enabled = |trigger: &str| matches!(trigger, "instant" | "icon" | "modifier");
+    match rule {
+        _ if !enabled(global) => "off",
+        "" => global,
+        trigger if enabled(trigger) => trigger,
+        _ => "off",
     }
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -252,6 +257,18 @@ pub fn validate_model(prefs: &Preferences, model: &str) -> Result<(), String> {
 }
 
 pub fn validate_service(config: &AppConfig) -> Result<(), String> {
+    validate_service_binding(config)?;
+    if config.api_key.is_empty() {
+        if let Some(warning) = crate::secrets::credential_warning(config) {
+            return Err(warning.into());
+        }
+    }
+    Ok(())
+}
+
+/// Validate the destination during an explicit credential repair. Dispatch
+/// must additionally check credential availability via `validate_service`.
+pub fn validate_service_binding(config: &AppConfig) -> Result<(), String> {
     validate(&config.desktop, &config.provider, &config.api_base_url)?;
     #[cfg(feature = "dsh")]
     if config.provider == Provider::Host {
@@ -266,11 +283,6 @@ pub fn validate_service(config: &AppConfig) -> Result<(), String> {
                 .is_some_and(|approval| !approval.matches(config)))
     {
         return Err("请在翻译服务中确认 MCP 服务器".into());
-    }
-    if config.api_key.is_empty() {
-        if let Some(warning) = crate::secrets::credential_warning(config) {
-            return Err(warning.into());
-        }
     }
     Ok(())
 }

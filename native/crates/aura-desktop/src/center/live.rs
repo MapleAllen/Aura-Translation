@@ -296,7 +296,14 @@ impl Link {
                 let result = self
                     .book
                     .check_revision()
-                    .and_then(|_| submission.prepare(service.config.clone(), !sample))
+                    .and_then(|_| {
+                        let action = if sample {
+                            connection::Action::Sample
+                        } else {
+                            connection::Action::Discover
+                        };
+                        submission.prepare(service.config.clone(), action)
+                    })
                     .and_then(|(draft, saved)| {
                         service.check_connection(draft, saved, sample, signal, move |result| {
                             window.update(move |s, _| s.checked(id, result));

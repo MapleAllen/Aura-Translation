@@ -692,7 +692,10 @@ impl Book {
             return Err(CHANGED);
         }
         self.check_revision()?;
-        let (mut config, old) = submission.prepare(self.config.read().unwrap().clone(), false)?;
+        let (mut config, old) = submission.prepare(
+            self.config.read().unwrap().clone(),
+            super::connection::Action::Save(super::Next::Stay),
+        )?;
         self.check_revision()?;
         let result = aura_runtime::persist_service(
             &self.config,
