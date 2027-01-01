@@ -13,6 +13,7 @@ fn main() {
     let package: serde_json::Value =
         serde_json::from_str(include_str!("../../../package.json")).unwrap();
     let version = package["version"].as_str().unwrap();
+    println!("cargo:rustc-env=AURA_VERSION={version}");
     let (release, rc) = version.split_once("-rc.").unwrap_or((version, "0"));
     let parts: Vec<u16> = release
         .split('.')

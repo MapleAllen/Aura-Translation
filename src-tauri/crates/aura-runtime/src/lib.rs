@@ -39,6 +39,8 @@ pub mod selection;
 #[cfg(test)]
 mod settings_commit_tests;
 pub mod translate;
+#[cfg(all(windows, feature = "native-updates"))]
+pub mod updates;
 #[cfg(windows)]
 pub mod windows_events;
 use config::{AppConfig, Provider};

@@ -7,6 +7,8 @@ use rune::{El, col, el, row};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {
     #[cfg(feature = "standalone-package")]
+    AutoUpdate,
+    #[cfg(feature = "standalone-package")]
     Login,
     Scope,
     Keep,
@@ -35,6 +37,8 @@ pub(super) const SHORTCUTS: [&str; 3] = [KEYS[0], KEYS[1], ""];
 
 pub(super) struct Settings {
     #[cfg(feature = "standalone-package")]
+    pub auto_update: bool,
+    #[cfg(feature = "standalone-package")]
     login: Option<aura_runtime::autostart::LoginItem>,
     scope: String,
     keep: usize,
@@ -62,6 +66,8 @@ impl Settings {
         let d = &config.desktop;
         Self {
             #[cfg(feature = "standalone-package")]
+            auto_update: d.check_updates,
+            #[cfg(feature = "standalone-package")]
             login: login_available()
                 .then(|| aura_runtime::autostart::current().ok())
                 .flatten(),
@@ -87,6 +93,8 @@ impl Settings {
     pub fn selected(&self, f: Field) -> Option<usize> {
         match f {
             #[cfg(feature = "standalone-package")]
+            Field::AutoUpdate => Some(self.auto_update as usize),
+            #[cfg(feature = "standalone-package")]
             Field::Login => self.login.map(|v| v.registered as usize),
             Field::Scope => SCOPES.iter().position(|&v| v == self.scope),
             Field::Keep => COUNTS.iter().position(|&v| v == self.keep),
@@ -111,6 +119,8 @@ impl Settings {
 impl Field {
     pub fn label(self) -> &'static str {
         match self {
+            #[cfg(feature = "standalone-package")]
+            Self::AutoUpdate => "自动检查更新",
             #[cfg(feature = "standalone-package")]
             Self::Login => "开机启动",
             Self::Scope => "保存范围",
@@ -172,6 +182,8 @@ impl Field {
     pub fn explanation(self, index: usize) -> &'static str {
         match (self, index) {
             #[cfg(feature = "standalone-package")]
+            (Self::AutoUpdate, _) => "启动时及此后每 24 小时连接 GitHub，确认后才下载安装。",
+            #[cfg(feature = "standalone-package")]
             (Self::Login, _) => "登录 Windows 时在托盘启动 Aura，使用已保存的翻译设置。",
             (Self::Scope, 2) => "不再保存新翻译和手动草稿。现有历史不会被删除。",
             (Self::Scope, _) => "所选范围的原文和译文将以明文保存在本机，并按保留规则清理。",
@@ -202,6 +214,8 @@ impl Field {
         let invalid = "无法保存设置，已保留原值。";
         let d = &mut c.desktop;
         match self {
+            #[cfg(feature = "standalone-package")]
+            Self::AutoUpdate if index <= 1 && login_available() => d.check_updates = index == 1,
             Self::Scope => d.history = SCOPES.get(index).ok_or(invalid)?.to_string(),
             Self::Keep if d.records(false) => d.keep = *COUNTS.get(index).ok_or(invalid)?,
             Self::Days if d.records(false) => d.days = *DAYS.get(index).ok_or(invalid)?,
@@ -289,6 +303,8 @@ impl Center {
         }
         self.notice = None;
         let confirm = match (f, i) {
+            #[cfg(feature = "standalone-package")]
+            (Field::AutoUpdate, 1) => true,
             #[cfg(feature = "standalone-package")]
             (Field::Login, 1) => true,
             (Field::Account | Field::Clipboard, 1) | (Field::Guard | Field::Local, 0) => true,
@@ -441,6 +457,9 @@ pub(super) fn body(s: &Center, p: &Style) -> El {
         panel = panel
             .child(field(p, &SHIELD, s.tr("开机启动"), value).h(height))
             .child(line(p));
+        if login_available() {
+            panel = panel.child(updates::body(s, p, height));
+        }
     }
     let mut page = col()
         .w_full()

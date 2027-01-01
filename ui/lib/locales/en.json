@@ -1,4 +1,9 @@
 {
+  "代理设置已更改，请重新检查更新。": "The proxy changed. Check for updates again.",
+  "下载更新": "Download update",
+  "退出并安装": "Exit and install",
+  "签名已验证。继续将退出 Aura，安装更新并重新启动。": "Signature verified. Aura will exit, install the update and restart.",
+  "请先保存并关闭手动输入窗口，再尝试安装。": "Save and close manual input before installing.",
   "登录 Windows 时在托盘启动 Aura，使用已保存的翻译设置。": "Start Aura in the tray at Windows sign-in with your saved translation settings.",
   "联网翻译会向所选服务发送原文、提示词和相关术语，可能产生费用。": "Online translation sends the text, instructions and relevant terms to your service. Charges may apply.",
   "自定义快捷键…": "Custom shortcut…",

@@ -388,6 +388,35 @@ fn record_custom_shortcuts_without_enabling_automatic_triggers() {
 
 #[cfg(feature = "standalone-package")]
 #[test]
+fn update_checks_respect_opt_in_and_discard_late_completions() {
+    let mut session = Session::new(&AppConfig::default());
+    session.link.automatic_update();
+    session.ui.frame(0.1);
+    assert!(session.events.try_recv().is_err());
+    session.ui.update(|s, _| {
+        s.start_update(false);
+        s.update.cancel();
+    });
+    session.ui.frame(0.1);
+    let Event::Center(msg) = session.events.try_recv().unwrap() else {
+        panic!()
+    };
+    let Operation::Update(None, mut signal, id, false) = msg.0 else {
+        panic!()
+    };
+    assert!(signal.cancelled());
+    session.ui.update(|s, _| {
+        s.update.finish(id, Err("late"));
+        assert!(!s.has_update());
+        s.approve_install();
+    });
+    session.ui.frame(0.1);
+    assert!(session.events.try_recv().is_err());
+    assert!(session.ui.state.saving.is_none());
+}
+
+#[cfg(feature = "standalone-package")]
+#[test]
 fn isolated_scope_never_manages_real_startup_items() {
     let mut session = Session::new(&AppConfig::default());
     session.ui.click("settings");

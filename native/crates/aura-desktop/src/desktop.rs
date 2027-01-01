@@ -869,6 +869,31 @@ impl Desktop {
                     self.windows.feedback(id, ok);
                 }
             }
+            #[cfg(feature = "standalone-package")]
+            Event::Install(installer) => {
+                // Compact input can retain an unsaved draft after being hidden.
+                let send = self.send.clone();
+                self.windows.app.update_if(move |s, _| {
+                    let _ = send.send(Event::ReviewedInstall(installer, !s.dirty()));
+                    false
+                });
+            }
+            #[cfg(feature = "standalone-package")]
+            Event::ReviewedInstall(installer, clean) => {
+                let Some(link) = &self.center else {
+                    return true;
+                };
+                if !clean || self.editor_open {
+                    link.install_failed("请先保存并关闭手动输入窗口，再尝试安装。");
+                    self.open_editor();
+                } else if !self.center_open || !self.service.current() {
+                    link.install_failed("记录或配置已变更，请取消后重试。");
+                } else if let Err(msg) = installer.launch(&self.service.config.desktop.proxy) {
+                    link.install_failed(msg);
+                } else {
+                    return false;
+                }
+            }
             Event::Shutdown => return false,
         }
         true
@@ -925,7 +950,18 @@ pub fn run(
         desktop.sync_input_key();
     }
     let mut gestures = Gestures::default();
+    #[cfg(feature = "standalone-package")]
+    let mut next_check: Option<Instant> = None;
     loop {
+        #[cfg(feature = "standalone-package")]
+        if !desktop.service.config.desktop.check_updates {
+            next_check = None;
+        } else if next_check.is_none_or(|when| Instant::now() >= when) {
+            next_check = Some(Instant::now() + Duration::from_secs(86400));
+            if let Some(center) = &desktop.center {
+                center.automatic_update();
+            }
+        }
         if desktop.options.prefs.paused && !desktop.service.config.desktop.paused() {
             // Expiry is already persisted as a timestamp; no disk write is needed.
             desktop.options.prefs.paused = false;

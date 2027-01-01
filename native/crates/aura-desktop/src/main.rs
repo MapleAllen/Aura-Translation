@@ -202,6 +202,10 @@ enum Action {
 }
 
 enum Event {
+    #[cfg(feature = "standalone-package")]
+    Install(Box<aura_runtime::updates::Installer>),
+    #[cfg(feature = "standalone-package")]
+    ReviewedInstall(Box<aura_runtime::updates::Installer>, bool),
     Center(Box<center::Message>),
     #[cfg(feature = "dsh-companion")]
     Probed(u64, bool),

@@ -14,6 +14,13 @@ mod tests;
 
 pub(crate) struct Message(Operation);
 enum Operation {
+    #[cfg(feature = "standalone-package")]
+    Update(
+        Option<Box<aura_runtime::updates::Offer>>,
+        CancelSignal,
+        u64,
+        bool,
+    ),
     #[cfg(feature = "standalone")]
     Check(Box<connection::Submission>, bool, CancelSignal, u64),
     Apply(Change),
@@ -23,6 +30,15 @@ enum Operation {
     Quit,
 }
 impl Message {
+    #[cfg(feature = "standalone-package")]
+    pub(super) fn update(
+        offer: Option<Box<aura_runtime::updates::Offer>>,
+        signal: CancelSignal,
+        id: u64,
+        automatic: bool,
+    ) -> Event {
+        Self::event(Operation::Update(offer, signal, id, automatic))
+    }
     #[cfg(feature = "standalone")]
     pub(super) fn check(
         submission: connection::Submission,
@@ -93,6 +109,8 @@ impl Link {
         let center = build(state)
             .windowless()
             .on_close(|s, _| {
+                #[cfg(feature = "standalone-package")]
+                s.update.cancel();
                 #[cfg(feature = "standalone")]
                 {
                     s.connection = None;
@@ -124,6 +142,21 @@ impl Link {
     }
     pub fn open(&self) {
         self.window.open();
+    }
+    #[cfg(feature = "standalone-package")]
+    pub fn automatic_update(&self) {
+        self.window.update(|s, _| {
+            if s.settings.auto_update && s.update.version().is_none() {
+                s.start_update(true);
+            }
+        });
+    }
+    #[cfg(feature = "standalone-package")]
+    pub fn install_failed(&self, msg: &'static str) {
+        self.window.update(move |s, _| {
+            s.saving = None;
+            s.notice = Some((msg, true));
+        });
     }
     pub fn request_exit(&self) {
         self.window.update(|s, tx| {
@@ -196,6 +229,11 @@ impl Link {
         effect
     }
     fn apply(&mut self, service: &mut Service, change: Change) -> (store::Outcome, Effect) {
+        #[cfg(feature = "standalone-package")]
+        let reset_updates = matches!(
+            change,
+            Change::Connection(_) | Change::Setting(Field::AutoUpdate, 0)
+        );
         let (result, effect) = match change {
             #[cfg(feature = "standalone-package")]
             Change::Setting(Field::Login, _) => (self.book.apply(change), Effect::None),
@@ -214,6 +252,10 @@ impl Link {
             }
         };
         let effect = if result.is_ok() { effect } else { Effect::None };
+        #[cfg(feature = "standalone-package")]
+        if result.is_ok() && reset_updates {
+            self.window.update(|s, _| s.update = Default::default());
+        }
         (result, effect)
     }
     pub fn handle(
@@ -223,6 +265,31 @@ impl Link {
         mut register: impl FnMut(Binding, &str) -> Result<(), ()>,
     ) -> Effect {
         let change = match message.0 {
+            #[cfg(feature = "standalone-package")]
+            Operation::Update(offer, signal, id, automatic) => {
+                let window = self.window.clone();
+                let result = self.book.check_revision().and_then(|_| {
+                    if !preferences::login_available()
+                        || (automatic && (!service.config.desktop.check_updates || offer.is_some()))
+                    {
+                        return Err("无法检查更新，请稍后重试。");
+                    }
+                    service.runtime.update(
+                        env!("AURA_VERSION"),
+                        service.config.desktop.proxy.clone(),
+                        offer.map(|v| *v),
+                        signal,
+                        move |response| {
+                            window.update(move |s, _| s.update.finish(id, response));
+                        },
+                    )
+                });
+                if let Err(error) = result {
+                    self.window
+                        .update(move |s, _| s.update.finish(id, Err(error)));
+                }
+                return Effect::None;
+            }
             #[cfg(feature = "standalone")]
             Operation::Check(submission, sample, signal, id) => {
                 let window = self.window.clone();

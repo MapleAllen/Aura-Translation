@@ -255,6 +255,12 @@ pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
 pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
     use preferences::Field;
     let (title, detail, confirm) = match dialog {
+        #[cfg(feature = "standalone-package")]
+        Dialog::Install => (
+            "退出并安装",
+            "签名已验证。继续将退出 Aura，安装更新并重新启动。",
+            Some("退出并安装"),
+        ),
         Dialog::Record(f) => (
             f.label(),
             if f == Field::Shortcut {
@@ -423,6 +429,12 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
             )
     } else {
         box_ = box_.child(label(s.tr(title), 17., 650., p.ink));
+        #[cfg(feature = "standalone-package")]
+        if dialog == Dialog::Install
+            && let Some(v) = s.update.version()
+        {
+            box_ = box_.child(label(format!("Aura Translation v{v}"), 15., 550., p.accent));
+        }
         if let Dialog::Record(_) = dialog {
             box_ = box_
                 .child(
@@ -540,6 +552,8 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
                 return;
             }
             match dialog {
+                #[cfg(feature = "standalone-package")]
+                Dialog::Install => return s.approve_install(),
                 Dialog::Record(f) => return s.commit_recorded(f, tx),
                 Dialog::Clipboard => s.state.clipboard = true,
                 Dialog::Reset => {

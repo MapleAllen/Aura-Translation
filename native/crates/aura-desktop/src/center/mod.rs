@@ -18,6 +18,8 @@ mod store;
 mod style;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "standalone-package")]
+mod updates;
 mod view;
 pub(crate) use view::logo;
 
@@ -181,6 +183,8 @@ impl Menu {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Dialog {
+    #[cfg(feature = "standalone-package")]
+    Install,
     Record(preferences::Field),
     #[cfg(feature = "standalone")]
     Connection(connection::Action),
@@ -199,6 +203,8 @@ enum Dialog {
 impl Dialog {
     fn anchor(self) -> &'static str {
         match self {
+            #[cfg(feature = "standalone-package")]
+            Self::Install => "install-update",
             Self::Record(_) => "shortcut",
             #[cfg(feature = "standalone")]
             Self::Connection(_) => "connection-save",
@@ -346,6 +352,8 @@ impl Preview {
 }
 
 struct Center {
+    #[cfg(feature = "standalone-package")]
+    update: updates::State,
     #[cfg(feature = "standalone")]
     connection: Option<Box<connection::Form>>,
     appearance: Appearance,
@@ -375,6 +383,12 @@ struct Center {
     filter: usize,
 }
 impl Center {
+    fn has_update(&self) -> bool {
+        #[cfg(feature = "standalone-package")]
+        return self.update.version().is_some();
+        #[cfg(not(feature = "standalone-package"))]
+        false
+    }
     fn new(appearance: Appearance, source: Source, data: store::Snapshot) -> Self {
         let page = if !matches!(source, Source::Examples(_)) && !data.managed {
             Page::Profiles
@@ -382,6 +396,8 @@ impl Center {
             Page::Overview
         };
         let mut center = Self {
+            #[cfg(feature = "standalone-package")]
+            update: Default::default(),
             #[cfg(feature = "standalone")]
             connection: None,
             appearance,

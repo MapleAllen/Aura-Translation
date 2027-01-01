@@ -276,6 +276,10 @@ Ctrl+1 至 Ctrl+5 依次打开概览、方案、应用、历史和设置。右�
 
 ## Stage 6 · 独立版发布链切换
 
+源码入口为 [build-windows.ps1](../scripts/build-windows.ps1) 和 [installer.nsi](../native/installer/installer.nsi)，输出到 `artifacts/windows/<target>/release`。NSIS 3.13 校验归档 SHA-256 后使用。安装器保留当前用户安装位置、卸载身份及启动项，无需 WebView2。签名前后各解包核对主程序，更新清单和签名格式保持兼容。
+
+发行版可在设置页底部检查或下载更新。自动检查默认关闭，开启后在启动时和每 24 小时检查。下载前检查代理，校验固定仓库、架构、版本化 URL、Minisign 签名、签名版本及安装器目标。点击「退出并安装」后再次确认，手动输入仍有草稿时暂停。开发版、DSH 和 Scoop 不走安装版更新入口。
+
 | 子项 | 约束与验收 |
 | --- | --- |
 | 6a 自维护 NSIS | 完整 `.nsi` 替代 `tauri bundle`，保留现有安装身份、每用户安装、目录、卸载项、启动项归属和禁止降级。沿用 [hooks.nsh](../src-tauri/installer/hooks.nsh) 的数据与凭据清理边界。升级保留数据，卸载仅经确认清理自有项。无 WebView2 可首次安装与翻译。 |

@@ -167,6 +167,8 @@ fn footer(s: &Center, p: &Style) -> El {
             ("账号和计费由 DeepSeek Harness 管理。", false)
         } else if s.local_session {
             ("本次运行仅允许本机翻译。", false)
+        } else if s.has_update() {
+            ("有新版本", false)
         } else if cfg!(feature = "standalone-package") {
             ("Aura Translation", false)
         } else {
