@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Aura 桌面翻译（未签名预览版）",
+    "description": "划词或手动输入后在浮窗看译文，在历史中对照原文。按应用设置触发方式和翻译方案，复用个人术语库。Windows x64 / ARM64 原生未签名预览版，无需 WebView2。明确授权后调用 DeepSeek Flash，按 Harness 账号计费。"
+  }
+}

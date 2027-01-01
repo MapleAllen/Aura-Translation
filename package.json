@@ -1,0 +1,65 @@
+{
+  "name": "dsh-aura-translation",
+  "private": true,
+  "version": "0.1.0-preview.5",
+  "description": "Translate selected or typed text in a native Windows popup for DeepSeek Harness. Unsigned x64/ARM64 preview. Translation uses your Harness account balance after consent.",
+  "author": "MapleAllen",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "icon": "./icon.svg",
+  "homepage": "https://github.com/MapleAllen/Aura-Translation",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MapleAllen/Aura-Translation.git",
+    "directory": "plugins/dsh-aura-translation"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "translation",
+    "windows",
+    "flash",
+    "划词翻译"
+  ],
+  "files": [
+    "index.js",
+    "adapter.json",
+    "host.js",
+    "native.js",
+    "native.json",
+    "flash.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale",
+    "native",
+    "LICENSE",
+    "README.md",
+    "provenance.json",
+    "SHA256SUMS.txt"
+  ],
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ],
+  "engines": {
+    "dsh": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1 || 0.4.0-rc.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0 || 4.2.2-alpha.3 || 4.3.0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1 || 0.4.0-rc.1",
+    "@deepseek-ai/dsh-session": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1 || 0.4.0-rc.1",
+    "@deepseek-ai/dsh-session-data": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1 || 0.4.0-rc.1",
+    "@deepseek-ai/dsh-session-store": ">=0.3.0-rc.2 <0.4.0-0 || 0.4.0-alpha.1 || 0.4.0-rc.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "imports": {
+    "#aura-host": "./host.js"
+  }
+}
