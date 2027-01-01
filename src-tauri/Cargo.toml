@@ -65,7 +65,6 @@ gtk = "0.18"
 
 [dev-dependencies]
 aura-runtime = { path = "crates/aura-runtime", features = ["test-support"] }
-minisign-verify = "0.2"
 wiremock = "0.6"
 
 [profile.release]

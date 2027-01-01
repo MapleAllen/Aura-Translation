@@ -1,7 +1,7 @@
 {
   "name": "aura-translation",
   "version": "1.0.0-rc.1",
-  "description": "Local-first Tauri desktop translator with hotkey and clipboard-triggered workflows.",
+  "description": "Local-first desktop translator with Rune on Windows and Tauri on macOS and Linux.",
   "type": "module",
   "workspaces": ["packages/*"],
   "scripts": {

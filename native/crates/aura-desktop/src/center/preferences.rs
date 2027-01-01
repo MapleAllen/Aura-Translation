@@ -347,10 +347,13 @@ impl Center {
 
 #[cfg(feature = "standalone-package")]
 pub(super) fn login_available() -> bool {
+    static INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     aura_runtime::scope::installed_standalone()
-        && std::env::current_exe().is_ok_and(|p| {
-            p.file_name()
-                .is_some_and(|v| v.eq_ignore_ascii_case("aura-translation.exe"))
+        && *INSTALLED.get_or_init(|| {
+            std::env::current_exe().is_ok_and(|p| {
+                p.file_name()
+                    .is_some_and(|v| v.eq_ignore_ascii_case("aura-translation.exe"))
+            })
         })
 }
 

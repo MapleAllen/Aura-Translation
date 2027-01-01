@@ -666,7 +666,7 @@ impl Desktop {
                 }
                 if self.options.editor {
                     self.open_editor();
-                    if self.options.editor_check {
+                    if !crate::PACKAGED && self.options.editor_check {
                         editor::benchmark::start(self.windows.app.clone());
                     }
                 }

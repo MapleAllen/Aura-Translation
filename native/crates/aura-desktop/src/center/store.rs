@@ -387,6 +387,14 @@ impl Book {
         Ok(())
     }
     fn advance_revision(&mut self) -> Option<&'static str> {
+        // Persistent service snapshots only need the credential reference.
+        // Requests hydrate a fresh key after checking the destination.
+        {
+            let mut config = self.config.write().unwrap();
+            if config.api_key_storage == ApiKeyStorage::System {
+                config.api_key = String::new();
+            }
+        }
         if let Some(version) = self.matching_revision() {
             self.version = Some(version);
             None

@@ -34,6 +34,9 @@ fn mcp_approval_is_bound_to_the_command_arguments_and_environment() {
     next.recipe.args.pop();
     next.api_key.clear();
     assert!(!next.recipe.stdio_approval.as_ref().unwrap().matches(&next));
+    next.recipe.args = vec!["--first".into(), "two\nlines".into(), String::new()];
+    let (resaved, _) = request(&next).prepare(next.clone(), false).unwrap();
+    assert_eq!(resaved.recipe.args, next.recipe.args);
 }
 
 #[test]

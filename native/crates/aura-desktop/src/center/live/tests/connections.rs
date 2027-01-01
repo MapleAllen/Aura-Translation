@@ -124,6 +124,7 @@ fn save_and_remove_key_without_returning_it_to_the_form_or_disk() {
     s.ui.click("confirm");
     s.apply();
     assert!(s.ui.state.connection.is_none(), "{:?}", s.ui.state.notice);
+    assert!(s.service.config.api_key.is_empty());
     let mut loaded = AppConfig::load_with_issues().0;
     assert!(loaded.setup_completed);
     assert!(loaded.api_key.is_empty());

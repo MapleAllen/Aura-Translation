@@ -1,4 +1,4 @@
-//! Native development shell. Access to a foreground selection is opt-in.
+//! Windows desktop shell. Access to a foreground selection is opt-in.
 #![deny(unsafe_op_in_unsafe_fn)]
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
@@ -27,6 +27,12 @@ mod workload;
 
 use rune::{Tray, TrayEvent, TraySpec};
 use std::{sync::mpsc, thread, time::Duration};
+
+// Keep the development renderer and timing harness out of both release binaries.
+const PACKAGED: bool = cfg!(all(
+    not(test),
+    any(feature = "standalone-package", feature = "dsh-package")
+));
 
 #[derive(Default, Clone, Copy)]
 struct Preferences {
@@ -323,7 +329,7 @@ fn main() -> Result<(), String> {
         }
         return Err("Start explicitly with --listen or --editor.".into());
     };
-    if opts.fixture.is_some() || opts.editor_check {
+    if !PACKAGED && (opts.fixture.is_some() || opts.editor_check) {
         workload::init();
     }
     #[cfg(feature = "standalone-package")]

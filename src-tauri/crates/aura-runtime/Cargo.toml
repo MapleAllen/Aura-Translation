@@ -6,6 +6,10 @@ rust-version = "1.95"
 license = "MIT"
 publish = false
 
+[[example]]
+name = "verify_update"
+required-features = ["native-updates"]
+
 [features]
 default = []
 legacy = []
@@ -28,12 +32,12 @@ tokio = { version = "1", features = ["macros","rt","sync","time","net","io-util"
 reqwest = { version = "0.13.3", default-features = false, features = ["json","stream","socks","native-tls","system-proxy","http2"] }
 futures-util = "0.3"
 native-tls = "0.2"
+minisign-verify = { version = "0.2.5", optional = true }
 
 [dev-dependencies]
 wiremock = "0.6"
 
 [target.'cfg(windows)'.dependencies]
-minisign-verify = { version = "0.2.5", optional = true }
 winreg = "0.55"
 keyring = { version = "3.6.3", optional = true, default-features = false, features = ["windows-native"] }
 windows = { version = "0.62", features = ["Win32_Foundation","Win32_Storage_FileSystem","Win32_Security","Win32_Storage_Packaging_Appx","Win32_System_Com","Win32_System_SystemInformation","Win32_System_Threading","Win32_System_Variant","Win32_System_LibraryLoader","Win32_System_DataExchange","Win32_UI_Accessibility","Win32_UI_Controls","Win32_UI_Input_Ime","Win32_UI_Input_KeyboardAndMouse","Win32_UI_WindowsAndMessaging","Win32_UI_Shell"] }

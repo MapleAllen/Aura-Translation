@@ -58,7 +58,7 @@ jobs:
       - run: cargo test --locked --workspace --lib --manifest-path src-tauri/Cargo.toml
       - run: cargo test --locked -p aura-runtime --features native-updates --manifest-path src-tauri/Cargo.toml
       - run: cargo test --locked --lib --features guest-trial --manifest-path src-tauri/Cargo.toml guest_
-      - run: cargo build --locked --example verify_update --manifest-path src-tauri/Cargo.toml
+      - run: cargo build --locked -p aura-runtime --features native-updates --example verify_update --manifest-path src-tauri/Cargo.toml
       - run: ./scripts/test-updater.ps1
       - run: rustup toolchain install 1.99.1 --profile minimal
       - name: Native Windows adapter and isolated companion

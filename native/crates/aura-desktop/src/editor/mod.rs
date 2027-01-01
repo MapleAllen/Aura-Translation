@@ -205,7 +205,7 @@ pub struct Editor {
 
 pub fn application(seed: Seed, opts: crate::Options, send: Sender<Event>) -> App<Editor> {
     // The old two-pane view is only available to the explicit Stage 3 tools.
-    let compact = !opts.editor || opts.input;
+    let compact = crate::PACKAGED || !opts.editor || opts.input;
     let mut spec = if compact {
         AppSpec::without_init("Aura Translation · Input", input::INITIAL, input::render)
     } else {
@@ -246,7 +246,7 @@ pub fn application(seed: Seed, opts: crate::Options, send: Sender<Event>) -> App
             }
         })
     });
-    if opts.editor_check {
+    if !crate::PACKAGED && opts.editor_check {
         app = benchmark::observe(app);
     }
     app
@@ -471,7 +471,7 @@ impl Editor {
         self.epoch += 1;
         self.next_id = 0;
         self.page = Page::Edit;
-        self.history.clear();
+        self.history = Vec::new();
         self.query = TextEdit::default();
         self.status_filter = None;
         self.pair_filter = None;

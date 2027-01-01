@@ -231,7 +231,13 @@ impl Submission {
             if v.args.contains('\0') || v.args.len() > 32000 {
                 return Err("请检查 MCP 启动参数。");
             }
-            next.recipe.args = v.args.lines().map(str::to_owned).collect();
+            // Preserve exact argument boundaries on an unrelated save (an
+            // existing argument can contain a newline or be an empty string).
+            next.recipe.args = if same {
+                old.recipe.args.clone()
+            } else {
+                v.args.lines().map(str::to_owned).collect()
+            };
             next.recipe.env_name = v.env;
         }
         if self.key.chars().any(char::is_control) {

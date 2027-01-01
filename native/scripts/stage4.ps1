@@ -1,7 +1,7 @@
 #Requires -Version 7.2
 [CmdletBinding()]
 param(
-    [ValidateSet('Test','Manual','Profiles','Manage','Input')][string]$Step='Manual',
+    [ValidateSet('Test','Manual','Profiles','Manage','Input','Capture')][string]$Step='Manual',
     [ValidateSet('Dark','Light','System')][string]$Theme='Dark',
     [ValidateSet('zh-CN','en')][string]$Language='zh-CN'
 )
@@ -27,11 +27,13 @@ try {
         if($LASTEXITCODE -or !(Select-String "$dir/tests.log" -Pattern 'center::tests::.* \.\.\. ok')){throw 'Native tests failed'}
         return
     }
-    Write-Host '[1/2] 正在构建 Aura。首次 Release 链接可能需要几分钟。'
-    cargo +1.99.1 build --release @app 2>&1 | Tee-Object "$dir/build.log" | ForEach-Object {Write-Host "$_"}
+    Write-Host '[1/2] 正在构建 Aura。首次链接可能需要几分钟。'
+    $profile='debug'
+    if($Step -ne 'Capture'){$app+='--release';$profile='release'}
+    cargo +1.99.1 build @app 2>&1 | Tee-Object "$dir/build.log" | ForEach-Object {Write-Host "$_"}
     if($LASTEXITCODE){throw 'Center build failed'}
     $exe=Join-Path $dir 'aura-desktop.exe'
-    Copy-Item "target/$target/release/aura-desktop.exe" $exe
+    Copy-Item "target/$target/$profile/aura-desktop.exe" $exe
     $dll=& dumpbin.exe /nologo /dependents $exe
     if($LASTEXITCODE -or !$dll -or ($dll -match '(VCRUNTIME\d+|WebView2Loader).*\.dll')){throw 'Unexpected runtime dependency'}
     $dll | Set-Content "$dir/dependents.txt"
@@ -87,6 +89,10 @@ try {
             throw '管理中心未能正常启动。'
         }
         $drain=$child.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+        if($Step -eq 'Capture'){
+            & "$PSScriptRoot/capture-preview.ps1" -Child $child -Directory $dir
+            return
+        }
         if($Step -in 'Profiles','Manage'){
             Write-Host "管理中心已就绪（PID $($child.Id)）。Ctrl+2 方案与术语库，Ctrl+3 应用管理。Ctrl+N 新建，Ctrl+S 保存。"
             Write-Host '方案名称、提示词、术语及应用规则路径以明文保存。应用页点刷新才识别当前可见应用。'
@@ -104,6 +110,7 @@ try {
         $null=$drain.GetAwaiter().GetResult()
         if($child.ExitCode){throw "管理窗口异常退出（$($child.ExitCode)）。"}
     } finally {
+        if($Step -eq 'Capture' -and !$child.HasExited){$child.Kill();$child.WaitForExit()}
         $child.Dispose()
     }
 } finally {

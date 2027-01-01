@@ -129,8 +129,13 @@ impl Service {
             settings
         };
         let mut config = config;
-        let mut history =
-            (!ephemeral && !opts.manage).then(|| TranslationHistoryStore::load_with_issues().0);
+        // Enforce retention at startup without keeping a second copy of every
+        // source and translation while the app is in the tray.
+        if !ephemeral && !opts.manage && config.desktop.records(false) {
+            let (mut store, _) = TranslationHistoryStore::load_with_issues();
+            let _ = store.set_policy(&config.desktop);
+        }
+        let mut history = None;
         if opts.editor && !opts.input && opts.port.is_some() {
             config.desktop.history = "manual".into();
             history = Some(TranslationHistoryStore::in_memory());
@@ -452,7 +457,7 @@ impl Service {
                 let Some(store) = &mut self.history else {
                     return false;
                 };
-                return store.set_policy(&self.config.desktop).is_err()
+                let failed = store.set_policy(&self.config.desktop).is_err()
                     || store
                         .record_success(
                             &q.text,
@@ -463,6 +468,8 @@ impl Service {
                             done.usage.clone(),
                         )
                         .is_err();
+                self.release_history();
+                return failed;
             }
         }
         false
@@ -474,7 +481,7 @@ impl Service {
         editor::Seed {
             choices: self.choices(),
             active: self.config.active_profile_id.clone(),
-            placement: persistent
+            placement: (persistent && !crate::PACKAGED)
                 .then(aura_runtime::editor::load_placement)
                 .flatten(),
             pinned: self.config.window_pinned,
@@ -489,8 +496,11 @@ impl Service {
     }
     pub fn choices(&self) -> Vec<editor::Choice> {
         let mut choices = vec![];
+        let mut c = self.config.clone();
         for profile in &self.profiles.profiles {
-            let mut c = self.config.clone();
+            if crate::PACKAGED && profile.id != self.config.active_profile_id {
+                continue;
+            }
             profile.apply_to_config(&mut c);
             choices.push(editor::Choice::new(&c, profile.name.clone()));
         }
@@ -607,7 +617,9 @@ impl Service {
         if replay.is_some() {
             self.refresh_history();
         }
-        let intent = self.editor_intent(draft, &approved, replay.as_ref())?;
+        let intent = self.editor_intent(draft, &approved, replay.as_ref());
+        self.release_history();
+        let intent = intent?;
         let live = Arc::new(AtomicBool::new(true));
         let allowed = live.clone();
         let version = self.version.clone();
@@ -693,6 +705,47 @@ mod tests {
             stdio: false,
             version: None,
         }
+    }
+
+    #[test]
+    fn tray_does_not_retain_the_persistent_history_after_startup_or_replay() {
+        let (config, _, server) = aura_runtime::fixture::local();
+        config.save().unwrap();
+        let mut opts = Options::parse(["--listen".to_string()].into_iter()).unwrap();
+        let (mut service, _) = Service::load(
+            &mut opts,
+            RuntimeScope::NativeDev,
+            Runtime::isolated().unwrap(),
+        )
+        .unwrap();
+        assert!(service.history.is_none());
+        let (send, rx) = std::sync::mpsc::channel();
+        let draft = Draft {
+            profile: "default".into(),
+            source: "auto".into(),
+            target: "Chinese".into(),
+            text: aura_runtime::fixture::SOURCE.into(),
+        };
+        let route = ReplayDestination::from_config(&config);
+        service.manual(1, draft, &route, send).unwrap();
+        loop {
+            if let Event::Complete(1, done) =
+                rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()
+            {
+                assert_eq!(
+                    done.as_ref().unwrap().translated_text,
+                    aura_runtime::fixture::OUTPUT
+                );
+                assert!(!service.finish(1, &done));
+                break;
+            }
+        }
+        server.join().unwrap();
+        assert!(service.history.is_none());
+        assert_eq!(
+            TranslationHistoryStore::load_with_issues().0.list().len(),
+            1
+        );
     }
 
     #[test]

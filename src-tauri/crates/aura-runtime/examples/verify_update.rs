@@ -24,11 +24,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let key = PublicKey::decode(&decode(&fs::read_to_string(pubkey)?)?)?;
     let signature = Signature::decode(&decode(&fs::read_to_string(sig)?)?)?;
     key.verify(&bytes, &signature, true)?;
-    let bound = signature
+    let mut versions = signature
         .trusted_comment()
         .split('\t')
-        .find_map(|v| v.strip_prefix("version:"));
-    if bound != Some(version.as_str()) {
+        .filter_map(|v| v.strip_prefix("version:"));
+    if versions.next() != Some(version.as_str()) || versions.next().is_some() {
         return Err("signature has no matching release version".into());
     }
     *bytes.first_mut().ok_or("empty installer")? ^= 1;

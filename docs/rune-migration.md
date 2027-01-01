@@ -1,19 +1,21 @@
 # Aura 桌面端迁移到 Rust + Rune
 
-**当前：Stage 4F DSH 宿主与组包，待手工验收。** 已接入 [Rune 插件构建](#4f-dsh-宿主与组包)。公开索引仍指向旧版，未发布新包。可用 [4E 本机试用](#4e-统一译文浮窗和轻量手动输入)单独检查输入与译文切换。输入法和读屏体验仍需实机确认。独立版继续维护 Tauri 版本。
+**当前：Windows 独立版和 DSH 组件已切换到 Rune。** 参见[独立版使用指南](windows-guide.md)、[插件试用](#4f-dsh-宿主与组包)和[隔离升级演练](windows-ga-verification.md#rune-独立版升级演练)。公开索引仍指向旧版，未发布新包。正式签名、原始发布客户端升级、ARM64 真机、无 WebView2 的干净系统、混合 DPI、双显卡、输入法和读屏体验仍需独立验收。
 
 在仓库根目录用 PowerShell 7 运行 `./native/scripts/stage4.ps1 -Step Manage`，打开[本机开发版管理窗口](#4d-1-本机历史与隐私设置)。只用方案和应用两页且不读取历史时使用 `-Step Profiles`。只想查看五页示例、不保存更改时使用 `-Step Manual`。
+
+运行 `./native/scripts/stage4.ps1 -Step Capture -Theme Dark -Language zh-CN` 可保存五页示例窗口截图，英文浅色使用 `-Theme Light -Language en`。截图只取新建预览进程的客户区，放在 `artifacts/rune-stage4/Capture-*`，不会覆盖首页图片。
 
 ## 架构边界与隔离
 
 | 归属 | 决策 |
 | --- | --- |
 | 桌面入口 | `native/` 与 `src-tauri/` 各有 Cargo 工作区、工具链、`Cargo.lock` 和构建目录。Rune 与 Tauri 各自管理主线程和窗口，不互相链接。每次只允许一个入口接管真实划词、快捷键和写入。 |
-| 共享逻辑 | [aura-core](../src-tauri/crates/aura-core/src/lib.rs) 只用标准库，无 I/O。Stage 2 在 `src-tauri/crates/aura-runtime` 按需抽取服务，Rune 通过路径依赖引用，同步[旧版签名暂存清单](../scripts/windows-signing.ps1)。 |
+| 共享逻辑 | [aura-core](../src-tauri/crates/aura-core/src/lib.rs) 只用标准库，无 I/O。Rune 通过路径依赖复用 `src-tauri/crates/aura-runtime`，两个工作区分别锁定依赖。 |
 | 公共接口 | 只暴露标准库类型、Aura 数据与错误、[TranslationEventSink](../src-tauri/crates/aura-runtime/src/translate.rs) 等自有 trait。窗口句柄留在平台适配层。禁止将 Tauri、Rune、`windows`、Tokio、reqwest 类型跨工作区传递。 |
 | 异步执行 | 默认由 `aura-runtime` 在每个进程中用一条专用线程驱动一个 Tokio 单线程运行时，阻塞工作限并发。壳层提交命令、接收事件，不注入执行器。退出时停止接单、取消请求、清理 MCP 子进程、限时收尾并显式关闭运行时。 |
 | 数据隔离 | 首次读写前显式指定 [RuntimeScope](../src-tauri/crates/aura-runtime/src/scope.rs)，禁止根据管道连接或 `ready` 时序推断。开发版使用 `aura-translation-native-dev` 或 `aura-translation-dsh-native-dev`；DSH Rune 预览包使用 `aura-translation-dsh-rune`。目录不可用则停止，禁止回落到其他路径。 |
-| 防误写 | 配置、方案、历史、日志、恢复、缓存、凭据服务名、单实例与通知身份均隔离，禁写正式启动项。兼容测试仅显式加载隔离副本和测试凭据，拒绝指向正式目录的路径或联接。正式接管前确保旧进程退出。 |
+| 防误写 | 独立发行版承接旧数据及凭据。开发版和插件禁写正式启动项。兼容测试只加载隔离副本和测试凭据，拒绝指向正式目录的路径或联接。正式接管前确保旧进程退出。 |
 
 ## Rune 特性与系统能力
 
@@ -283,7 +285,7 @@ Ctrl+1 至 Ctrl+5 依次打开概览、方案、应用、历史和设置。右�
 | 子项 | 约束与验收 |
 | --- | --- |
 | 6a 自维护 NSIS | 完整 `.nsi` 替代 `tauri bundle`，保留现有安装身份、每用户安装、目录、卸载项、启动项归属和禁止降级。沿用 [hooks.nsh](../src-tauri/installer/hooks.nsh) 的数据与凭据清理边界。升级保留数据，卸载仅经确认清理自有项。无 WebView2 可首次安装与翻译。 |
-| 6b 原生更新器 | 复用 [minisign-verify 验证逻辑](../src-tauri/examples/verify_update.rs) 与[代理路由及退出授权](../src-tauri/src/updates.rs)。固定可信源、架构、版本化 URL 和签名版本绑定。取消、代理失效、签名错误或拒绝退出均不安装。 |
+| 6b 原生更新器 | [更新器](../src-tauri/crates/aura-runtime/src/updates.rs) 和[离线验签工具](../src-tauri/crates/aura-runtime/examples/verify_update.rs) 均由共享运行库构建。固定可信源、架构、版本化 URL 和签名版本绑定。取消、代理失效、签名错误或拒绝退出均不安装。 |
 | 6c 签名发布与跨代升级 | 同步替换 [windows-signing](../scripts/windows-signing.ps1) 和 [SignPath](../scripts/signpath.ps1) 的 `UNK → NSS` 假设。核对安装包内 EXE 与已批准签名程序逐字节一致。分别验证 Authenticode、时间戳与[更新签名及清单](../scripts/windows-updates.ps1)，兼容期可保留 CI 签名 CLI。 |
 
 **两跳升级分别验收**。在隔离环境记录自动检查、下载验签、安装、重启后的版本与数据。单独手动覆盖安装不算通过。
@@ -293,7 +295,9 @@ Ctrl+1 至 Ctrl+5 依次打开概览、方案、应用、历史和设置。右�
 
 ## Stage 7 · 旧架构清理
 
-待所有仍受支持的目标完成替代、两跳升级和回退验证，再清理旧 UI、Tauri、WebView2 检测及构建依赖，更新安装说明、截图工具和 CI。保留尚未迁移的 macOS、Linux 路径。便携单 EXE 另按实际动态依赖决定。
+Windows 发行构建直接编译 Rune，移除原 Tauri 打包回调、主程序标记改写和 WebView2 引导。`standalone-package` 和 `dsh-package` 固定使用紧凑输入界面。桌面服务完成保留策略检查、重译校验及记录写入后释放历史副本，系统凭据在请求经过目的地校验后按需读取。原双栏编辑器、性能测试入口保留在开发工具中。
+
+macOS、Linux 仍需旧界面和 Tauri 工作区。共享库、跨平台回归测试和更新签名工具继续保留，待这些用户均有替代路径后再删除。Windows 独立版 ARM64 为交叉构建；实际运行与升级演练均在 x64 上执行。
 
 ## 性能判定
 

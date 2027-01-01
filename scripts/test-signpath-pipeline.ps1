@@ -1,6 +1,6 @@
 #Requires -Version 7.2
 # Run after the two unsigned builds
-# and cargo build --locked --example verify_update. No production key, remote
+# and cargo build --locked -p aura-runtime --features native-updates --example verify_update. No production key, remote
 # signing service, root-store import, tag, installation or published output.
 [CmdletBinding()]
 param([string]$Schema, [string]$ApplicationBatch)
