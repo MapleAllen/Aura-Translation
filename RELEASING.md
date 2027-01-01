@@ -58,7 +58,7 @@ The workflow compares the complete subject with ordinal case-insensitive equalit
 Use a clean Windows checkout, PowerShell 7.4 or later, Node.js 24, npm, stable Rust for the shared workspace, Rust 1.99.1 for Rune, the Windows SDK with SignTool, MSVC x64 and ARM64 build tools and [7-Zip](https://www.7-zip.org/download.html). Start with no signing credentials in the shell. The build downloads NSIS 3.13 into `artifacts/tools` and checks its pinned archive digest.
 
 ```powershell
-rustup toolchain install 1.99.1 --profile minimal --target x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
+rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
 npm ci
 npm run version:check
 node --test scripts/*.test.mjs
@@ -66,13 +66,13 @@ npm run check
 npm test
 npm run build
 node scripts/check-trial-bundle.mjs
-cargo fmt --check --manifest-path src-tauri/Cargo.toml
-cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
+cargo fmt --all --check --manifest-path src-tauri/Cargo.toml
+cargo clippy --locked --workspace --all-targets --features guest-trial --manifest-path src-tauri/Cargo.toml -- -D warnings
+cargo clippy --locked --workspace --all-targets --no-default-features --features dsh-companion --manifest-path src-tauri/Cargo.toml -- -D warnings
+cargo clippy --locked -p aura-runtime --all-targets --features native-updates --manifest-path src-tauri/Cargo.toml -- -D warnings
 cargo test --locked --manifest-path src-tauri/Cargo.toml -p aura-runtime --features native-updates
-Push-Location native
-cargo +1.99.1 test --locked -p aura-desktop --features standalone-package --target x86_64-pc-windows-msvc
-Pop-Location
-cargo test --locked --lib --manifest-path src-tauri/Cargo.toml
+./native/scripts/check.ps1 -Product Standalone
+cargo test --locked --workspace --lib --manifest-path src-tauri/Cargo.toml
 cargo test --locked --lib --manifest-path src-tauri/Cargo.toml --features guest-trial guest_
 cargo build --locked -p aura-runtime --features native-updates --example verify_update --manifest-path src-tauri/Cargo.toml
 ./scripts/test-updater.ps1

@@ -2,16 +2,17 @@
 
 独立版和插件都从 `main` 开发。短期分支经 PR 审核和对应的 CI 后合入，合并后自动删除。Windows 使用[版本发布页](../RELEASING.md)，DSH 使用[固定提交的 Git 包或精确版本的 npm 包](dsh-distribution.md)。
 
-仓库根目录是 npm 工作区。`src-tauri/` 和 `native/` 分别管理 Cargo 工作区、工具链、锁文件和构建目录。已发布的桌面应用仍使用根目录的 `package.json`、`ui/` 和 `src-tauri/`。Windows 版本校验、安装器暂存与签名沿用 `src-tauri/target` 路径。
+仓库根目录是 npm 工作区。`src-tauri/` 和 `native/` 是独立的 Cargo 工作区，各自维护 `Cargo.lock` 和 `target/`。前者包含共享库与 Tauri 入口，后者构建 Windows Rune 桌面程序。[版本检查](../scripts/version.mjs)核对根目录 npm 元数据、Tauri 配置和 Rust 应用版本。Windows 安装器暂存到 `artifacts/windows/`，离线验签工具由共享库构建到 `src-tauri/target/debug/examples/`。
 
 | 位置 | 责任 |
 | --- | --- |
 | `src-tauri/crates/aura-core` | 根据文本选择目标语言，检查语言对和术语冲突，生成翻译与词典指令。只使用 Rust 标准库。 |
 | `packages/translation-core` | 语言列表和标签、语言比较、编辑术语库时的即时校验。只返回数据和错误类别。 |
 | `packages/host-sdk` | 启动随包提供的 Windows 组件、筛选环境变量、维护管道和请求生命周期。 |
-| `src-tauri/crates/aura-runtime` | 两个壳共用的翻译引擎、执行器、请求注册、配置与凭据、历史、Win32 取词和事件监听。`standalone` 包含 MCP，`dsh` 包含协议 v2 和固定宿主路由。 |
-| `src-tauri/src` | Tauri 窗口、IPC、触发和授权、通知、更新及 WebView2 可用性检查。 |
-| `native/crates/aura-desktop` | DSH 预览版和 Windows 独立开发版的 Rune 事件循环、CPU 浮层、选区会话、托盘、快捷键与剪贴板授权。`center/` 实现五页管理中心。 |
+| `src-tauri/crates/aura-runtime` | 共享翻译引擎、[响应解析](../src-tauri/crates/aura-runtime/src/translate/response.rs)、请求注册与取消、配置与凭据、历史和 Win32 取词。`standalone` 包含 MCP，`native-updates` 启用原生更新器，`dsh` 包含协议 v2 和固定宿主路由。 |
+| `src-tauri/src` | macOS、Linux 和旧版 Windows 的 Tauri 窗口、IPC、触发和授权、通知、更新及 WebView2 可用性检查。 |
+| `native/crates/aura-desktop` | 两种 Windows 产品共用的 Rune 事件循环、CPU 渲染、托盘、快捷键与取词授权。`center/` 实现管理中心，`editor/` 处理手动输入，`overlay/` 显示译文。 |
+| `native/installer/` | Windows 独立版的每用户 NSIS 安装器，复用 `src-tauri/installer/hooks.nsh` 的启动项及数据清理规则。 |
 | `ui/` | Svelte 界面、交互、本地化和 Tauri 调用。 |
 | `plugins/` | 各宿主的插件入口、元数据和模型适配。插件版本独立于桌面版本。 |
 | `distribution/dsh/index.json` | DSH 的公开安装索引，只包含展示信息和版本定位，不存放可执行文件。 |
@@ -31,13 +32,15 @@
 
 ## 修改与验证
 
-Windows 独立版的分发入口继续使用 Tauri 和 Svelte。DSH 从 `0.1.0-preview.5` 起使用 [Rune 组件构建](dsh-development.md#本机构建)。两个工作区以本地路径依赖同一个 `aura-runtime`，由各自的窗口适配层提交请求并提供授权复核。详见 [Rune 迁移计划](rune-migration.md)。
+Windows 独立版从 `standalone-package` 构建，DSH 从 `0.1.0-preview.5` 起使用 [`dsh-package`](dsh-development.md#本机构建)。两种产品分别编译并复用同一套原生界面。`native/` 固定 Rust 1.99.1，按路径依赖兼容 Rust 1.95.0 的 `aura-runtime`。两个窗口入口通过 Aura 自有类型和事件接口调用运行库。见 [Rune 迁移说明](rune-migration.md#架构边界与隔离)。
 
-[管理中心预览](rune-migration.md#stage-4-管理中心与翻译浮窗)在独立版中通过 `--center-preview` 单独启动，所有交互使用内存示例。此入口在创建 `Service` 及注册任何桌面触发器之前分流。DSH 组件保留宿主握手要求，预览开关不授予账号权限。
+Rune 主线程处理界面交互，桌面线程串行处理[窗口命令](../native/crates/aura-desktop/src/desktop/commands.rs)和设置变更。[手动翻译与历史重译](../native/crates/aura-desktop/src/service/manual.rs)在提交请求前复核目标和权限。共享运行库执行网络请求和取消。安装版在打开配置前取得[单实例锁](../native/crates/aura-desktop/src/instance.rs)，与启用单实例插件的 Tauri 独立版互斥。`v0.4.0` 没有该锁，升级前须退出。
+
+独立开发版通过 `--center-preview` 打开[管理中心预览](rune-migration.md#stage-4-管理中心与翻译浮窗)，仅使用内存示例。此入口在创建 `Service` 及注册任何桌面触发器之前分流。发行版拒绝预览参数。DSH 组件启动前要求宿主握手。
 
 本地运行和各模块的测试命令见[贡献指南](../CONTRIBUTING.md#验证改动)。
 
-向 `src-tauri/` 工作区添加成员时，同步维护 `scripts/windows-signing.ps1` 的临时打包目录清单，确保 Cargo 能发现每个成员的清单和入口文件。仅在发布流程中制作安装器。
+修改共享依赖时检查两个工作区的锁文件。运行 [Windows 构建脚本](../scripts/build-windows.ps1)可生成未签名测试包。正式签名与发布受[签名政策](../CODE_SIGNING_POLICY.md)约束。
 
 ## 接入另一个宿主
 

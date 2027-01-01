@@ -19,7 +19,7 @@ Translate selected, copied or typed text on Windows using a local or remote serv
 
 ## Description
 
-Aura Translation is an MIT-licensed, local-first desktop translator. It lets people read translations beside selected text or edit the original and translation side by side. Users choose the translation provider and control automatic triggers, history and update checks. Settings and history stay on the device. Aura has no telemetry.
+Aura Translation is an MIT-licensed, local-first desktop translator. It displays translations next to selected text, accepts manual input and lets people compare saved originals and translations in history. Users choose the translation provider and control automatic triggers, history and update checks. Settings and history stay on the device. Aura has no telemetry.
 
 ## Reputation
 

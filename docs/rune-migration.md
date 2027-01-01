@@ -2,7 +2,7 @@
 
 **当前：Windows 独立版和 DSH 组件已切换到 Rune。** 参见[独立版使用指南](windows-guide.md)、[插件试用](#4f-dsh-宿主与组包)和[隔离升级演练](windows-ga-verification.md#rune-独立版升级演练)。公开索引仍指向旧版，未发布新包。正式签名、原始发布客户端升级、ARM64 真机、无 WebView2 的干净系统、混合 DPI、双显卡、输入法和读屏体验仍需独立验收。
 
-在仓库根目录用 PowerShell 7 运行 `./native/scripts/stage4.ps1 -Step Manage`，打开[本机开发版管理窗口](#4d-1-本机历史与隐私设置)。只用方案和应用两页且不读取历史时使用 `-Step Profiles`。只想查看五页示例、不保存更改时使用 `-Step Manual`。
+在仓库根目录用 PowerShell 7.2 或更高版本运行 `./native/scripts/stage4.ps1 -Step Manage`，打开[本机开发版管理窗口](#4d-精简管理中心)。只用方案和应用两页且不读取历史时使用 `-Step Profiles`。只想查看五页示例、不保存更改时使用 `-Step Manual`。四种开发与发行配置的检查入口见[贡献指南](../CONTRIBUTING.md#验证改动)。
 
 运行 `./native/scripts/stage4.ps1 -Step Capture -Theme Dark -Language zh-CN` 可保存五页示例窗口截图，英文浅色使用 `-Theme Light -Language en`。截图只取新建预览进程的客户区，放在 `artifacts/rune-stage4/Capture-*`，不会覆盖首页图片。
 
@@ -57,7 +57,7 @@
 
 | 阶段 | 交付与验收 |
 | --- | --- |
-| Stage 1 · 原生划词图标与浮窗 | 显式启动后[读取真实选区](../src-tauri/src/selection.rs)，仅用可控延迟的固定中英文流。还原图标、明暗主题、固定、复制与关闭。旧分片不得覆盖新选区，关闭后可再次唤起。Rust 与 Svelte 共用 [en.json](../ui/lib/locales/en.json) 和消息测试样例。 |
+| Stage 1 · 原生划词图标与浮窗 | 显式启动后[读取真实选区](../src-tauri/crates/aura-runtime/src/selection/win32.rs)，仅用可控延迟的固定中英文流。还原图标、明暗主题、固定、复制与关闭。旧分片不得覆盖新选区，关闭后可再次唤起。Rust 与 Svelte 共用 [en.json](../ui/lib/locales/en.json) 和消息测试样例。 |
 | Stage 2 · 共享运行时与桌面服务 | 抽取 `aura-runtime`，接通托盘、快捷键、剪贴板、按应用规则和模拟宿主。纳入 [MCP HTTP/stdio](../src-tauri/crates/aura-runtime/src/mcp.rs) 与 [Job Object 清理](../src-tauri/crates/aura-runtime/src/mcp_job.rs)，DSH 排除独立服务执行路径。验收流式增量、用量、重试、撤权、取消及宿主断开。 |
 | Stage 3 · 双语编辑与历史 | 重建 `TranslationWindowView`、`TranslationPopup`、语言选择、历史列表与回放确认。保留草稿、原方案及 MCP 绑定校验。验证 IME、键盘与屏幕阅读器、重译和回放不重复发送。 |
 | Stage 4 · DSH 管理中心与翻译浮窗 | [按 4A–4F 分步交付](#交付顺序)。覆盖账号授权与计费、触发、应用、方案术语、历史隐私、译文浮窗及手动输入。调整[构建](../scripts/dsh/build.ps1)、[组包](../scripts/dsh/package.mjs)与 [CI](../.github/workflows/dsh.yml)。保留 `aura-dsh.exe`、架构选择和完整性校验。在无 WebView2 环境验证组件，另用真实 DSH 验证启停、翻译、取消。 |
@@ -203,9 +203,9 @@ Ctrl+1 至 Ctrl+5 依次打开概览、方案、应用、历史和设置。右�
 
 | 入口 | 行为 |
 | --- | --- |
-| 独立版 `--manage`（上面的 `Manage` 命令） | 默认进入概览，使用 `%APPDATA%\aura-translation-native-dev` 和独立版单实例锁。关闭窗口即退出。只允许手动重译到本机服务，保存触发偏好但不监听桌面、不注册全局快捷键。 |
-| 独立版 `--listen` | 按 Stage 2 的自配服务方式启动。从托盘打开管理中心或手动输入，暂停、恢复或退出。管理窗口关闭后仍在托盘运行。联网需同时满足 `--allow-remote` 及配置授权，stdio 还须 `--approve-stdio` 和匹配的执行授权。 |
-| DSH `--aura-companion` | 由宿主完成 v2 握手，使用 `%APPDATA%\aura-translation-dsh-native-dev`。首次启动打开概览，授权后可从托盘重开。拒绝直接启动 `--manage`、`--profiles` 或 `--center-preview`。 |
+| 独立开发版 `--manage`（上面的 `Manage` 命令） | 默认进入概览，使用 `%APPDATA%\aura-translation-native-dev` 和开发版单实例锁。关闭窗口即退出。只允许本机翻译，保存触发偏好但不监听桌面、不注册全局快捷键。 |
+| 独立开发版 `--listen` | 按 Stage 2 的自配服务方式启动。从托盘打开管理中心或手动输入，暂停、恢复或退出。管理窗口关闭后仍在托盘运行。联网需同时满足 `--allow-remote` 及配置授权，stdio 还须 `--approve-stdio` 和匹配的执行授权。 |
+| DSH `--aura-companion` | 由宿主完成 v2 握手。`dsh-companion` 使用 `%APPDATA%\aura-translation-dsh-native-dev`，`dsh-package` 使用 `%APPDATA%\aura-translation-dsh-rune`。首次启动打开概览，授权后可从托盘重开。拒绝直接启动 `--manage`、`--profiles` 或 `--center-preview`。 |
 | `-Step Manual` / `-Step Profiles` | 分别保留五页内存示例和两页持久化工具。两个入口均不会提交翻译。 |
 
 **账号。** DSH 默认关闭账号翻译。点概览的「允许账号翻译」可查看接收方、发送内容和余额扣费说明。取消不探测、不翻译。确认后由宿主检查账号可用性，探测不带原文。请求只使用 DeepSeek Harness 的 DeepSeek Flash；账号凭据由宿主管理。设置 → 隐私与安全 → 账号翻译可立即撤销，停止相关请求和自动触发。重新开启需再次确认。授权后仍须单独开启划词或复制后翻译。
@@ -275,6 +275,8 @@ Ctrl+1 至 Ctrl+5 依次打开概览、方案、应用、历史和设置。右�
 `standalone-package` 是 Windows 独立发行特性。双击或 `--settings` 打开管理中心，`--translate` 打开手动输入，`--login` 静默进托盘。重复启动只传递打开窗口的信号。发行版拒绝开发参数，按保存的本机策略、应用权限和逐条 MCP 授权运行。
 
 仅独立发行版使用 `%APPDATA%\aura-translation` 以及原有 `Aura Translation` 系统凭据账号。开发版和 DSH 保持隔离。沿用共享配置、方案与历史格式，缺少方案文件时先在内存建立当前方案。首次打开不会重写原配置。开机启动沿用当前用户的 Run 项并尊重 Windows 禁用状态。快捷键在「概览 → 快捷键翻译」和「设置 → 手动输入快捷键」分别录制，冲突时保留原值。
+
+[单实例保护](../native/crates/aura-desktop/src/instance.rs)在打开数据前先检查 Rune 产品锁。重复启动 Rune 只唤起窗口。独立发行版另持有 Tauri 单实例插件使用的会话互斥量 `com.aura.translation-sim`；旧入口占用时停止启动。`v0.4.0` 发布时还没有该插件。NSIS 在写入前等待原注册目录和所选目录的程序退出，超时停止安装。此检查无法阻止用户日后手动启动另存的 `v0.4.0` 副本。
 
 ## Stage 6 · 独立版发布链切换
 
