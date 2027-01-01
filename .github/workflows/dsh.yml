@@ -44,14 +44,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node --test scripts/dsh/*.test.mjs
-      - name: Test the shared host runtime and packaged Rune UI
-        run: |
-          rustup toolchain install 1.95.0 --profile minimal
-          if ($LASTEXITCODE) { throw 'Rust 1.95 installation failed.' }
-          cargo +1.95.0 test --locked --manifest-path src-tauri/Cargo.toml -p aura-runtime --lib --features dsh
-          if ($LASTEXITCODE) { throw 'Host runtime tests failed.' }
-          Set-Location native
-          cargo test --locked -p aura-desktop --target x86_64-pc-windows-msvc --no-default-features --features dsh-package
+      - run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Test the shared host runtime at its minimum Rust version
+        run: cargo +1.95.0 test --locked --manifest-path src-tauri/Cargo.toml -p aura-runtime --lib --features dsh
+      - run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
+      - name: Check Rune companion development and release features
+        run: ./native/scripts/check.ps1 -Product DSH
       - name: Exercise a first launch and SDK shutdown before merge
         if: github.event_name == 'pull_request'
         env:
