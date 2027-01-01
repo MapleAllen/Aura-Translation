@@ -41,8 +41,9 @@ fn main() {
             .replace("@VERSION@", version),
     )
     .unwrap();
-    // rc runs on the build host, including when targeting Windows ARM64.
-    let rc = find_msvc_tools::find_windows_sdk(&env::var("HOST").unwrap())
+    // find_windows_sdk expects a bare architecture. The build script and rc
+    // both run on the host even when cross-compiling for Windows ARM64.
+    let rc = find_msvc_tools::find_windows_sdk(env::consts::ARCH)
         .and_then(|sdk| sdk.path().map(|p| p.join("rc.exe")).find(|p| p.is_file()))
         .unwrap_or_else(|| "rc.exe".into());
     let res = resource.with_extension("res");
