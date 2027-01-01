@@ -8,7 +8,6 @@ use std::fs;
 #[cfg(windows)]
 use std::path::{Path, PathBuf};
 use std::{
-    io,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -60,13 +59,14 @@ fn admit_frontend_error(last: &Mutex<Option<Instant>>, now: Instant) -> bool {
 
 // Inspect typed errors only. Never format a URL, OS error, header, certificate
 // or message. TLS can be nested inside an io::Error from the connector.
+#[cfg(any(windows, feature = "guest-trial", test))]
 fn is_tls_error(error: &(dyn std::error::Error + 'static)) -> bool {
     let mut cause = Some(error);
     while let Some(current) = cause {
         if current.is::<native_tls::Error>() {
             return true;
         }
-        if let Some(io) = current.downcast_ref::<io::Error>() {
+        if let Some(io) = current.downcast_ref::<std::io::Error>() {
             if let Some(inner) = io.get_ref() {
                 cause = Some(inner);
                 continue;
@@ -77,6 +77,7 @@ fn is_tls_error(error: &(dyn std::error::Error + 'static)) -> bool {
     false
 }
 
+#[cfg(any(windows, feature = "guest-trial", test))]
 pub(crate) fn transport_code(
     error: &reqwest::Error,
     route: Option<&crate::network::Route>,

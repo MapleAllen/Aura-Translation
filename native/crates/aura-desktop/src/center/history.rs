@@ -419,6 +419,7 @@ fn stamp(ms: u64) -> String {
 pub(super) fn body(s: &Center, p: &Style) -> El {
     let r = &s.recent;
     let mut page = col()
+        .key("history-page")
         .w_full()
         .grow(1.)
         .min_h(0.)
@@ -426,32 +427,42 @@ pub(super) fn body(s: &Center, p: &Style) -> El {
         .child(line(p));
     if let Some((msg, error)) = s.notice {
         page = page.child(
-            row().w_full().px(p.inset).py(6.).child(
-                label(
-                    s.tr(msg),
-                    13.,
-                    500.,
-                    if error { p.warning } else { p.accent },
-                )
-                .role(if error { "alert" } else { "status" })
+            row()
+                .key("history-notice")
                 .w_full()
-                .wrap(),
-            ),
+                .px(p.inset)
+                .py(6.)
+                .child(
+                    label(
+                        s.tr(msg),
+                        13.,
+                        500.,
+                        if error { p.warning } else { p.accent },
+                    )
+                    .role(if error { "alert" } else { "status" })
+                    .w_full()
+                    .wrap(),
+                ),
         );
     }
     if let Some(backup) = &r.view.backup {
         page = page.child(
-            row().w_full().px(p.inset).py(6.).child(
-                label(
-                    s.tr("已恢复，原文件已备份到数据目录中的 {0}。")
-                        .replace("{0}", backup),
-                    13.,
-                    450.,
-                    p.accent,
-                )
+            row()
+                .key("history-backup")
                 .w_full()
-                .wrap(),
-            ),
+                .px(p.inset)
+                .py(6.)
+                .child(
+                    label(
+                        s.tr("已恢复，原文件已备份到数据目录中的 {0}。")
+                            .replace("{0}", backup),
+                        13.,
+                        450.,
+                        p.accent,
+                    )
+                    .w_full()
+                    .wrap(),
+                ),
         );
     }
     let mut entries = scroll("history-index").gap(4.);
@@ -506,6 +517,7 @@ pub(super) fn body(s: &Center, p: &Style) -> El {
     }
     let content = if let Some(v) = selected {
         row()
+            .key("history-records")
             .w_full()
             .grow(1.)
             .min_h(0.)
@@ -521,13 +533,13 @@ pub(super) fn body(s: &Center, p: &Style) -> El {
         } else {
             "没有符合当前筛选条件的历史记录。"
         };
-        let mut empty =
-            col()
-                .w_full()
-                .grow(1.)
-                .center()
-                .gap(14.)
-                .child(label(s.tr(message), 14., 450., p.dim));
+        let mut empty = col()
+            .key("history-empty")
+            .w_full()
+            .grow(1.)
+            .center()
+            .gap(14.)
+            .child(label(s.tr(message), 14., 450., p.dim));
         if r.view.repairable {
             empty = empty.child(button(
                 p,

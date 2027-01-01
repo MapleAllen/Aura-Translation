@@ -28,7 +28,9 @@ enum Operation {
     Apply(Change),
     Replay(usize, bool, RegisteredTranslation, CancelSignal),
     Copy(String),
-    Closed,
+    Closed {
+        failed: bool,
+    },
     Quit,
 }
 impl Message {
@@ -82,7 +84,7 @@ pub(crate) enum Effect {
     Copied,
     Settings,
     Appearance,
-    Closed,
+    Closed { failed: bool },
     Quit,
 }
 pub(crate) struct Link {
@@ -114,6 +116,7 @@ impl Link {
         state.local_session = !opts.remote && !state.settings.host;
         let center = build(state)
             .windowless()
+            .release_gpu_when_closed()
             .on_close(|s, _| {
                 #[cfg(feature = "standalone-package")]
                 s.update.cancel();
@@ -129,13 +132,12 @@ impl Link {
                 s.notice = None;
                 s.search = Default::default();
                 if let Source::Live(send) = &s.source {
-                    let _ = send.send(Message::event(Operation::Closed));
+                    let _ = send.send(Message::event(Operation::Closed { failed: false }));
                 }
             })
             .on_open_failed(|s, _, _| {
-                aura_runtime::diagnostics::record(aura_runtime::diagnostics::Code::Window);
                 if let Source::Live(send) = &s.source {
-                    let _ = send.send(Message::event(Operation::Closed));
+                    let _ = send.send(Message::event(Operation::Closed { failed: true }));
                 }
             });
         let (window, _) = app.window(rune::WindowSpec::from_app("management", center));
@@ -326,7 +328,7 @@ impl Link {
                 }
                 return Effect::None;
             }
-            Operation::Closed => return Effect::Closed,
+            Operation::Closed { failed } => return Effect::Closed { failed },
             Operation::Quit => return Effect::Quit,
             Operation::Apply(Change::History(archive::Action::Leave)) => {
                 self.book.forget_history();

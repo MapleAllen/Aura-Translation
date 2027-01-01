@@ -1,97 +1,28 @@
 //! Single owner for selection tickets, desktop permissions and request lifetime.
 mod commands;
+mod monitor;
+mod tray;
+pub use tray::menu;
 
 use crate::center::Link;
 use crate::editor;
-use crate::triggers::{self, Binding, Clipboard, KEYS, Shortcut};
+use crate::triggers::{self, Binding, Clipboard, Shortcut};
 use crate::workload::{self, mark};
 use crate::{
     Action, Event, Options,
     mock::{self, Stream},
     overlay::Windows,
-    selection::{self, Gestures, Input, Purpose, Reader, Reading},
+    selection::{self, Input, Purpose, Reader, Reading, Target},
     session::Session,
 };
-use aura_runtime::{
-    selection::win32,
-    windows_events::{Events, quiet},
-};
+use aura_runtime::{selection::win32, windows_events::quiet};
 use commands::Management;
-use rune::{Tray, TrayItem};
+use rune::Tray;
 use std::{
-    sync::mpsc::{Receiver, RecvTimeoutError, Sender},
+    sync::mpsc::{Receiver, Sender},
     thread,
     time::{Duration, Instant},
 };
-
-pub fn menu(options: Options) -> Vec<TrayItem> {
-    let p = options.prefs;
-    if options.fixture.is_some() || options.sdk_idle {
-        return vec![TrayItem::action("exit", p.text("退出"))];
-    }
-    if options.managed() {
-        let mut items = vec![TrayItem::action("center", p.text("管理中心"))];
-        if !options.manage {
-            items.push(TrayItem::action("editor", p.text("手动输入")));
-            items.push(TrayItem::action(
-                "pause",
-                p.text(if p.paused { "恢复" } else { "暂停" }),
-            ));
-            if p.conflict || p.input_conflict {
-                items.push(TrayItem::action("shortcut-conflict", p.text("快捷键冲突")));
-            }
-        }
-        items.extend([
-            TrayItem::Separator,
-            TrayItem::action("exit", p.text("退出")),
-        ]);
-        return items;
-    }
-    let mut items = vec![TrayItem::action(
-        "editor",
-        p.text(if options.editor && !options.input {
-            "翻译窗口"
-        } else {
-            "手动输入"
-        }),
-    )];
-    if !options.editor {
-        items.extend([
-            TrayItem::action("pause", p.text(if p.paused { "恢复" } else { "暂停" })),
-            TrayItem::check("clipboard", p.text("复制后翻译"), p.clipboard),
-            TrayItem::check(
-                "first",
-                format!("{} · {}", p.text("快捷键"), KEYS[0]),
-                p.shortcut == Some(0),
-            ),
-            TrayItem::check(
-                "second",
-                format!("{} · {}", p.text("快捷键"), KEYS[1]),
-                p.shortcut == Some(1),
-            ),
-            TrayItem::action("remove", p.text("移除快捷键")),
-        ]);
-    }
-    items.extend([
-        TrayItem::check("theme", p.text("深色"), p.dark),
-        TrayItem::action("lang", if p.english { "简体中文" } else { "English" }),
-        TrayItem::Separator,
-        TrayItem::action("exit", p.text("退出")),
-    ]);
-    if p.mock {
-        items.insert(1, TrayItem::check("long", p.text("长模拟译文"), p.long));
-    }
-    if p.conflict {
-        items.insert(1, TrayItem::action("retry-key", p.text("快捷键冲突")));
-    }
-    if p.display_failed {
-        items.insert(
-            1,
-            TrayItem::action("acknowledge", p.text("无法显示翻译窗口")),
-        );
-    }
-    items
-}
 
 struct Desktop {
     center: Option<Link>,
@@ -129,6 +60,20 @@ impl Desktop {
         }
     }
 
+    fn request_read(&mut self, id: u64, target: Target, purpose: Purpose) {
+        // The user may have changed the files between offering an icon and
+        // accepting it. Refreshes also need permission to sample again.
+        if !self.service.current()
+            || !self
+                .reader
+                .request(id, target, purpose, &self.service.config)
+        {
+            self.dismiss(false);
+            return;
+        }
+        self.checking = (purpose == Purpose::Refresh).then_some(id);
+    }
+
     fn input(&mut self, event: Input) {
         match event {
             Input::Outside => self.dismiss(false),
@@ -137,7 +82,6 @@ impl Desktop {
                 let prefs = &self.service.config.desktop;
                 let trigger = prefs.trigger(&target.source.id);
                 if trigger == "off"
-                    || !self.service.current()
                     || quiet()
                     || (trigger == "modifier" && !win32::modifier(&prefs.modifier))
                 {
@@ -145,12 +89,7 @@ impl Desktop {
                 }
                 let id = self.session.begin(target.clone());
                 self.immediate = (trigger != "icon").then_some(id);
-                if !self
-                    .reader
-                    .request(id, target, Purpose::Detect, &self.service.config)
-                {
-                    self.dismiss(false);
-                }
+                self.request_read(id, target, Purpose::Detect);
             }
         }
     }
@@ -245,13 +184,8 @@ impl Desktop {
             id == ticket.id && matches!(p, Purpose::Clipboard(_) | Purpose::Hotkey)
         }) {
             // Clipboard permission never grants UIA selection access.
-        } else if self.reader.request(
-            ticket.id,
-            ticket.target.clone(),
-            Purpose::Refresh,
-            &self.service.config,
-        ) {
-            self.checking = Some(ticket.id);
+        } else {
+            self.request_read(ticket.id, ticket.target.clone(), Purpose::Refresh);
         }
     }
 
@@ -273,87 +207,8 @@ impl Desktop {
         ) {
             self.dismiss(false);
             let id = self.session.begin(target.clone());
-            self.reader.request(
-                id,
-                target,
-                Purpose::Clipboard(sequence),
-                &self.service.config,
-            );
+            self.request_read(id, target, Purpose::Clipboard(sequence));
         }
-    }
-
-    fn shortcut(&mut self, key: &str) {
-        let p = &mut self.options.prefs;
-        p.conflict = self
-            .keys
-            .change(&self.windows.app, self.send.clone(), key)
-            .is_err();
-        if !p.conflict {
-            p.shortcut = KEYS.iter().position(|k| *k == key);
-        }
-        if let Some(center) = &self.center {
-            center.conflicts(*p);
-        }
-        self.tray.set_menu(menu(self.options));
-    }
-    fn sync_shortcuts(&mut self) {
-        let permitted = self.service.permitted();
-        let key = Binding::Input.saved(&self.service.config, permitted);
-        self.options.prefs.input_conflict = self
-            .input_key
-            .change(&self.windows.app, self.send.clone(), key)
-            .is_err();
-        let key = Binding::Selection
-            .saved(&self.service.config, permitted)
-            .to_owned();
-        self.shortcut(&key);
-    }
-
-    fn preference(&mut self, id: &str) {
-        if self.center.is_some() {
-            self.manage(Management::Tray(id));
-            return;
-        }
-        if self.options.editor && !matches!(id, "theme" | "dark" | "light" | "lang" | "acknowledge")
-        {
-            return;
-        }
-        let p = &mut self.options.prefs;
-        match id {
-            "theme" => {
-                p.system = false;
-                p.dark = !p.dark;
-            }
-            "dark" | "light" => {
-                p.system = false;
-                p.dark = id == "dark";
-            }
-            "lang" => p.english = !p.english,
-            "long" => p.long = !p.long,
-            "acknowledge" => p.display_failed = false,
-            "pause" => {
-                p.paused = !p.paused;
-                self.service.config.desktop.paused_until = if p.paused { u64::MAX } else { 0 };
-                self.clipboard.reset();
-            }
-            "clipboard" => {
-                p.clipboard = !p.clipboard;
-                self.service.config.aura_mode_enabled = p.clipboard;
-                self.dismiss(true);
-                self.clipboard.reset();
-                self.clipboard_changed(false);
-            }
-            "first" => return self.shortcut(KEYS[0]),
-            "second" => return self.shortcut(KEYS[1]),
-            "remove" => return self.shortcut(""),
-            "retry-key" => return self.shortcut(&self.service.config.hotkey.clone()),
-            _ => return,
-        }
-        if self.options.prefs.paused {
-            self.dismiss(true);
-        }
-        self.tray.set_menu(menu(self.options));
-        self.windows.preferences(self.options.prefs);
     }
 
     fn handle(&mut self, event: Event) -> bool {
@@ -377,10 +232,8 @@ impl Desktop {
             Event::Editor(cmd) => return self.editor(*cmd),
             Event::DisplayFailed(id) => {
                 if self.session.panel().is_some_and(|p| p.token == id) {
-                    aura_runtime::diagnostics::record(aura_runtime::diagnostics::Code::Window);
                     mark("error", id);
-                    self.options.prefs.display_failed = true;
-                    self.tray.set_menu(menu(self.options));
+                    self.display_failed();
                     self.dismiss(true);
                 }
             }
@@ -474,8 +327,7 @@ impl Desktop {
                 {
                     self.dismiss(false);
                     let id = self.session.begin(target.clone());
-                    self.reader
-                        .request(id, target, Purpose::Hotkey, &self.service.config);
+                    self.request_read(id, target, Purpose::Hotkey);
                 }
             }
             Event::Menu(id) if matches!(id.as_str(), "center" | "shortcut-conflict") => {
@@ -494,13 +346,7 @@ impl Desktop {
             Event::Accept(token) => {
                 if let Some(target) = self.session.accept(token) {
                     self.windows.clear_icon();
-                    self.checking = None;
-                    if !self
-                        .reader
-                        .request(token, target, Purpose::Confirm, &self.service.config)
-                    {
-                        self.dismiss(false);
-                    }
+                    self.request_read(token, target, Purpose::Confirm);
                 }
             }
             Event::Chunk(part) => {
@@ -680,106 +526,9 @@ pub fn run(
                 break;
             }
         }
-        let _ = desktop.service.runtime.shutdown();
-        desktop.windows.quit();
-        return;
+    } else {
+        monitor::listen(&mut desktop, events);
     }
-    let mut listener: Option<Events> = None;
-    let mut changes = 0;
-    desktop.sync_shortcuts();
-    let mut gestures = Gestures::default();
-    #[cfg(feature = "standalone-package")]
-    let mut next_check: Option<Instant> = None;
-    loop {
-        #[cfg(feature = "standalone-package")]
-        if !desktop.service.config.desktop.check_updates {
-            next_check = None;
-        } else if next_check.is_none_or(|when| Instant::now() >= when) {
-            next_check = Some(Instant::now() + Duration::from_secs(86400));
-            if let Some(center) = &desktop.center {
-                center.automatic_update();
-            }
-        }
-        if desktop.options.prefs.paused && !desktop.service.config.desktop.paused() {
-            // Expiry is already persisted as a timestamp; no disk write is needed.
-            desktop.options.prefs.paused = false;
-            desktop.tray.set_menu(menu(desktop.options));
-            desktop.windows.preferences(desktop.options.prefs);
-        }
-        let monitoring =
-            desktop.service.permitted() && !desktop.options.prefs.paused && !desktop.editor_open;
-        // A disabled clipboard trigger needs neither a Windows listener nor a
-        // foreground hook. Keep the explicit loopback listener test unchanged.
-        let observe = monitoring && (desktop.options.prefs.clipboard || options.port.is_some());
-        if observe && listener.is_none() {
-            let wake = desktop.send.clone();
-            let (started, initialized) = std::sync::mpsc::sync_channel(1);
-            let (events, _) = Events::start(move || {
-                let _ = started.try_send(());
-                let _ = wake.send(Event::Wake);
-            });
-            if initialized.recv_timeout(Duration::from_secs(2)).is_err() || !events.active() {
-                if options.port.is_some() {
-                    eprintln!("AURA_MANUAL_LISTENER_FAILED");
-                    break;
-                }
-                if let Some(center) = &desktop.center {
-                    center.clipboard_failed();
-                }
-            }
-            changes = events.changes();
-            listener = Some(events);
-            desktop.clipboard_changed(false);
-        } else if !observe && listener.take().is_some() {
-            desktop.clipboard.reset();
-        }
-        let period = if desktop.options.fixture.is_some() {
-            if let Some(panel) = desktop.session.loading(Instant::now()) {
-                desktop.windows.present(panel);
-            }
-            if desktop.session.panel().is_some() {
-                Duration::from_millis(40)
-            } else {
-                Duration::from_secs(1)
-            }
-        } else if !monitoring {
-            gestures = Gestures::default();
-            Duration::from_secs(if desktop.options.prefs.paused { 1 } else { 30 })
-        } else if !matches!(
-            desktop.service.config.desktop.selection.as_str(),
-            "icon" | "modifier" | "instant"
-        ) && !desktop.session.pending()
-            && desktop.session.panel().is_none()
-        {
-            gestures = Gestures::default();
-            Duration::from_secs(30)
-        } else {
-            if let Some(input) = gestures.sample(desktop.options.source_pid) {
-                desktop.input(input);
-            }
-            desktop.watch();
-            gestures.period(desktop.session.pending() || desktop.session.panel().is_some())
-        };
-        match events.recv_timeout(period) {
-            Ok(event) => {
-                if matches!(event, Event::Wake)
-                    && let Some(listener) = &listener
-                    && listener.active()
-                {
-                    let next = listener.changes();
-                    desktop.clipboard_changed(changes != next);
-                    changes = next;
-                }
-                if !desktop.handle(event) {
-                    break;
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(_) => break,
-        }
-    }
-    desktop.dismiss(true);
-    drop(listener);
     let _ = desktop.service.runtime.shutdown();
     desktop.windows.quit();
 }

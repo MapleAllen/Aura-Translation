@@ -142,50 +142,68 @@ impl Request {
     }
 }
 
-/// Each lane has one worker and one pending slot. Superseded requests lose
-/// permission to sample again even if a slow provider returns after cancellation.
+/// Manual input, disabled monitoring and a fresh tray session need no UIA
+/// thread. Allocate one worker and one pending slot at the first actual read.
 pub struct Reader {
+    events: Sender<Event>,
+    worker: Option<Worker>,
+    active: Option<Arc<AtomicBool>>,
+}
+
+struct Worker {
     wake: SyncSender<()>,
     pending: Arc<Mutex<Option<Request>>>,
-    active: Option<Arc<AtomicBool>>,
+}
+
+impl Worker {
+    fn start(events: Sender<Event>) -> std::io::Result<Self> {
+        let (wake, rx) = mpsc::sync_channel(1);
+        let pending = Arc::new(Mutex::new(None::<Request>));
+        let work = pending.clone();
+        thread::Builder::new()
+            .name("aura-reader".into())
+            .spawn(move || {
+                while rx.recv().is_ok() {
+                    let Some(req) = work.lock().unwrap().take() else {
+                        continue;
+                    };
+                    if req.stop.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    let text = req.read();
+                    if !req.stop.load(Ordering::Acquire)
+                        && events
+                            .send(Event::Read(Reading {
+                                id: req.id,
+                                purpose: req.purpose,
+                                text,
+                            }))
+                            .is_err()
+                    {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self { wake, pending })
+    }
 }
 
 impl Reader {
     pub fn new(events: Sender<Event>) -> Self {
-        let (wake, rx) = mpsc::sync_channel(1);
-        let pending = Arc::new(Mutex::new(None::<Request>));
-        let work = pending.clone();
-        thread::spawn(move || {
-            while rx.recv().is_ok() {
-                let Some(req) = work.lock().unwrap().take() else {
-                    continue;
-                };
-                if req.stop.load(Ordering::Acquire) {
-                    continue;
-                }
-                let text = req.read();
-                if !req.stop.load(Ordering::Acquire)
-                    && events
-                        .send(Event::Read(Reading {
-                            id: req.id,
-                            purpose: req.purpose,
-                            text,
-                        }))
-                        .is_err()
-                {
-                    break;
-                }
-            }
-        });
         Self {
-            wake,
-            pending,
+            events,
+            worker: None,
             active: None,
         }
     }
+    // Superseded requests lose permission to sample again even if a slow
+    // provider returns after cancellation.
     pub fn cancel(&mut self) {
         if let Some(flag) = self.active.take() {
-            flag.store(true, Ordering::Release)
+            flag.store(true, Ordering::Release);
+            if let Some(worker) = &self.worker {
+                worker.pending.lock().unwrap().take();
+            }
         }
     }
     pub fn request(
@@ -196,8 +214,16 @@ impl Reader {
         config: &aura_runtime::config::AppConfig,
     ) -> bool {
         self.cancel();
+        if self.worker.is_none() {
+            let Ok(worker) = Worker::start(self.events.clone()) else {
+                aura_runtime::diagnostics::record(aura_runtime::diagnostics::Code::Selection);
+                return false;
+            };
+            self.worker = Some(worker);
+        }
+        let worker = self.worker.as_ref().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
-        *self.pending.lock().unwrap() = Some(Request {
+        *worker.pending.lock().unwrap() = Some(Request {
             policy: if purpose == Purpose::Hotkey {
                 ReadPolicy::MANUAL
             } else {
@@ -209,7 +235,8 @@ impl Reader {
             stop: stop.clone(),
         });
         // An outstanding wake will pick up the newer request from the slot.
-        if matches!(self.wake.try_send(()), Err(TrySendError::Disconnected(_))) {
+        if matches!(worker.wake.try_send(()), Err(TrySendError::Disconnected(_))) {
+            self.worker = None;
             return false;
         }
         self.active = Some(stop);
@@ -383,6 +410,35 @@ mod tests {
         let opts = parse(&["--listen", "--source-pid=123", "--delay-ms=800"]).unwrap();
         assert_eq!(opts.source_pid, Some(123));
         assert_eq!(opts.delay, Duration::from_millis(800));
+    }
+
+    #[test]
+    fn cancelled_or_idle_reader_never_starts_a_worker_or_retains_a_pending_read() {
+        let (events, _rx) = mpsc::channel();
+        let mut reader = Reader::new(events);
+        reader.cancel();
+        assert!(reader.worker.is_none());
+        // Put a request in a paused worker's slot without touching any UIA
+        // source, then revoke it before the worker can sample.
+        let (wake, _wakes) = mpsc::sync_channel(1);
+        let pending = Arc::new(Mutex::new(None));
+        reader.worker = Some(Worker {
+            wake,
+            pending: pending.clone(),
+        });
+        assert!(reader.request(
+            1,
+            Target {
+                source: Source::unbound(),
+                point: CursorAnchor { x: 0., y: 0. }
+            },
+            Purpose::Detect,
+            &aura_runtime::config::AppConfig::default(),
+        ));
+        let flag = pending.lock().unwrap().as_ref().unwrap().stop.clone();
+        reader.cancel();
+        assert!(pending.lock().unwrap().is_none());
+        assert!(flag.load(Ordering::Acquire));
     }
 
     #[test]

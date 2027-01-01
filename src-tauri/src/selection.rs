@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
+#[cfg(any(windows, target_os = "macos"))]
 use std::path::Path;
 
 #[derive(Clone, Default, Serialize, PartialEq)]

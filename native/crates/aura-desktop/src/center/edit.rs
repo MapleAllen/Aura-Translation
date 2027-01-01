@@ -344,8 +344,8 @@ impl Center {
             );
             return;
         }
-        if (self.draft.origin == Origin::New || fields.terms != self.draft_base().fields.terms)
-            && let Some((_, issue)) = store::term_issue(&fields.terms)
+        if let Some(issue) =
+            fields.glossary_issue(self.draft.origin, &self.draft_base().fields.terms)
         {
             self.glossary = true;
             self.notice = Some((issue, true));

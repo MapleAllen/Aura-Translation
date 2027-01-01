@@ -11,6 +11,8 @@ use wiremock::{
     matchers::{header, method, path},
     Mock, MockServer, Request, Respond, ResponseTemplate,
 };
+#[cfg(windows)]
+mod active_bench;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CapturedEvent {
@@ -594,6 +596,43 @@ async fn retries_a_server_error_without_waiting_for_the_error_body() {
 }
 
 #[tokio::test]
+#[cfg(any(feature = "standalone", feature = "dsh"))]
+async fn tool_and_host_transports_honor_the_final_send_guard() {
+    // Neither transport goes through the chat-completions retry loop.
+    #[cfg(feature = "dsh")]
+    crate::scope::isolated_host();
+    #[cfg(feature = "dsh")]
+    let config = AppConfig::default();
+    #[cfg(feature = "standalone")]
+    let server = MockServer::start().await;
+    #[cfg(feature = "standalone")]
+    let config = AppConfig {
+        provider: Provider::Mcp,
+        api_base_url: server.uri(),
+        model: "fixture".into(),
+        ..AppConfig::default()
+    };
+    let mut request = test_request(&config.api_base_url, &config.provider, "");
+    request.config = Some(&config);
+    request.before_send = Some(&|| false);
+    let (_cancel, rx) = oneshot::channel();
+    let mut sink = TestSink::default();
+    let result = translate_stream_with_sink(
+        &mut sink,
+        &Client::new(),
+        rx,
+        request,
+        42,
+        RetryConfig::default(),
+    )
+    .await;
+    assert_eq!(result.err().as_deref(), Some(ABANDONED_TRANSLATION));
+    assert!(matches!(sink.events.as_slice(), [CapturedEvent::Error(_)]));
+    #[cfg(feature = "standalone")]
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn revoked_route_cannot_reach_a_second_attempt() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -702,6 +741,53 @@ async fn revocation_cancels_a_silent_service() {
 }
 
 #[tokio::test]
+async fn changing_a_persisted_profile_revokes_a_silent_stream_without_a_retry() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = AppConfig {
+        provider: Provider::Compatible,
+        api_base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+        model: "local".into(),
+        ..Default::default()
+    };
+    config.save().unwrap();
+    let version = crate::scope::SettingsVersion::capture().unwrap();
+    let runtime = crate::Runtime::isolated().unwrap();
+    let registry = crate::request::CancellationRegistry::default();
+    let (_registration, signal) = registry.register(42).unwrap();
+    let (finish, result) = oneshot::channel();
+    runtime
+        .submit(
+            signal,
+            Intent {
+                config,
+                text: "fixture".into(),
+                source_lang: "auto".into(),
+                target_lang: "Chinese".into(),
+                automatic: true,
+            },
+            TestSink::default(),
+            move || version.current(),
+            move |result| {
+                let _ = finish.send(result);
+            },
+        )
+        .unwrap();
+    let _silent = tokio::time::timeout(
+        Duration::from_secs(3),
+        accept_translation_request(&listener),
+    )
+    .await
+    .unwrap();
+    std::fs::write(crate::profiles::profiles_path(), b"{}").unwrap();
+    // Allow scheduler jitter but fail if the 50 ms watchdog moves to 500 ms.
+    let outcome = tokio::time::timeout(Duration::from_millis(400), result)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome.err().as_deref(), Some(ABANDONED_TRANSLATION));
+}
+
+#[tokio::test]
 async fn server_errors_retry_before_success() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -746,7 +832,9 @@ async fn server_errors_retry_before_success() {
 
 #[tokio::test]
 async fn cancellation_emits_done_without_error() {
-    let server = MockServer::start().await;
+    // A cancelled POST may still reach the listener after the client drops.
+    // Never return this listener to the shared pool for the next test.
+    let server = MockServer::builder().start().await;
     Mock::given(method("POST"))
         .respond_with(
             ResponseTemplate::new(200)
@@ -1210,7 +1298,9 @@ async fn silent_provider_fails_instead_of_hanging() {
 
 #[tokio::test]
 async fn retries_share_one_translation_deadline() {
-    let server = MockServer::start().await;
+    // This test counts every POST. A dedicated listener cannot receive a
+    // delayed request from a previous test that leased the same pooled port.
+    let server = MockServer::builder().start().await;
     let response_delay = Duration::from_millis(400);
     Mock::given(method("POST"))
         .respond_with(SequenceResponder::new(vec![

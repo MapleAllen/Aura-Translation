@@ -40,6 +40,8 @@ rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
 | 翻译规则 | `cargo test --locked --manifest-path src-tauri/Cargo.toml -p aura-core` |
 | Windows 独立版 | `./native/scripts/check.ps1 -Product Standalone` |
 | Rune 插件 | `./native/scripts/check.ps1 -Product DSH` |
+| Windows 活动请求与托盘资源 | [回环服务基准、浮窗和计数器](docs/rune-migration.md#性能判定) |
+| macOS、Linux 适配 | 在目标系统执行 `cargo check --locked --workspace --lib --bins --manifest-path src-tauri/Cargo.toml`，依赖见[跨平台检查](.github/workflows/desktop-platforms.yml) |
 | Svelte 界面与方案 | `npm test -- ui/lib/translationCore.test.ts ui/lib/dashboard.test.ts` |
 | DSH 宿主协议 | `node --test scripts/dsh/host.test.mjs` |
 | DSH 打包与索引 | `node --test scripts/dsh/package.test.mjs` |
@@ -58,6 +60,7 @@ cargo fmt --all --check --manifest-path src-tauri/Cargo.toml
 cargo clippy --locked --workspace --all-targets --features guest-trial --manifest-path src-tauri/Cargo.toml -- -D warnings
 cargo clippy --locked --workspace --all-targets --no-default-features --features dsh-companion --manifest-path src-tauri/Cargo.toml -- -D warnings
 cargo clippy --locked -p aura-runtime --all-targets --features native-updates --manifest-path src-tauri/Cargo.toml -- -D warnings
+cargo clippy --locked -p aura-runtime --all-targets --features dsh --manifest-path src-tauri/Cargo.toml -- -D warnings
 cargo test --locked --workspace --lib --manifest-path src-tauri/Cargo.toml
 cargo test --locked --lib --features guest-trial --manifest-path src-tauri/Cargo.toml guest_
 cargo test --locked -p aura-runtime --features native-updates --manifest-path src-tauri/Cargo.toml

@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_PROFILE_ID: &str = "default";
+pub(crate) const FILE: &str = "profiles.json";
 const DEFAULT_PROFILE_NAME: &str = "Default";
 
 pub(crate) fn deserialize_profile_id<'de, D: serde::Deserializer<'de>>(
@@ -283,7 +284,7 @@ impl TranslationProfilesStore {
 }
 
 pub(crate) fn profiles_path() -> PathBuf {
-    crate::config::settings_dir().join("profiles.json")
+    crate::config::settings_dir().join(FILE)
 }
 
 pub fn next_profile_id() -> String {

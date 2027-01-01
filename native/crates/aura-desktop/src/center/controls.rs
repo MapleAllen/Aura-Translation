@@ -195,8 +195,9 @@ pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
     if names.len() > 5 {
         list = list.max_h(196.).scroll(ScrollSpec::default());
     }
+    let selected = s.selected(menu);
     for (index, key) in names.into_iter().enumerate() {
-        let current = s.selected(menu) == Some(index);
+        let current = selected == Some(index);
         let mut item = hit(p, format!("choice-{index}"), key, move |s, tx| {
             s.choose(menu, index, tx)
         })

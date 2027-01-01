@@ -22,3 +22,19 @@ test('idle smoke cleanup accepts only a single redacted launch event', async t =
   await removeStartupLog(root)
   assert.deepEqual(await readdir(root), [])
 })
+
+test('recovery smoke requires the exact redacted event pair', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'aura-smoke-recovery-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await assert.rejects(removeStartupLog(root, true))
+  const dir = join(root, 'logs')
+  const file = join(dir, 'aura.log')
+  await mkdir(dir)
+  const expected = '{"time":42,"code":"STARTED"}\n{"time":43,"code":"CONFIG"}\n'
+  await writeFile(file, expected + '{"time":44,"code":"PANIC"}\n')
+  await assert.rejects(removeStartupLog(root, true))
+  await writeFile(file, expected)
+  await assert.rejects(removeStartupLog(root))
+  await removeStartupLog(root, true)
+  assert.deepEqual(await readdir(root), [])
+})

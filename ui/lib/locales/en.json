@@ -27,6 +27,7 @@
   "配置与翻译方案不一致或已更改。请保留原文件，核对同一次备份中的 config.json 和 profiles.json 后重新启动。": "Settings and profiles have changed or disagree. Keep the originals. Check config.json and profiles.json from the same backup before restarting.",
   "无法读取设置或方案。请保留原文件，检查文件权限、版本和本机备份后重新启动。": "Cannot read settings or profiles. Keep the original files and check permissions, file versions and local backups before restarting.",
   "无法显示 Aura 窗口。请重新启动应用，或检查显示设置。": "Aura cannot display a window. Restart the app or check your display settings.",
+  "无法显示 Aura 窗口": "Couldn't show the Aura window",
   "无法创建 Aura 托盘图标。请重新启动资源管理器后重试。": "Aura cannot create a tray icon. Restart Windows Explorer and try again.",
   "Aura 启动失败。请退出其他实例后重试，并检查本机诊断日志。": "Aura could not start. Quit other instances, try again and check the local diagnostic logs.",
   "安全恢复": "Safe recovery",

@@ -25,11 +25,6 @@ function Run([string]$name,[string]$tool,[string[]]$params) {
         throw "No tests matched: $name"
     }
 }
-function Check-Stage {
-    . "$root/scripts/windows-signing.ps1"
-    Copy-AuraBundleProject -Stage "$dir/stage" -Target $triple -MetadataOnly
-    Run metadata cargo @('+stable','metadata','--locked','--no-deps','--format-version','1','--manifest-path',"$dir/stage/src-tauri/Cargo.toml")
-}
 function Check-Coverage([string]$log) {
     $baseline="$root/artifacts/rune-stage1/legacy-02.log"
     if(Test-Path $baseline){ Run coverage node @("$PSScriptRoot/stage2-coverage.mjs",$baseline,$dir,$log) }
@@ -47,7 +42,9 @@ try {
     $env:CARGO_TARGET_DIR=$env:CARGO_ENCODED_RUSTFLAGS=$env:RUSTFLAGS=$null
     $app=@('--locked','-p','aura-desktop','--target',$triple)
     if ($Step -eq '2A') {
-        Check-Stage
+        # Stage 6 retired the copied Tauri bundle project. Verify each live
+        # workspace with the lockfile and toolchain used by its own build.
+        Run metadata cargo @('+stable','metadata','--locked','--no-deps','--format-version','1')
         Run isolation cargo @('+stable','test','--locked','-p','aura-runtime','--features','dsh','scope::')
         Run legacy cargo @('+stable','test','--locked','--workspace')
         Check-Coverage legacy.log
@@ -56,6 +53,7 @@ try {
         Run acl node @('--test','scripts/windows-boundaries.test.mjs')
         Run i18n npm.cmd @('test','--','ui/lib/i18n.test.ts')
         Set-Location $native
+        Run native-metadata cargo @('+1.99.1','metadata','--locked','--no-deps','--format-version','1')
         Run native cargo (@('+1.99.1','test')+$app)
         Run desktop cargo (@('+1.99.1','build')+$app)
     }

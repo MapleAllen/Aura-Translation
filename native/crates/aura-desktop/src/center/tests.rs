@@ -638,6 +638,53 @@ fn committed_fields_reopen_with_the_same_route_and_protected_rules() {
 }
 
 #[test]
+fn management_rechecks_both_files_even_when_size_and_modified_time_match() {
+    use aura_runtime::{
+        config::{AppConfig, settings_dir},
+        profiles::TranslationProfilesStore,
+        scope::SettingsVersion,
+    };
+    use std::fs;
+    let mut config = AppConfig {
+        hotkey: "Ctrl+Shift+P".into(),
+        ..Default::default()
+    };
+    config.save().unwrap();
+    TranslationProfilesStore::default()
+        .ensure_seeded_from_config(&mut config)
+        .unwrap();
+
+    // A file sync tool can preserve the original mtime. The cheap stream
+    // check is not sufficient proof that a management write is still valid.
+    for (file, from, to) in [
+        ("config.json", "Ctrl+Shift+P", "Ctrl+Shift+Y"),
+        ("profiles.json", "Default", "Renamed"),
+    ] {
+        let mut book = Book::management().unwrap();
+        book.check_revision().unwrap();
+        let version = SettingsVersion::capture().unwrap();
+        let path = settings_dir().join(file);
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        let original = fs::read_to_string(&path).unwrap();
+        let changed = original.replace(from, to);
+        assert_ne!(original, changed);
+        fs::write(&path, &changed).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        assert!(version.current());
+        assert!(matches!(
+            book.apply(store::Change::Setting(preferences::Field::Theme, 1)),
+            Err(store::CHANGED)
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+    }
+}
+
+#[test]
 fn unreadable_store_does_not_get_replaced_by_examples() {
     use aura_runtime::config::{AppConfig, settings_dir};
     let _ = AppConfig::load_with_issues();

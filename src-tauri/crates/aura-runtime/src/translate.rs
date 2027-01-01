@@ -103,8 +103,7 @@ impl crate::Runtime {
                 if let Some(message) = validate_trial_inputs(&c.provider, &c.api_key, &c.model) {
                     return Err(message.to_owned());
                 }
-                let route = crate::network::Route::for_service(c)?;
-                let client = pool.for_service(c)?;
+                let (client, route) = pool.routed(c)?;
                 let before_send = || {
                     allowed()
                         && (!intent.automatic || automatic_allowed(c, &intent.text))
@@ -131,20 +130,30 @@ impl crate::Runtime {
                     RetryConfig::default(),
                 );
                 tokio::pin!(stream);
-                let mut tick = tokio::time::interval(Duration::from_millis(50));
-                std::future::poll_fn(|cx| {
-                    let inspect = tick.poll_tick(cx).is_ready();
-                    if inspect {
-                        cx.waker().wake_by_ref()
-                    }
-                    if !allowed()
-                        || (inspect && crate::network::Route::for_service(c).as_ref() != Ok(&route))
-                    {
+                let mut guarded = std::future::poll_fn(|cx| {
+                    if !allowed() {
                         return std::task::Poll::Ready(Err(ABANDONED_TRANSLATION.into()));
                     }
                     std::future::Future::poll(stream.as_mut(), cx)
-                })
-                .await
+                });
+                // A silent provider still gets a 50 ms revocation check. The
+                // next select re-arms the timer without an extra self-wake or
+                // a burst of catch-up polls after suspension.
+                let period = Duration::from_millis(50);
+                let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let watch = route.watches_system(c);
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = tick.tick() => {
+                            if watch && crate::network::Route::for_service(c).as_ref() != Ok(&route) {
+                                return Err(ABANDONED_TRANSLATION.into());
+                            }
+                        }
+                        result = &mut guarded => return result,
+                    }
+                }
             };
             finish(work.await);
         })
@@ -276,6 +285,13 @@ async fn stream_translation<S: TranslationEventSink>(
     completion: &mut StreamCompletion,
 ) -> Result<(), StreamFailure> {
     crate::desktop::validate_language_pair(request.source_lang, request.target_lang)?;
+    // HTTP checks immediately before every attempt below. The two other
+    // transports do not go through send_translation_request.
+    if (request.provider == &Provider::Mcp || crate::scope::host_managed())
+        && request.before_send.is_some_and(|check| !check())
+    {
+        return Err(ABANDONED_TRANSLATION.to_owned().into());
+    }
     #[cfg(feature = "dsh")]
     if request.provider == &Provider::Host {
         let config = request.config.ok_or_else(|| String::from("缺少翻译方案"))?;

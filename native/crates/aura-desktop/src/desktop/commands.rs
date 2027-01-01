@@ -73,8 +73,11 @@ impl Desktop {
             Management::Tray(id) => link.tray(id, *prefs, &mut self.service),
         };
         match effect {
-            Effect::Closed => {
+            Effect::Closed { failed } => {
                 self.center_open = false;
+                if failed {
+                    self.display_failed();
+                }
                 return !self.options.manage;
             }
             Effect::Quit => return self.exit(),
@@ -246,10 +249,8 @@ impl Desktop {
                 self.clipboard_changed(false);
             }
             Command::OpenFailed => {
-                aura_runtime::diagnostics::record(aura_runtime::diagnostics::Code::Window);
                 self.editor_open = false;
-                self.options.prefs.display_failed = true;
-                self.tray.set_menu(menu(self.options));
+                self.display_failed();
                 if self.options.editor && self.options.port.is_some() {
                     return false;
                 }

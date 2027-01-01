@@ -6,12 +6,14 @@ use aura_runtime::{
     config::{ApiKeyStorage, AppConfig, Provider},
     desktop,
     diagnostics::Code,
-    profiles::{TranslationProfile, TranslationProfilesStore, next_profile_id},
+    profiles::{TranslationProfile, TranslationProfilesStore},
     scope::SettingsVersion,
 };
 use std::sync::{Arc, RwLock};
+mod profiles;
 #[cfg(feature = "standalone")]
 mod services;
+mod settings;
 
 pub(super) const INVALID_NAME: &str = "方案名称须为 1 至 64 个字符，不能包含控制字符。";
 pub(super) const INVALID_PROMPT: &str = "提示词最多 32,000 个字符，不能包含空字符。";
@@ -88,6 +90,12 @@ impl Fields {
             return Err(INVALID_PROMPT);
         }
         Ok(())
+    }
+    pub fn glossary_issue(&self, origin: Origin, previous: &str) -> Option<&'static str> {
+        if origin != Origin::New && self.terms == previous {
+            return None;
+        }
+        term_issue(&self.terms).map(|(_, issue)| issue)
     }
 }
 
@@ -409,116 +417,6 @@ impl Book {
             Some(CHANGED)
         }
     }
-    fn apps(&mut self, request: rules::Request) -> Outcome {
-        use rules::{Edit, Request};
-        self.check_revision()?;
-        let mut prefs = self.config.read().unwrap().desktop.clone();
-        let mut added = None;
-        let mut warning = None;
-        match request {
-            Request::Refresh if self.version.is_some() => {
-                self.catalog
-                    .refresh(&prefs, crate::shared::win32::visible_apps());
-            }
-            Request::Add(path) if self.version.is_some() => {
-                added = Some(self.catalog.add(&prefs, path)?);
-            }
-            Request::Apply(edit) => {
-                {
-                    let profiles = self.profiles.read().unwrap();
-                    self.catalog.update(&mut prefs, edit, &profiles)?;
-                    if let Edit::Profile(_, Some(i)) = edit {
-                        let profile = &profiles.profiles[i];
-                        Fields::read(profile).validate()?;
-                        desktop::validate_terms(&profile.recipe)
-                            .map_err(|_| "请检查术语库中的空白项或冲突译法")?;
-                        if self.version.is_some() {
-                            let mut candidate = self.config.read().unwrap().clone();
-                            prepare(profile, &mut candidate)?;
-                        }
-                    }
-                }
-                if self.version.is_some() {
-                    self.check_revision()?;
-                    // A rule edit only writes config.json. It cannot activate a
-                    // profile, rewrite the profile store, or stage credentials.
-                    let saved = aura_runtime::persist_global_config_change(
-                        &self.config,
-                        &mut self.revision,
-                        |c| c.desktop = prefs,
-                    )
-                    .map_err(|_| FAILED)?;
-                    self.catalog.rebuild(&saved.desktop);
-                    warning = self.advance_revision();
-                } else {
-                    self.config.write().unwrap().desktop = prefs;
-                }
-            }
-            _ => return Err(rules::INVALID),
-        }
-        let mut snapshot = self.snapshot();
-        snapshot.rules.added = added;
-        snapshot.warning = warning;
-        Ok(snapshot)
-    }
-    fn setting(
-        &mut self,
-        field: preferences::Field,
-        index: usize,
-        custom: Option<String>,
-    ) -> Outcome {
-        if self.archive.is_none() || self.version.is_none() {
-            return Err(CHANGED);
-        }
-        self.check_revision()?;
-        #[cfg(feature = "standalone-package")]
-        if field == preferences::Field::Login {
-            if !preferences::login_available() || index > 1 || custom.is_some() {
-                return Err(FAILED);
-            }
-            aura_runtime::autostart::set(index == 1)
-                .map_err(|_| "无法访问开机启动设置。请检查系统权限或同名启动项。")?;
-            return Ok(self.snapshot());
-        }
-        let mut updated = self.config.read().unwrap().clone();
-        if let Some(key) = custom {
-            if crate::triggers::chord(&key).is_none() {
-                return Err(FAILED);
-            }
-            let slot = match field {
-                preferences::Field::Shortcut => &mut updated.hotkey,
-                preferences::Field::InputKey => &mut updated.desktop.manual_hotkey,
-                _ => return Err(FAILED),
-            };
-            *slot = key;
-        } else {
-            field.apply(index, &mut updated)?;
-        }
-        if matches!(
-            field,
-            preferences::Field::Shortcut | preferences::Field::InputKey
-        ) && let Some(key) = crate::triggers::chord(&updated.hotkey)
-            && Some(key) == crate::triggers::chord(&updated.desktop.manual_hotkey)
-        {
-            return Err("快捷键冲突，请选择其他组合。");
-        }
-        self.check_revision()?;
-        // Never compact history as a side effect of a preference write.
-        aura_runtime::persist_global_config_change(&self.config, &mut self.revision, |current| {
-            *current = updated
-        })
-        .map_err(|_| "无法保存设置，已保留原值。")?;
-        if matches!(
-            field,
-            preferences::Field::Scope | preferences::Field::Keep | preferences::Field::Days
-        ) {
-            self.forget_history();
-        }
-        let warning = self.advance_revision();
-        let mut snapshot = self.snapshot();
-        snapshot.warning = warning;
-        Ok(snapshot)
-    }
     fn history(&mut self, action: archive::Action) -> Outcome {
         self.check_revision()?;
         let history = self.archive.as_mut().ok_or(archive::UNAVAILABLE)?.apply(
@@ -543,153 +441,20 @@ impl Book {
         )
     }
     pub(super) fn apply(&mut self, change: Change) -> Outcome {
-        let id = match change {
-            #[cfg(feature = "standalone")]
-            Change::Connection(submission) => return self.save_connection(*submission),
-            Change::Apps(request) => return self.apps(request),
-            Change::Setting(field, index) => return self.setting(field, index, None),
-            Change::Shortcut(field, key) => return self.setting(field, 0, Some(key)),
-            Change::History(action) => return self.history(action),
-            Change::Save { ref base, .. }
-            | Change::Activate(ref base)
-            | Change::Delete(ref base) => base,
-        };
-        let current = self.config.read().unwrap().clone();
-        let mut config = current.clone();
-        let mut next = self.profiles.read().unwrap().snapshot();
-        let mut selected = next
-            .profiles
-            .iter()
-            .position(|p| &p.id == id)
-            .ok_or(MISSING)?;
-        let deleting = matches!(change, Change::Delete(_));
         match change {
             #[cfg(feature = "standalone")]
-            Change::Connection(_) => unreachable!(),
-            Change::Apps(_) | Change::History(_) | Change::Setting(..) | Change::Shortcut(..) => {
-                unreachable!()
-            }
-            Change::Save { origin, fields, .. } => {
-                let create = origin != Origin::Existing;
-                fields.validate()?;
-                if (origin == Origin::New || fields.terms != next.profiles[selected].recipe.terms)
-                    && let Some((_, issue)) = term_issue(&fields.terms)
-                {
-                    return Err(issue);
-                }
-                let name = fields.name.trim().to_lowercase();
-                if next
-                    .profiles
-                    .iter()
-                    .enumerate()
-                    .any(|(i, p)| (create || i != selected) && p.name.trim().to_lowercase() == name)
-                {
-                    return Err(DUPLICATE);
-                }
-                if create {
-                    // Copy only presentation and routing defaults. In particular a
-                    // new ID never inherits keys, subprocess arguments or approvals.
-                    let base = &next.profiles[selected];
-                    let mut p = TranslationProfile::from_config(
-                        next_profile_id(),
-                        "",
-                        &AppConfig::default(),
-                    );
-                    if next
-                        .profiles
-                        .iter()
-                        .any(|other| other.id.eq_ignore_ascii_case(&p.id))
-                    {
-                        return Err(FAILED);
-                    }
-                    p.provider = base.provider.clone();
-                    p.model = base.model.clone();
-                    p.available_models = base.available_models.clone();
-                    if origin == Origin::Duplicate {
-                        p.recipe.preset.clone_from(&base.recipe.preset);
-                        p.recipe.stream.clone_from(&base.recipe.stream);
-                        p.recipe.timeout = base.recipe.timeout;
-                    }
-                    p.api_base_url = if base.provider == Provider::Mcp {
-                        base.provider.default_base_url().into()
-                    } else {
-                        if self.version.is_some() && !aura_runtime::scope::host_managed() {
-                            desktop::validate(&config.desktop, &base.provider, &base.api_base_url)
-                                .map_err(|_| ROUTE)?;
-                        }
-                        base.api_base_url.clone()
-                    };
-                    p.api_key_storage = ApiKeyStorage::System;
-                    selected = next.profiles.len();
-                    next.profiles.push(p);
-                }
-                fields.write(&mut next.profiles[selected]);
-                desktop::validate_terms(&next.profiles[selected].recipe)
-                    .map_err(|_| "请检查术语库中的空白项或冲突译法")?;
-            }
-            Change::Activate(id) => {
-                let p = &next.profiles[selected];
-                Fields::read(p).validate()?;
-                desktop::validate_terms(&p.recipe)
-                    .map_err(|_| "请检查术语库中的空白项或冲突译法")?;
-                next.active_profile_id = id;
-            }
-            Change::Delete(id) => {
-                if id == next.active_profile_id || next.profiles.len() <= 1 {
-                    return Err(IN_USE);
-                }
-                next.delete(&id, &mut config).map_err(|_| BOUND)?;
-                selected = next
-                    .profiles
-                    .iter()
-                    .position(|p| p.id == next.active_profile_id)
-                    .ok_or(MISSING)?;
-            }
+            Change::Connection(submission) => self.save_connection(*submission),
+            Change::Apps(request) => self.apps(request),
+            Change::Setting(field, index) => self.setting(field, index, None),
+            Change::Shortcut(field, key) => self.setting(field, 0, Some(key)),
+            Change::History(action) => self.history(action),
+            Change::Save {
+                base,
+                origin,
+                fields,
+            } => self.save_profile(&base, origin, fields),
+            Change::Activate(id) => self.activate_profile(id),
+            Change::Delete(id) => self.delete_profile(&id),
         }
-        let active = next.find(&next.active_profile_id).ok_or(MISSING)?;
-        let mut warning = None;
-        if let Some(version) = self.version {
-            self.check_revision()?;
-            if current.active_profile_id != next.active_profile_id {
-                prepare(&active, &mut config)?;
-            } else {
-                active.apply_to_config(&mut config);
-            }
-            // A normal edit never manages credentials. A confirmed deletion
-            // uses the existing key-removal transaction, preserving the active key.
-            if deleting {
-                aura_runtime::secrets::hydrate_api_key(&mut config).map_err(|_| FAILED)?;
-            }
-            if !version.current() {
-                return Err(CHANGED);
-            }
-            match aura_runtime::persist_profile_config(
-                &self.config,
-                &self.profiles,
-                deleting.then_some(&current),
-                &mut config,
-                &mut self.revision,
-                Some(next),
-            ) {
-                Ok(note) => warning = note,
-                Err(_) => {
-                    if let Some(restored) = self.matching_revision() {
-                        self.version = Some(restored)
-                    } else if !version.current() {
-                        return Err(CHANGED);
-                    }
-                    return Err(FAILED);
-                }
-            }
-            warning = self.advance_revision().or(warning);
-        } else {
-            active.apply_to_config(&mut config);
-            *self.profiles.write().unwrap() = next;
-            *self.config.write().unwrap() = config;
-        }
-        let mut snapshot = self.snapshot();
-        snapshot.selected = selected;
-        snapshot.warning = warning;
-        Ok(snapshot)
     }
 }

@@ -3,6 +3,8 @@ use aura_runtime::{RuntimeScope, config::AppConfig, fixture, history::Translatio
 use std::sync::mpsc::{Receiver, channel};
 #[cfg(feature = "standalone")]
 mod connections;
+#[cfg(feature = "standalone")]
+mod upgrade;
 
 struct Session {
     ui: rune::Runtime<Center>,
@@ -13,10 +15,17 @@ struct Session {
 impl Session {
     fn new(config: &AppConfig) -> Self {
         config.save().unwrap();
+        Self::restart()
+    }
+    fn restart() -> Self {
         let mut opts = Options::parse(["--listen".into()].into_iter()).unwrap();
         let (service, owner) = Service::load(
             &mut opts,
-            RuntimeScope::NativeDev,
+            if aura_runtime::scope::host_managed() {
+                RuntimeScope::NativeDshDev
+            } else {
+                RuntimeScope::NativeDev
+            },
             aura_runtime::Runtime::isolated().unwrap(),
         )
         .unwrap()
@@ -185,9 +194,8 @@ fn endpoint_change_requires_one_confirmation_and_stale_records_cannot_send() {
     assert!(session.events.try_recv().is_err());
 }
 
-#[test]
-fn changing_appearance_keeps_the_current_stream_alive() {
-    use std::io::{BufRead, BufReader, Read, Write};
+fn started_replay() -> (Session, std::net::TcpStream) {
+    use std::io::{BufRead, BufReader, Read};
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let config = AppConfig {
         provider: aura_runtime::config::Provider::Compatible,
@@ -228,6 +236,67 @@ fn changing_appearance_keeps_the_current_stream_alive() {
             .unwrap()
             .contains(fixture::SOURCE)
     );
+    (session, socket)
+}
+
+#[test]
+fn external_settings_change_stops_replay_and_discards_the_partial_translation() {
+    use std::io::Write;
+    let (mut session, mut socket) = started_replay();
+    let history = aura_runtime::config::settings_dir().join("history.json");
+    let before = std::fs::read(&history).unwrap();
+    let partial = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
+    let tail = "data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\ndata: [DONE]\n\n";
+    write!(
+        socket,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{partial}",
+        partial.len() + tail.len()
+    ).unwrap();
+
+    let receive = |s: &Session| {
+        let Event::Editor(event) = s.events.recv_timeout(Duration::from_secs(3)).unwrap() else {
+            panic!("unexpected replay event")
+        };
+        *event
+    };
+    let editor::Command::Chunk(key, buffer) = receive(&session) else {
+        panic!("expected the first delta")
+    };
+    let id = key.history_id().unwrap();
+    session.link.chunk(id, buffer);
+    session.ui.frame(0.1);
+    assert_eq!(
+        session.ui.state.recent.translation.as_deref(),
+        Some("partial")
+    );
+
+    // A writer outside the management transaction does not inherit its grant.
+    let mut config = session.service.config.clone();
+    config.desktop.history = "none".into();
+    config.save().unwrap();
+    assert!(!session.service.current());
+    let _ = socket.write_all(tail.as_bytes());
+    let editor::Command::Complete(done, _, result) = receive(&session) else {
+        panic!("a revoked replay must not retry or emit further deltas")
+    };
+    assert_eq!(done, key);
+    assert_eq!(
+        result.as_ref().err().map(String::as_str),
+        Some("本次翻译已被取消或替换。")
+    );
+    assert!(session.service.editor_finish(done, &result).is_some());
+    session.link.complete(id, result, false);
+    session.ui.frame(0.2);
+    assert!(session.ui.state.recent.running.is_none());
+    assert!(session.ui.state.recent.translation.is_none());
+    assert!(session.events.try_recv().is_err());
+    assert_eq!(std::fs::read(history).unwrap(), before);
+}
+
+#[test]
+fn changing_appearance_keeps_the_current_stream_alive() {
+    use std::io::Write;
+    let (mut session, mut socket) = started_replay();
     session.ui.click("language");
     session.apply();
     assert!(session.ui.state.appearance.english);
@@ -533,6 +602,72 @@ fn manual_shortcut_changes_never_enable_selection_and_a_conflict_keeps_the_old_k
         assert!(c.hotkey.is_empty() && !c.aura_mode_enabled);
         assert!(session.events.try_recv().is_err());
     }
+}
+
+#[test]
+#[cfg(feature = "dsh-companion")]
+fn restart_and_reauthorization_preserve_shortcuts_and_reject_old_probe_results() {
+    aura_runtime::scope::isolated_host();
+    let mut config = AppConfig {
+        hotkey: "Ctrl+Alt+K".into(),
+        ..AppConfig::default()
+    };
+    config.desktop.manual_hotkey = "Ctrl+Shift+I".into();
+    let mut session = Session::new(&config);
+    let bindings = |s: &Session| {
+        [Binding::Selection, Binding::Input].map(|binding| {
+            binding
+                .saved(&s.service.config, s.service.permitted())
+                .to_owned()
+        })
+    };
+    assert!(!session.service.permitted());
+    assert_eq!(bindings(&session), ["", ""]);
+    session.ui.click("account");
+    session.ui.click("confirm");
+    session.apply();
+    assert!(session.service.permitted());
+    session.link.authorization(&session.service);
+    let Event::Probed(old, false) = session.events.recv_timeout(Duration::from_secs(2)).unwrap()
+    else {
+        panic!("isolated host has no account transport");
+    };
+    assert_eq!(bindings(&session), ["Ctrl+Alt+K", "Ctrl+Shift+I"]);
+    session.ui.click("settings");
+    session.ui.click("setting-Account");
+    session.apply();
+    session.link.authorization(&session.service);
+    session.link.probed(old, false);
+    session.ui.frame(0.1);
+    assert!(!session.ui.state.host_error);
+    assert!(!session.service.permitted());
+    assert_eq!(bindings(&session), ["", ""]);
+    drop(session);
+
+    let mut session = Session::restart();
+    assert_eq!(bindings(&session), ["", ""]);
+    session.ui.click("settings");
+    session.ui.click("setting-Account");
+    assert!(session.events.try_recv().is_err());
+    session.ui.click("confirm");
+    session.apply();
+    assert_eq!(bindings(&session), ["Ctrl+Alt+K", "Ctrl+Shift+I"]);
+    session.link.authorization(&session.service);
+    let Event::Probed(epoch, false) = session.events.recv_timeout(Duration::from_secs(2)).unwrap()
+    else {
+        panic!("expected a new probe");
+    };
+    session.link.probed(epoch, false);
+    session.ui.frame(0.1);
+    assert!(session.ui.state.host_error);
+    session.link.probed(epoch, true);
+    session.ui.frame(0.1);
+    assert!(!session.ui.state.host_error);
+    drop(session);
+    assert_eq!(
+        bindings(&Session::restart()),
+        ["Ctrl+Alt+K", "Ctrl+Shift+I"]
+    );
 }
 
 #[test]
