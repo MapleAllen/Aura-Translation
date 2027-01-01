@@ -29,7 +29,7 @@ jobs:
           cache: npm
       - name: Parse all PowerShell scripts
         run: |
-          foreach ($script in Get-ChildItem scripts -Filter *.ps1 -File) {
+          foreach ($script in Get-ChildItem scripts,native/scripts -Filter *.ps1 -File) {
             $errors = $null
             [void][Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$null, [ref]$errors)
             if ($errors) { throw ($errors -join "`n") }
@@ -53,12 +53,20 @@ jobs:
           if ($LASTEXITCODE) { throw 'Optional frontend failed to build.' }
           node scripts/check-trial-bundle.mjs --enabled
       - run: cargo fmt --all --check --manifest-path src-tauri/Cargo.toml
-      - run: cargo clippy --locked --workspace --all-targets --all-features --manifest-path src-tauri/Cargo.toml -- -D warnings
-      - run: cargo test --locked --lib -p aura-core --manifest-path src-tauri/Cargo.toml
-      - run: cargo test --locked --lib --manifest-path src-tauri/Cargo.toml
+      - run: cargo clippy --locked --workspace --all-targets --features guest-trial --manifest-path src-tauri/Cargo.toml -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets --no-default-features --features dsh-companion --manifest-path src-tauri/Cargo.toml -- -D warnings
+      - run: cargo clippy --locked -p aura-runtime --all-targets --features native-updates --manifest-path src-tauri/Cargo.toml -- -D warnings
+      - run: cargo test --locked --workspace --lib --manifest-path src-tauri/Cargo.toml
+      - run: cargo test --locked -p aura-runtime --features native-updates --manifest-path src-tauri/Cargo.toml
       - run: cargo test --locked --lib --features guest-trial --manifest-path src-tauri/Cargo.toml guest_
-      - run: cargo build --locked --example verify_update --manifest-path src-tauri/Cargo.toml
+      - run: cargo build --locked -p aura-runtime --features native-updates --example verify_update --manifest-path src-tauri/Cargo.toml
       - run: ./scripts/test-updater.ps1
+      - run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
+      - name: Check standalone Rune development and release features
+        run: ./native/scripts/check.ps1 -Product Standalone
+      - name: Build the isolated development companion
+        working-directory: native
+        run: cargo +1.99.1 build --locked --target x86_64-pc-windows-msvc -p aura-desktop --no-default-features --features dsh-companion
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-verifier
@@ -85,7 +93,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: rustup target add $env:TARGET
+      - run: rustup toolchain install 1.99.1 --profile minimal --target $env:TARGET
       - run: ./scripts/build-windows.ps1 -Target $env:TARGET
       - if: matrix.target == 'x86_64-pc-windows-msvc'
         run: |
@@ -99,7 +107,7 @@ jobs:
         run: ./scripts/test-published-upgrade.ps1
       - name: Stage only the raw application and the unsigned smoke installer
         run: |
-          $release = "src-tauri/target/$env:TARGET/release"
+          $release = "artifacts/windows/$env:TARGET/release"
           $arch = if ($env:TARGET -like 'x86_64*') { 'x64' } else { 'arm64' }
           $version = node scripts/version.mjs
           if ($LASTEXITCODE) { throw 'Version check failed.' }
@@ -133,7 +141,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: payload-*
-          path: src-tauri/target
+          path: artifacts/windows
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -160,7 +168,7 @@ jobs:
           artifact-ids: ${{ steps.apps.outputs.artifact-id }}
           merge-multiple: true
           path: artifacts/signpath/readback
-      - name: Test the original disposable certificate callback on isolated copies
+      - name: Check signed application bytes on isolated copies
         run: |
           ./scripts/test-bundle-signing.ps1 -Architecture x64
           ./scripts/test-bundle-signing.ps1 -Architecture arm64
@@ -194,7 +202,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: payload-*
-          path: src-tauri/target
+          path: artifacts/windows
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -222,7 +230,7 @@ jobs:
           $work = "$PWD/artifacts/signpath"
           Assert-AuraFiles "$work/unsigned-apps" @('x64/aura-translation.exe', 'arm64/aura-translation.exe')
           Initialize-AuraNsisProjects $work $version
-      - name: Request 1 of 2 — sign both NSS applications
+      - name: Request 1 of 2 — sign both Rune applications
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}

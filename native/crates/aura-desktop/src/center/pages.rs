@@ -1,0 +1,201 @@
+//! Profile list and sample destinations in the management shell.
+use super::{controls::*, icons::*, style::*, *};
+use rune::{Align, El, col, el, icon, row, text_input};
+
+pub(super) fn index(p: &Style, entries: El, heading: &str) -> El {
+    col()
+        .w(if p.compact { 202. } else { 246. })
+        .h_full()
+        .fill(p.field)
+        .px(12.)
+        .py(18.)
+        .gap(9.)
+        .child(row().px(10.).child(label(heading, 13., 550., p.dim)))
+        .child(entries)
+}
+pub(super) fn item(
+    p: &Style,
+    key: String,
+    name: &str,
+    selected: bool,
+    action: impl Fn(&mut Center, &mut Tx) + 'static,
+) -> El {
+    let b = hit(p, key, name, action)
+        .w_full()
+        .px(12.)
+        .gap(8.)
+        .checked(selected);
+    if selected {
+        b.fill(p.active)
+            .child(el().absolute(0., 0.).w(2.).h_full().fill(p.indicator))
+    } else {
+        b
+    }
+}
+pub(super) fn detail(p: &Style) -> El {
+    col().w(0.).grow(1.).h_full().px(p.inset).py(22.).gap(14.)
+}
+pub(super) fn profiles(s: &Center, p: &Style) -> El {
+    let mut entries = scroll("profile-index").gap(4.);
+    for (i, v) in s.entries.iter().enumerate() {
+        let browsing = !s.draft.creating() && s.browsing == i;
+        let mut row = item(
+            p,
+            format!("profile-{i}"),
+            &v.fields.name,
+            browsing,
+            move |s, tx| s.leave(Next::Browse(i), tx),
+        )
+        .h(44.)
+        .help(&v.fields.name)
+        .child(
+            label(
+                &v.fields.name,
+                14.,
+                500.,
+                if browsing { p.active_ink } else { p.ink },
+            )
+            .w(0.)
+            .grow(1.)
+            .truncate(),
+        );
+        if i == s.state.active {
+            row = row
+                .description(s.tr("使用中"))
+                .child(icon(&CHECK, 16.).color(p.accent))
+        }
+        entries = entries.child(row);
+    }
+    let new = hit(p, "new", s.tr("新建方案"), |s, tx| {
+        s.leave(Next::New, tx)
+    })
+    .w_full()
+    .h(CONTROL)
+    .center()
+    .gap(6.)
+    .border(1., p.edge)
+    .child(icon(&PLUS, 16.).color(p.accent))
+    .child(label(s.tr("新建方案"), 14., 500., p.accent));
+    row()
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .child(index(p, entries, s.tr("全部方案")).child(new))
+        .child(profile_view::editor(s, p))
+}
+
+pub(super) fn app_search(s: &Center, p: &Style) -> El {
+    let search = text_input(&s.search, font(14., 400.))
+        .key("search")
+        .label(s.tr("搜索应用"))
+        .placeholder(s.tr("搜索应用"), p.subtle)
+        .color(p.ink)
+        .caret_color(p.accent)
+        .selection_color(p.selection)
+        .single_line()
+        .h(CONTROL - 2.)
+        .align_y(Align::Center)
+        .w(0.)
+        .grow(1.)
+        .on_edit(|s: &mut Center| &mut s.search)
+        .on_input_change(|s: &mut Center, tx| {
+            s.notice = None;
+            tx.scroll_to("app-list", 0., 0.);
+        });
+    row()
+        .w(0.)
+        .grow(1.)
+        .max_w(320.)
+        .h(CONTROL)
+        .gap(8.)
+        .center_y()
+        .px(10.)
+        .fill(p.field)
+        .border(1., p.edge)
+        .radius(RADIUS)
+        .focus_within_ring(1.5, 0., p.accent)
+        .child(icon(&SEARCH, 16.).color(p.dim))
+        .child(search)
+}
+
+pub(super) fn settings(s: &Center, p: &Style) -> El {
+    let mut themes = row().gap(4.).center_y();
+    for theme in Theme::ALL {
+        let on = s.appearance.theme == theme;
+        themes = themes.child(
+            hit(
+                p,
+                format!("theme-{theme:?}"),
+                s.tr(theme.label()),
+                move |s, _| s.appearance.theme = theme,
+            )
+            .checked(on)
+            .h(CONTROL)
+            .px(12.)
+            .fill(if on { p.active } else { p.field })
+            .child(label(
+                s.tr(theme.label()),
+                14.,
+                500.,
+                if on { p.active_ink } else { p.dim },
+            )),
+        )
+    }
+    let mut langs = row().gap(4.).center_y();
+    for (english, name) in [(false, "简体中文"), (true, "English")] {
+        let on = s.appearance.english == english;
+        langs = langs.child(
+            hit(p, if english { "en" } else { "zh" }, name, move |s, tx| {
+                s.appearance.english = english;
+                tx.instant()
+            })
+            .checked(on)
+            .h(CONTROL)
+            .px(12.)
+            .fill(if on { p.active } else { p.field })
+            .child(label(
+                name,
+                14.,
+                500.,
+                if on { p.active_ink } else { p.dim },
+            )),
+        )
+    }
+    let status = if s.state.service_paused {
+        "已暂停"
+    } else {
+        "已开启"
+    };
+    let service = row()
+        .center_y()
+        .gap(7.)
+        .child(label(s.tr(status), 13., 450., p.dim))
+        .child(switch(
+            p,
+            "service-toggle",
+            s.tr("账号翻译"),
+            !s.state.service_paused,
+            |s, _| s.state.service_paused = !s.state.service_paused,
+        ));
+    let notice = s.tr("正式使用时，原文、提示词和相关术语将发送给 DeepSeek，并可能扣减 Harness 账号余额。本次预览不发送请求。");
+    let content = col()
+        .w_full()
+        .px(p.inset)
+        .py(22.)
+        .child(group(p, s.tr("服务与账号")))
+        .child(field(
+            p,
+            &SERVICE,
+            s.tr("翻译服务"),
+            label("DeepSeek Harness  ·  DeepSeek Flash", 14., 500., p.ink),
+        ))
+        .child(line(p))
+        .child(field(p, &SHIELD, s.tr("账号翻译"), service))
+        .child(label(notice, 13., 400., p.dim).w_full().wrap())
+        .child(el().h(28.))
+        .child(group(p, s.tr("外观")))
+        .child(field(p, &MONITOR, s.tr("主题"), themes))
+        .child(line(p))
+        .child(field(p, &GLOBE, s.tr("界面语言"), langs));
+    scroll("settings-body").child(content)
+}

@@ -1,0 +1,22 @@
+[
+  {"op":"tr","lang":"en","input":"删除配置方案 {0}","args":["通用设置 $& {0}"],"expected":"Delete profile 通用设置 $& {0}"},
+  {"op":"tr","lang":"en","input":"{0} 的服务商测试成功，使用模型 {1}。","args":["Local"],"expected":"The Local test succeeded with model {1}."},
+  {"op":"tr","lang":"en","input":"{1} {0} / {0}","args":["设置","{0}"],"expected":"{0} 设置 / 设置"},
+  {"op":"tr","lang":"en","input":"constructor","args":[],"expected":"constructor"},
+  {"op":"tr","lang":"en","input":"unknown","args":[],"expected":"unknown"},
+  {"op":"tr","lang":"en","input":"模拟译文","args":[],"expected":"Simulated translation"},
+  {"op":"tr","lang":"en","input":"长模拟译文","args":[],"expected":"Long sample translation"},
+  {"op":"tr","lang":"zh-CN","input":"通用设置","args":[],"expected":"通用设置"},
+  {"op":"tr","lang":"other","input":"删除配置方案 {0}","args":["B"],"expected":"删除配置方案 B"},
+  {"op":"systemMessage","lang":"en","input":"服务商拒绝了请求（HTTP 409）。请检查服务设置后重试。","args":[],"expected":"The provider rejected the request (HTTP 409). Check your service settings."},
+  {"op":"systemMessage","lang":"en","input":"服务商暂时无法处理请求（HTTP 503）。请稍后重试。","args":[],"expected":"The service is temporarily unavailable (HTTP 503). Try again later."},
+  {"op":"systemMessage","lang":"en","input":"服务商拒绝了请求（HTTP 42）。","args":[],"expected":"服务商拒绝了请求（HTTP 42）。"},
+  {"op":"systemMessage","lang":"en","input":"DeepSeek 的服务商测试成功，使用模型 通用设置。","args":[],"expected":"The DeepSeek test succeeded with model 通用设置."},
+  {"op":"systemMessage","lang":"en","input":"兼容服务 的服务商测试成功，使用模型 ${0}-设置。","args":[],"expected":"The Compatible service test succeeded with model ${0}-设置."},
+  {"op":"systemMessage","lang":"en","input":"MCP 握手失败 · MCP 响应超限","args":[],"expected":"MCP handshake failed · MCP response too large."},
+  {"op":"systemMessage","lang":"en","input":"MCP 工具调用失败 · 未知状态","args":[],"expected":"MCP tool call failed · 未知状态"},
+  {"op":"systemMessage","lang":"en","input":"当前窗口以管理员权限运行，Aura 无法直接读取选区。可打开翻译窗口手动输入。","args":[],"expected":"This window runs as administrator. Aura can't read its selection directly. Enter text manually in the translation window."},
+  {"op":"systemMessage","lang":"en","input":"自定义消息。请先配置翻译服务。","args":[],"expected":"自定义消息。 Set up a translation service first."},
+  {"op":"systemMessage","lang":"en","input":"模型名 / 设置","args":[],"expected":"模型名 / 设置"},
+  {"op":"systemMessage","lang":"zh-CN","input":"MCP 握手失败 · MCP 响应超限","args":[],"expected":"MCP 握手失败 · MCP 响应超限"}
+]

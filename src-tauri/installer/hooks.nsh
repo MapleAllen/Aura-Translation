@@ -167,6 +167,8 @@
   Delete "$APPDATA\aura-translation\config.json"
   Delete "$APPDATA\aura-translation\profiles.json"
   Delete "$APPDATA\aura-translation\history.json"
+  Delete "$APPDATA\aura-translation\editor-window.json"
+  Delete "$APPDATA\aura-translation\editor-draft.json"
   ; Stable Base64URL prefixes of "profile:" and "provider:" (secrets::pending_path).
   Delete "$APPDATA\aura-translation\cHJvZmlsZT*.pending"
   Delete "$APPDATA\aura-translation\cHJvdmlkZXI6*.pending"
@@ -179,6 +181,7 @@
   Delete "$LOCALAPPDATA\aura-translation\logs\aura.log"
   Delete "$LOCALAPPDATA\aura-translation\logs\aura.1.log"
   Delete "$LOCALAPPDATA\aura-translation\logs\aura.2.log"
+  Delete "$LOCALAPPDATA\aura-translation\updates\aura-update.exe"
   ${If} ${Errors}
   ${OrIf} $R9 == 1
     ${If} $LANGUAGE == ${LANG_SIMPCHINESE}
@@ -189,6 +192,7 @@
   ${EndIf}
   RMDir "$APPDATA\aura-translation"
   RMDir "$LOCALAPPDATA\aura-translation\logs"
+  RMDir "$LOCALAPPDATA\aura-translation\updates"
   RMDir "$LOCALAPPDATA\aura-translation"
   System::Store L
 !macroend

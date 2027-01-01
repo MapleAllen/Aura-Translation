@@ -32,14 +32,16 @@ node scripts/dsh/market.mjs --artifact $zip $digest
 
 ## 本机构建
 
-准备 PowerShell 7、Windows Rust MSVC 工具链、Node.js 和 npm。在仓库根目录用 `npm ci` 安装依赖后运行以下命令。
+准备 PowerShell 7、Rustup、MSVC 和带 `rc.exe` 的 Windows SDK、Node.js 24 和 npm。`native/rust-toolchain.toml` 固定 Rust 1.99.1。源码从 `0.1.0-preview.5` 起构建 Rune 组件，公开索引中的旧版仍使用 WebView2。在仓库根目录用 `npm ci` 安装依赖后运行以下命令。
 
 ```powershell
 pwsh -File scripts/dsh/build.ps1
 node scripts/dsh/market.mjs "<上一步输出的 local-... 目录>"
 ```
 
-默认构建本机架构，`-Architecture both` 可在已有两个 MSVC 目标的环境生成双架构包。只复制源码目录缺少原生程序，不能作为插件安装。构建脚本生成带 `-dev.0` 后缀的私有包，内含 `native/win32-<arch>/aura-dsh.exe`。使用单独的 `dsh-companion` Cargo 特性，普通桌面构建不提供此通道。开发脚本不制作安装器、不签名、不发布。
+默认构建本机架构，`-Architecture both` 可在已有两个 MSVC 目标的环境生成双架构包。只复制源码目录缺少原生程序，不能作为插件安装。构建脚本生成带 `-dev.0` 后缀的私有包，内含 `native/win32-<arch>/aura-dsh.exe`。`-PreviewNative` 供 CI 分架构构建 Release 组件。开发脚本不制作安装器、不签名、不发布。
+
+两种构建均在 `native/` 执行 `cargo build --locked -p aura-desktop --no-default-features --features dsh-package`。Windows 文件版本跟随桌面源码，插件版本单独维护。`dsh-package` 包含 `dsh-companion`，只接受 SDK 的 `--aura-companion` 和 v2 握手，拒绝附加开发参数。插件使用 `%APPDATA%\aura-translation-dsh-rune`，首次启用时重新授权。不读取旧版 `aura-translation-dsh`、开发版 `aura-translation-dsh-native-dev` 或独立版的配置。
 
 要试用按架构安装，可复用同一可信构建的双架构目录。输出目录请使用新路径。
 
@@ -54,7 +56,7 @@ node scripts/dsh/market.mjs artifacts/dsh/split-local
 
 ## 验证与公开分发
 
-- `node --test scripts/dsh/host.test.mjs` 覆盖私有协议、并发、取消和脱敏。
+- `node --test scripts/dsh/*.test.mjs` 覆盖私有协议、并发、取消、脱敏、包完整性及本地模拟分发。`native/` 内执行 `cargo test --locked -p aura-desktop --no-default-features --features dsh-package --target x86_64-pc-windows-msvc` 可运行原生回归。
 - 在仓库根目录将 `ELECTRON_RUN_AS_NODE` 临时设为 `1`，使用已安装的 `DeepSeek Harness.exe` 运行 `--expose-internals scripts/dsh/check-runtime.mjs <local-... 目录> --install`。该检查使用宿主自带的市场校验器、Session、流组装器和模拟模型。可选的 `--install` 仅将市场目标安装到开发包旁新建的隔离 profile。完成后恢复原环境变量。
-- 在 `--install` 后追加 `--smoke` 可检查随包组件的启停。要检查拆分包，请改用 `artifacts/dsh/split-local`，脚本还会报告三个归档的请求字节。在没有 Aura 插件用户数据的 Windows 测试机上退出独立版后运行。测试会在两个全新的 `aura-translation-dsh` 路径临时创建目录联接以隔离配置和日志，已有同名目录时拒绝运行。它会启用安装后的入口，等待设置页就绪，验证空闲时没有模型调用、停用后子进程正常退出。
+- 在 `--install` 后追加 `--smoke` 可检查随包 Rune 组件的启停。要检查拆分包，请改用 `artifacts/dsh/split-local`，脚本还会报告三个归档的请求字节。仅限没有该预览版用户数据的 Windows 测试环境。测试在 Windows 已知的 Roaming 和 Local 目录独占创建 `aura-translation-dsh-rune`，任一路径已存在即停止。测试期间不要操作窗口。验证启动、首窗就绪、空闲时零模型请求、未加载 WebView2、停用后正常退出，再清理本次新建的默认配置和空目录。
 - 双架构程序由项目的 [DSH 工作流](https://github.com/MapleAllen/Aura-Translation/actions/workflows/dsh.yml) 从主分支构建。未签名预览包独立于 Windows 安装包和更新通道。参见[发布手册](dsh-distribution.md)。

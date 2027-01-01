@@ -1,44 +1,53 @@
-mod aura_guard;
+#[cfg(any(
+    all(feature = "standalone", feature = "dsh-companion"),
+    not(any(feature = "standalone", feature = "dsh-companion")),
+    all(feature = "dsh-companion", feature = "guest-trial")
+))]
+compile_error!(
+    "Use standalone (optionally guest-trial) or --no-default-features --features dsh-companion"
+);
+use aura_runtime::aura_guard;
+use aura_runtime::{
+    apply_history_profile, persist_global_config_change, persist_profile_config,
+    prepare_profile_activation, preserve_runtime_config_fields, should_show_settings_on_startup,
+    ReplayDestination, StartupLoadIssues,
+};
 mod autostart;
 mod capabilities;
 mod clipboard_monitor;
-mod config;
+use aura_runtime::config;
 mod desktop;
 mod diagnostics;
 #[cfg(feature = "guest-trial")]
 mod guest_endpoint;
 #[cfg(feature = "guest-trial")]
 mod guest_trial;
-mod history;
+use aura_runtime::history;
 #[cfg(aura_host)]
 mod host;
 mod hotkey;
 mod i18n;
-pub mod interaction;
+pub use aura_runtime::interaction;
 #[cfg(target_os = "linux")]
 mod linux_desktop;
-mod mcp;
-#[cfg(windows)]
-mod mcp_job;
 mod network;
-mod profiles;
+use aura_runtime::profiles;
 mod readiness;
 mod recovery;
 mod secrets;
 mod selection;
-#[cfg(test)]
-mod settings_commit_tests;
 #[cfg(windows)]
 mod transfer;
 mod translate;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod updates;
 #[cfg(windows)]
-mod windows_events;
+use aura_runtime::windows_events;
 
 use capabilities::get_system_capabilities;
 
 use config::{AppConfig, Provider, WindowPlacement};
+use selection::shared::CursorAnchor;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -375,7 +384,7 @@ async fn clear_pending_dispatch(app: &AppHandle, dispatch_id: u32) {
 async fn record_request_identity(
     app: &AppHandle,
     lifetime: WindowLifetime,
-    registration: &RegisteredTranslation<'_>,
+    registration: &RegisteredTranslation,
     identity: interaction::RequestIdentity,
     dispatch_id: Option<u32>,
 ) -> Result<bool, String> {
@@ -606,12 +615,6 @@ impl TranslationRuntimeState {
     }
 }
 
-#[derive(Clone, Copy)]
-struct CursorAnchor {
-    x: f64,
-    y: f64,
-}
-
 #[derive(Clone, Serialize)]
 struct ProviderDefaults {
     base_url: String,
@@ -625,30 +628,6 @@ struct DaemonErrorPayload {
     code: String,
     message: String,
     recoverable: bool,
-}
-
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct ReplayDestination {
-    active_profile_id: String,
-    provider: Provider,
-    api_base_url: String,
-    model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    stdio_binding: Option<String>,
-}
-
-impl ReplayDestination {
-    fn check(&self, config: &AppConfig) -> Result<(), String> {
-        if self.active_profile_id != config.active_profile_id
-            || self.provider != config.provider
-            || self.api_base_url != config.api_base_url
-            || self.model != config.model
-            || self.stdio_binding != history::stdio_binding(config)
-        {
-            return Err("重译目的地已更改，请重新确认".into());
-        }
-        Ok(())
-    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -667,13 +646,6 @@ struct ReadinessProbeCache {
     fingerprint: Option<String>,
     checked_at: Option<Instant>,
     result: Option<readiness::ProviderProbeResult>,
-}
-
-#[derive(Default)]
-struct StartupLoadIssues {
-    config: Vec<String>,
-    profiles: Vec<String>,
-    history: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -943,34 +915,6 @@ async fn replay_translation_history_entry(
     Ok(())
 }
 
-fn apply_history_profile(
-    request_config: &mut AppConfig,
-    entry: &history::TranslationHistoryEntry,
-    profiles: &profiles::TranslationProfilesStore,
-) -> Result<(), String> {
-    let endpoint = entry.replay_endpoint();
-    desktop::validate(&request_config.desktop, &entry.provider, endpoint)?;
-    let profile_id = entry
-        .profile_id
-        .as_deref()
-        .unwrap_or(profiles::DEFAULT_PROFILE_ID);
-    let profile = profiles
-        .find(profile_id)
-        .filter(|p| {
-            p.provider == entry.provider
-                && p.provider.canonical_base_url(&p.api_base_url) == endpoint
-                && (entry.provider != Provider::Mcp || p.model == entry.model)
-        })
-        .ok_or("原方案已改变，请改用当前方案重译")?;
-    profile.apply_to_config(request_config);
-    history::verify_stdio_binding(request_config, entry.stdio_binding.as_deref())?;
-    secrets::hydrate_api_key(request_config)?;
-    request_config.source_lang.clone_from(&entry.source_lang);
-    request_config.target_lang.clone_from(&entry.target_lang);
-    request_config.model.clone_from(&entry.model);
-    Ok(())
-}
-
 #[tauri::command]
 async fn probe_provider(
     app: AppHandle,
@@ -984,17 +928,17 @@ async fn probe_provider(
     secrets::check_destination(&config, &saved)?;
     desktop::validate_model(&config.desktop, &config.model)?;
     config.desktop.proxy.clone_from(&saved.desktop.proxy);
-    let client = app.state::<network::Clients>().for_service(&config)?;
+    let runtime = app.state::<aura_runtime::Runtime>();
     #[cfg(aura_host)]
     if config.provider == Provider::Host {
         // A sign-out or account change must invalidate the result immediately.
-        return Ok(readiness::probe_provider(&client, &config).await);
+        return runtime.probe(config).await;
     }
     if matches!(
         config.provider,
         Provider::Compatible | Provider::Mcp | Provider::Ollama
     ) {
-        let result = translate::translate_setup_sample(&client, &config).await;
+        let result = runtime.sample(config).await?;
         return Ok(readiness::ProviderProbeResult {
             ok: result.ok,
             message: result.message,
@@ -1006,7 +950,7 @@ async fn probe_provider(
         return Ok(cached);
     }
 
-    let result = readiness::probe_provider(&client, &config).await;
+    let result = runtime.probe(config).await?;
     store_probe_result(readiness_state.inner(), fingerprint, result.clone());
     Ok(result)
 }
@@ -1147,6 +1091,7 @@ fn save_window_placement(
 /// Run the sample against the saved profile and only finish setup while it still matches.
 #[tauri::command]
 async fn trial_translate(
+    runtime: State<'_, aura_runtime::Runtime>,
     state: State<'_, ConfigState>,
     config: AppConfig,
 ) -> Result<translate::TrialTranslationResult, String> {
@@ -1156,8 +1101,7 @@ async fn trial_translate(
     }
 
     desktop::validate(&saved.desktop, &saved.provider, &saved.api_base_url)?;
-    let client = network::Clients::default().for_service(&saved)?;
-    let result = translate::translate_setup_sample(&client, &saved).await;
+    let result = runtime.sample(saved.clone()).await?;
 
     let mut current = state.write().unwrap();
     if !same_trial_config(&current, &saved) {
@@ -1446,74 +1390,6 @@ fn persist_config_and_sync(
     Ok(())
 }
 
-fn persist_profile_config(
-    state: &ConfigState,
-    profiles_state: &ProfilesState,
-    old_config: Option<&AppConfig>,
-    config: &mut AppConfig,
-    revision: &mut u64,
-    next_profiles: Option<profiles::TranslationProfilesStore>,
-) -> Result<Option<&'static str>, String> {
-    let mut current = state.write().unwrap();
-    let mut profiles = profiles_state.write().unwrap();
-    preserve_runtime_config_fields(config, &current);
-    let removed = if let Some(next) = &next_profiles {
-        let remaining: std::collections::HashSet<_> =
-            next.profiles.iter().map(|p| p.id.as_str()).collect();
-        profiles
-            .profiles
-            .iter()
-            .map(|p| p.id.as_str())
-            .filter(|id| *id != config.active_profile_id && !remaining.contains(id))
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    let changes = secrets::PendingKeys::stage(config, old_config, removed.into_iter())?;
-    let mut next_profiles = next_profiles.unwrap_or_else(|| profiles.snapshot());
-    if let Err(error) = config.save() {
-        changes.rollback(true)?;
-        return Err(error);
-    }
-    if let Err(error) = next_profiles.sync_active_profile_from_config(config) {
-        let restored = current.save();
-        changes.rollback(restored.is_ok())?;
-        if let Err(restore_error) = restored {
-            return Err(format!(
-                "{error} Unable to restore the previous configuration: {restore_error}"
-            ));
-        }
-        return Err(error);
-    }
-    *profiles = next_profiles;
-    *current = config.clone();
-    *revision += 1;
-    if let Some(old) = old_config {
-        secrets::remove_replaced_system_key(config, old);
-    }
-    Ok(changes.commit())
-}
-
-fn preserve_runtime_config_fields(config: &mut AppConfig, current: &AppConfig) {
-    config.setup_completed = current.setup_completed;
-    config.settings_window_placement = current.settings_window_placement.clone();
-    config.pinned_translation_placement = current.pinned_translation_placement.clone();
-}
-
-fn persist_global_config_change(
-    state: &ConfigState,
-    revision: &mut u64,
-    apply: impl FnOnce(&mut AppConfig),
-) -> Result<AppConfig, String> {
-    let mut current = state.write().unwrap();
-    let mut next = current.clone();
-    apply(&mut next);
-    next.save()?;
-    *current = next.clone();
-    *revision += 1;
-    Ok(next)
-}
-
 fn publish_config_update(app: &AppHandle, config: &AppConfig) {
     selection::invalidate(app);
     sync_existing_windows(app, config);
@@ -1783,7 +1659,7 @@ fn readiness_probe_fingerprint(config: &AppConfig) -> String {
         config.provider,
         config.provider.canonical_base_url(&config.api_base_url),
         config.model.trim(),
-        config.api_key.trim(),
+        secrets::credential_ref(config),
         config.desktop.proxy
     )
 }
@@ -2343,15 +2219,6 @@ fn restore_settings_window(window: &WebviewWindow, config: &AppConfig) {
     }
 }
 
-/// Whether the settings/onboarding window should open on launch.
-///
-/// Keyed on the explicit `setup_completed` flag rather than window placement. Placement was only
-/// ever a proxy for "has this person been here before", and it could both re-open Setup for
-/// configured users and skip it for users who closed the window before configuring anything.
-fn should_show_settings_on_startup(config: &AppConfig) -> bool {
-    !config.setup_completed || secrets::credential_warning(config).is_some()
-}
-
 #[cfg(feature = "guest-trial")]
 fn should_show_guest_trial(app: &AppHandle, config: &AppConfig) -> bool {
     !config.desktop.local_only
@@ -2903,23 +2770,6 @@ async fn read_translation_clipboard(window: WebviewWindow) -> Result<Option<Stri
     }
     let _ = window;
     Err("当前窗口无法通过此操作读取剪贴板。".to_string())
-}
-
-fn prepare_profile_activation(
-    profile: &profiles::TranslationProfile,
-    config: &mut AppConfig,
-) -> Result<(), String> {
-    let already_active = config.active_profile_id == profile.id;
-    profile.apply_to_config(config);
-    desktop::validate(&config.desktop, &config.provider, &config.api_base_url)?;
-    if let Some(warning) = secrets::credential_warning(config) {
-        config.api_key.clear();
-        if already_active {
-            return Err(warning.into());
-        }
-        return Ok(());
-    }
-    secrets::hydrate_api_key(config)
 }
 
 async fn activate_profile_by_id(
@@ -3643,9 +3493,14 @@ pub fn run() {
     if !host::handshake() {
         return;
     }
+    #[cfg(aura_host)]
+    let scope = aura_runtime::RuntimeScope::LegacyDsh;
+    #[cfg(not(aura_host))]
+    let scope = aura_runtime::RuntimeScope::Legacy;
+    let runtime = aura_runtime::Runtime::start(scope).expect("Unable to bind Aura storage");
     #[cfg(all(aura_host, debug_assertions))]
     if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--check-host-pipes")) {
-        host::check_development_pipes();
+        host::check_development_pipes(&runtime);
         return;
     }
     let process_start = ProcessStart(Instant::now());
@@ -3654,7 +3509,7 @@ pub fn run() {
     let ui_ready_state = UiReadyState::default();
     let runtime_state: RuntimeState = Arc::new(Mutex::new(AppRuntimeState::default()));
 
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().manage(runtime);
     #[cfg(windows)]
     let (wake, mut activations) = watch::channel(Launch::Normal);
     #[cfg(windows)]
@@ -3671,7 +3526,6 @@ pub fn run() {
     let builder = builder.manage(guest_trial::GuestTrial::from_environment());
     let mut builder = builder
         .manage(selection::SelectionState::default())
-        .manage(network::Clients::default())
         .manage(SettingsMutationState::default())
         .manage(readiness_state)
         .manage(ui_ready_state)
@@ -3831,7 +3685,7 @@ pub fn run() {
             #[cfg(windows)]
             let foreground = {
                 let wake = app.state::<Arc<tokio::sync::Notify>>().inner().clone();
-                let (events, foreground) = windows_events::Events::start(wake);
+                let (events, foreground) = windows_events::Events::start(move || wake.notify_one());
                 app.manage(events);
                 foreground
             };
@@ -3860,6 +3714,8 @@ pub fn run() {
                     }
                 });
             }
+            #[cfg(aura_host)]
+            host::ready()?;
             let launch = Launch::parse(std::env::args_os());
             if tray_ready && launch == Launch::Login {
                 return Ok(());
@@ -3891,10 +3747,13 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
-            #[cfg(windows)]
             if matches!(event, tauri::RunEvent::Exit) {
+                #[cfg(windows)]
                 if let Some(events) = app.try_state::<windows_events::Events>() {
                     events.stop();
+                }
+                if let Some(runtime) = app.try_state::<aura_runtime::Runtime>() {
+                    let _ = runtime.shutdown();
                 }
             }
             if let tauri::RunEvent::ExitRequested {

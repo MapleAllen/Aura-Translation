@@ -17,45 +17,7 @@ const FILES: [&str; 3] = ["aura.log", "aura.1.log", "aura.2.log"];
 const RECENT: usize = 8;
 static LOG: OnceLock<Mutex<Log>> = OnceLock::new();
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-#[allow(dead_code)]
-pub(crate) enum Code {
-    Started,
-    Panic,
-    FrontendError,
-    FrontendRejection,
-    ClipboardWrite,
-    ClipboardListener,
-    ForegroundListener,
-    Config,
-    Profiles,
-    History,
-    Tray,
-    Window,
-    Selection,
-    Hotkey,
-    CredentialOpen,
-    CredentialRead,
-    CredentialWrite,
-    CredentialDelete,
-    CredentialCommit,
-    UpdateCheck,
-    UpdateAsset,
-    UpdateDownload,
-    UpdateSignature,
-    UpdateInstall,
-    UpdateTimeout,
-    UpdateTls,
-    UpdateProxy,
-    Network,
-    NetworkTimeout,
-    NetworkTls,
-    NetworkProxy,
-    Autostart,
-    McpJob,
-    Daemon,
-}
+pub(crate) use aura_runtime::diagnostics::Code;
 
 #[derive(Serialize, Deserialize)]
 struct Entry {
@@ -69,7 +31,7 @@ struct Log {
 }
 
 fn logs_dir() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|p| p.join(crate::config::data_folder()).join("logs"))
+    aura_runtime::scope::logs_dir()
 }
 
 impl Log {
@@ -151,6 +113,7 @@ impl Log {
 
 pub(crate) fn start() {
     LOG.get_or_init(|| Mutex::new(Log::new(logs_dir())));
+    aura_runtime::diagnostics::install(record);
     record(Code::Started);
 }
 
@@ -278,13 +241,11 @@ pub(crate) fn transport_code(
     }
 }
 
-pub(crate) fn service_failure(error: &reqwest::Error, config: Option<&crate::AppConfig>) {
-    let route = config
-        .filter(|_| error.is_connect())
-        .and_then(|c| crate::network::Route::for_service(c).ok());
-    record(transport_code(error, route.as_ref(), Code::Network));
+#[cfg(feature = "guest-trial")]
+pub(crate) fn service_failure(error: &reqwest::Error, _: Option<&crate::AppConfig>) {
+    record(transport_code(error, None, Code::Network));
 }
-
+#[cfg(feature = "guest-trial")]
 pub(crate) fn http_status(status: reqwest::StatusCode) {
     if status == reqwest::StatusCode::PROXY_AUTHENTICATION_REQUIRED {
         record(Code::NetworkProxy);

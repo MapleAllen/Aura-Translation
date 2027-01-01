@@ -41,39 +41,35 @@ function Expand-AuraSignedPayload {
     Get-ChildItem -LiteralPath (Join-Path $directoryPath '$PLUGINSDIR') -File -Filter '*.dll'
 }
 
-# Only the standard, unsigned Tauri project files are copied. The bundle command
-# runs on a scratch copy of the raw executable, never on a signed application.
-function Copy-AuraBundleProject([string]$Stage, [string]$Target) {
-    $sourceRoot = Split-Path $PSScriptRoot
-    $release = "src-tauri/target/$Target/release"
-    foreach ($file in @('package.json','package-lock.json','src-tauri/tauri.conf.json','src-tauri/Cargo.toml',
-            'src-tauri/crates/aura-core/Cargo.toml','src-tauri/crates/aura-core/src/lib.rs',
-            'src-tauri/Cargo.lock','src-tauri/build.rs','src-tauri/src/main.rs','src-tauri/src/lib.rs',
-            'src-tauri/examples/verify_update.rs','src-tauri/installer/hooks.nsh',"$release/aura-translation.exe")) {
-        $dest = Join-Path $stage $file
-        New-Item -ItemType Directory -Path (Split-Path $dest) -Force | Out-Null
-        Copy-Item -LiteralPath (Join-Path $sourceRoot $file) -Destination $dest
+function Get-AuraNsisCompiler {
+    $tools = (New-Item -ItemType Directory -Force "$PSScriptRoot/../artifacts/tools").FullName
+    $zip = "$tools/nsis-3.13.zip"
+    if (!(Test-Path -LiteralPath $zip)) {
+        Invoke-WebRequest 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip' -OutFile $zip -MaximumRetryCount 2
     }
-    Copy-Item -LiteralPath "$sourceRoot/src-tauri/icons" -Destination "$stage/src-tauri/icons" -Recurse
+    if ((Get-FileHash $zip).Hash -ne 'BA63DFFC4410EE89193E1CB5A41989991BD77C61068DA17E3156D136B7B0B3D8') {
+        throw 'Unexpected NSIS toolchain digest.'
+    }
+    Expand-Archive -LiteralPath $zip -DestinationPath $tools -Force
+    return "$tools/nsis-3.13/makensis.exe"
 }
 
-function Read-AuraNsisTemplate([string]$Path) {
-    # Tauri 2.12.6 declares its legacy spelling with an empty value. NSIS treats
-    # that as an undefined string (6040). Resolve it to the actual localized key.
-    $source = Get-Content -LiteralPath $Path -Raw
-    $source.Replace('LangString choowHowToInstall 0 ""', 'LangString choowHowToInstall 0 "$(chooseHowToInstall)"')
-}
-
-function Get-AuraNsisPayloadHash([string]$Application) {
-    # Latin1 maps bytes 1:1. Predict Tauri's substitution without ever
-    # writing the input. The extracted NSIS payload is checked separately.
-    $encoding = [Text.Encoding]::Latin1
-    $raw = $encoding.GetString([IO.File]::ReadAllBytes($Application))
-    $marker = '__TAURI_BUNDLE_TYPE_VAR_UNK'
-    $index = $raw.IndexOf($marker, [StringComparison]::Ordinal)
-    if ($index -lt 0 -or $index -ne $raw.LastIndexOf($marker, [StringComparison]::Ordinal)) {
-        throw 'Expected exactly one raw UNK bundle marker.'
+function New-AuraNsis([string]$Release, [string]$Arch, [string]$Version, [string]$Application) {
+    $root = Split-Path $PSScriptRoot
+    $app = (Resolve-Path -LiteralPath $Application).Path
+    if ($Version -cnotmatch '^\d+\.\d+\.\d+(-rc\.\d+)?$' -or $Arch -cnotin @('x64','arm64') -or
+        (Split-Path $app -Leaf) -cne 'aura-translation.exe' -or ($app+$root) -match '[$"\r\n]') {
+        throw 'Invalid NSIS input.'
     }
-    $expected = $raw.Replace($marker, '__TAURI_BUNDLE_TYPE_VAR_NSS')
-    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($encoding.GetBytes($expected)))
+    $compiler = Get-AuraNsisCompiler
+    $dir = (New-Item -ItemType Directory -Force "$Release/nsis/$Arch").FullName
+    $out = (New-Item -ItemType Directory -Force "$Release/bundle/nsis").FullName
+    $template = Get-Content -LiteralPath "$root/native/installer/installer.nsi" -Raw
+    $template.Replace('@VERSION@',$Version).Replace('@NUMERIC@',($Version.Split('-')[0]+'.0')).
+        Replace('@ARCH@',$Arch).Replace('@ICON@',"$root\src-tauri\icons\icon.ico").
+        Replace('@HOOKS@',"$root\src-tauri\installer\hooks.nsh").Replace('@APP@',$app) |
+        Set-Content "$dir/installer.nsi" -Encoding utf8BOM
+    & $compiler /V2 /WX "$dir\installer.nsi"
+    if ($LASTEXITCODE) { throw "NSIS compilation failed for $Arch." }
+    Copy-Item "$dir/nsis-output.exe" "$out/Aura Translation_${Version}_${Arch}-setup.exe" -Force
 }

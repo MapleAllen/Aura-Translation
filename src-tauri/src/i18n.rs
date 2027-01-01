@@ -1,39 +1,30 @@
 //! Native UI and WebViews share one message catalog. Serialization, routing
 //! decisions, prompts, model IDs and user-supplied labels are never localized.
-use std::collections::HashMap;
+use aura_runtime::i18n::Catalog;
 use std::sync::OnceLock;
 
+fn catalog() -> &'static Catalog {
+    static CATALOG: OnceLock<Catalog> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        #[cfg(feature = "guest-trial")]
+        let extra = Some(include_str!("../../ui/lib/locales/guest.en.json"));
+        #[cfg(not(feature = "guest-trial"))]
+        let extra = None;
+        Catalog::load(extra)
+    })
+}
+
 pub(crate) fn text<'a>(language: &str, label: &'a str) -> &'a str {
-    static ENGLISH: OnceLock<HashMap<String, String>> = OnceLock::new();
     if language != "en" {
         return label;
     }
-    let catalog = ENGLISH.get_or_init(|| {
-        let catalog =
-            serde_json::from_str(include_str!("../../ui/lib/locales/en.json")).unwrap_or_default();
-        #[cfg(feature = "guest-trial")]
-        let catalog = {
-            let mut catalog: HashMap<String, String> = catalog;
-            let guest: HashMap<String, String> =
-                serde_json::from_str(include_str!("../../ui/lib/locales/guest.en.json"))
-                    .unwrap_or_default();
-            catalog.extend(guest);
-            catalog
-        };
-        catalog
-    });
-    catalog.get(label).map(String::as_str).unwrap_or(label)
+    catalog().text(language, label)
 }
 
 pub(crate) fn message(language: &str, body: &str) -> String {
     let localize = |s: &str| text(language, s).to_string();
     if language != "en" {
         return body.into();
-    }
-    for suffix in ["可打开翻译窗口手动输入。", "请先配置翻译服务。"] {
-        if let Some(reason) = body.strip_suffix(suffix).filter(|s| !s.is_empty()) {
-            return format!("{} {}", localize(reason), localize(suffix));
-        }
     }
     if let Some(reason) = body.strip_prefix("请修改翻译方案。") {
         return format!("{} {}", localize("请修改翻译方案。"), localize(reason));
@@ -45,7 +36,7 @@ pub(crate) fn message(language: &str, body: &str) -> String {
     {
         return format!("Retrying the last request in the background (attempt {n}).");
     }
-    localize(body)
+    catalog().system_message(language, body)
 }
 
 #[test]

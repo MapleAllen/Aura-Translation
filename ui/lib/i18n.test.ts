@@ -2,8 +2,14 @@ import { afterEach, expect, it } from 'vitest';
 import { setInterfaceLanguage, tr, systemMessage } from './i18n.svelte';
 import english from './locales/en.json';
 import guestEnglish from './locales/guest.en.json';
+import sharedCases from './i18n.cases.json';
 
 afterEach(() => setInterfaceLanguage('zh-CN'));
+
+it.each(sharedCases)('Rust / Svelte parity · $op · $lang · $input', ({ op, lang, input, args, expected }) => {
+  setInterfaceLanguage(lang);
+  expect(op === 'tr' ? tr(input, ...args) : systemMessage(input)).toBe(expected);
+});
 
 it('only loads the online guest catalog for opted-in builds', () => {
   expect(Object.hasOwn(english, 'Aura 在线试译')).toBe(false);

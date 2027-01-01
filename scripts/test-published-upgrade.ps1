@@ -10,7 +10,7 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:AURA_DISPOSABLE_RUNNER -cne 'github
 }
 $root = Split-Path $PSScriptRoot
 $version = (Get-Content -LiteralPath "$root/package.json" -Raw | ConvertFrom-Json).version
-$release = "$root/src-tauri/target/x86_64-pc-windows-msvc/release"
+$release = "$root/artifacts/windows/x86_64-pc-windows-msvc/release"
 $setup = (Get-Item -LiteralPath "$release/bundle/nsis/Aura Translation_$($version)_x64-setup.exe").FullName
 $dest = Join-Path $env:RUNNER_TEMP 'Aura Upgrade'
 $binary = Join-Path $dest 'aura-translation.exe'

@@ -23,6 +23,7 @@ function image(arch) {
   data.write('PE\0\0', 128)
   data.writeUInt16LE(arch === 'x64' ? 0x8664 : 0xaa64, 132)
   data.writeUInt16LE(0x20b, 152)
+  data.write('Aura Translation for DSH (Rune)', 160, 'utf16le')
   return data
 }
 
@@ -62,6 +63,12 @@ test('preview requires both native architectures, fixed commit and a prerelease'
   await assert.rejects(inspectPreview(directory, origin), /Unexpected/)
 })
 
+test('a Windows executable with the right architecture but no Rune package identity cannot be staged', async t => {
+  const { directory, binaries } = await fixture(t)
+  await writeFile(binaries.x64, image('x64').fill(0, 160))
+  await assert.rejects(stagePackage(directory, { x64: binaries.x64 }), /packaged Rune DSH/)
+})
+
 test('the developer package is single-architecture and resolves a local SDK with no install scripts', async t => {
   const { directory, binaries } = await fixture(t)
   const m = await stagePackage(directory, { arm64: binaries.arm64 })
@@ -71,6 +78,10 @@ test('the developer package is single-architecture and resolves a local SDK with
   assert.deepEqual(await readFile(join(directory, 'native/win32-arm64/aura-dsh.exe')), image('arm64'))
   const entry = pathToFileURL(join(directory, 'index.js'))
   assert.equal(resolveNative(entry, 'dsh', 'win32', 'arm64'), await realpath(join(directory, 'native/win32-arm64/aura-dsh.exe')))
+  for (const patch of [{ cpu: ['x64'] }, { os: ['linux'] }]) {
+    await writeFile(join(directory, 'package.json'), JSON.stringify({ ...m, ...patch }))
+    assert.throws(() => resolveNative(entry, 'dsh', 'win32', 'arm64'), { code: 'mismatch' })
+  }
 })
 
 const json = async path => JSON.parse(await readFile(path, 'utf8'))
@@ -410,6 +421,12 @@ test('actions are pinned and distribution runs only in a separate guarded workfl
     assert.ok((await readFile(join(root, readme), 'utf8')).includes(indexUrl))
   }
   assert.match(build, /-PreviewNative/)
+  const checks = await readFile(join(root, 'native/scripts/check.ps1'), 'utf8')
+  assert.match(build, /run: \.\/native\/scripts\/check\.ps1 -Product DSH\s*$/m)
+  assert.match(checks, /'DSH' \{ 'dsh-companion', 'dsh-package' \}/)
+  assert.match(checks, /'--no-default-features', '--features', \$feature/)
+  assert.match(checks, /cargo test @flags/)
+  assert.doesNotMatch(build + checks, /webview2|tauri\/custom-protocol|vite\/bin|--all-features/i)
   assert.match(build, /aarch64-pc-windows-msvc/)
   assert.doesNotMatch(publish, /pull_request|gh release|secrets\.|windows-release|npm (ci|install|publish)/)
   assert.match(publish, /github\.ref == 'refs\/heads\/main'/)

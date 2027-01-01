@@ -1,0 +1,14 @@
+[workspace]
+members = ["crates/aura-spike", "crates/aura-desktop"]
+resolver = "3"
+
+[workspace.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "ee8292efbc2fae95cba793cdda7db67c8221f25f", default-features = false }
+rune-win32 = { git = "https://github.com/anomalyco/rune", rev = "ee8292efbc2fae95cba793cdda7db67c8221f25f" }
+
+# Keep all three size measurements comparable with the desktop release profile.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

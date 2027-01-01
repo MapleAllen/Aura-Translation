@@ -17,8 +17,8 @@
 ## 通用构建与 Git 预览发布
 
 1. 在 `plugins/dsh-aura-translation/package.json` 设置递增的 `X.Y.Z-preview.N`，保留 `private: true`。核对中英文未签名提示、计费说明与 DSH 版本范围。无需修改桌面版版本号。
-2. 通过 PR 审查并合并。插件的 `verify` 检查宿主协议、界面、原生适配和隔离的 Git 发布测试。PR 在临时 Windows 机器上使用真实 WebView2 运行 x64 调试组件，等设置页报告就绪后检查正常退出，跳过预览包生产。独立版仍执行自己的 Windows 检查。
-3. 相关改动合入主分支后，[DSH plugin](https://github.com/MapleAllen/Aura-Translation/actions/workflows/dsh.yml) 在无签名密钥的 GitHub 托管 Windows 环境构建 x64 与 ARM64。原生组件须满足架构、产品版本、宿主标记、未签名和无游客试译要求。x64 在临时机器上检查 WebView2，启动发布构建并验证设置页就绪、空闲时无模型请求和停用后正常退出。仅当临时机器缺少运行时时，工作流会验证并执行微软签名的 WebView2 引导程序。ARM64 交叉构建，另需真机体验验证。
+2. 通过 PR 审查并合并。插件的 `verify` 检查宿主协议、共享运行库、Rune 管理中心、浮窗和隔离的 Git 发布测试。PR 在临时 Windows 机器上启动 x64 调试组件，核对握手和首窗就绪信号后检查正常退出，跳过预览包生产。独立版仍执行自己的 Windows 检查。
+3. 相关改动合入主分支后，[DSH plugin](https://github.com/MapleAllen/Aura-Translation/actions/workflows/dsh.yml) 在无签名密钥的 GitHub 托管 Windows 环境构建 x64 与 ARM64。原生组件须满足架构、产品版本、Rune 和宿主标记、未签名和无游客试译要求。x64 运行发布构建，验证管理中心就绪、进程未加载 WebView2、空闲时无模型请求和停用后正常退出。ARM64 交叉构建，另需真机体验验证。
 4. 组包作业将 SDK 放入插件根目录，写入 `provenance.json` 和 `SHA256SUMS.txt`。审核成功运行的 `dsh-unsigned-preview` 产物和源码提交。产物保留 14 天。若已过期，可从当前主分支手动运行同一构建工作流。
 5. **以下步骤仅适用于 Git。** 选择 npm 时直接转到[按架构发布](#按架构发布)。Git 发布时，维护者在 [Publish unsigned DSH preview](https://github.com/MapleAllen/Aura-Translation/actions/workflows/dsh-publish.yml) 选择 `main`，填写构建运行编号 `build_id`。默认 `check-only` 只核对构建来源。选择 `publish-unsigned-preview` 后，发布作业才取得 `contents: write`，使用 GitHub 自动提供的工作流令牌。
 6. 发布作业核对来源仓库、工作流、当前 `main` 提交、产物内容和校验值。它不会执行产物中的代码。先创建临时索引分支，成功后才创建不可变的包标签。若远端拒绝标签，作业只会撤回仍指向本次提案的分支。既有版本、过期构建、未清理的索引分支和缺失的历史包标签都会阻止发布。
@@ -44,7 +44,7 @@
 3. 只有最后的索引提案作业获得 Git 写权限。打开摘要中的比较链接，提交仅改 `distribution/dsh/index.json` 的 PR。新条目使用 npm 官方注册表，`aura` 字段保留构建编号、源码提交和三个归档的摘要供审查。对照准备作业输出，等待索引 CI 验证后合并。DSH 按版本安装，宿主不代替项目校验自定义记录。
 4. 保留旧 Git 条目及不可变标签。跨来源升级未得到实测保证，已有用户可先停用，再卸载插件并从同一索引选择目标版本。保留配置和历史，重新核对计费授权。异常时停止推荐新版，在版本选择器中重装已知可用且兼容的 Git 版本，或发布更高的修复版。关闭 PR 无法撤回已公开的 npm 包。
 
-[社区市场投稿材料](dsh-market.md)与本工作流分开。公开 npm 分发、项目索引更新和第三方收录各有单独的审核步骤。
+公开 npm 分发、项目索引更新和第三方收录各有单独的审核步骤。DSH Open 已固定 Git 包提交。项目索引合入且公开安装验证通过后，按[市场更新说明](dsh-market.md#从-webview2-切换到-rune)在原收录申请中请求复核。项目索引更新不会自动切换社区市场的来源。
 
 ## 验证公开安装入口
 
@@ -61,7 +61,9 @@ try {
 }
 ```
 
-如需在同一次安装中检查桌面组件，请在 `--public <包提交> <源码提交> <构建编号>` 后追加 `--smoke`。仅在退出 Aura 且没有插件用户数据的 [Windows 测试环境](dsh-development.md#验证与公开分发)中使用。脚本核对安装内容后启动匹配架构的未签名程序，等待 WebView2 设置页就绪，再停用并检查退出状态。账号和模型响应由测试替身提供。
+如需在同一次安装中检查桌面组件，请在 `--public <包提交> <源码提交> <构建编号>` 后追加 `--smoke`。仅在退出 Aura 且没有插件用户数据的 [Windows 测试环境](dsh-development.md#验证与公开分发)中使用。脚本核对安装内容后启动匹配架构的未签名程序，等待 Rune 管理中心就绪，再停用并检查退出状态。账号和模型响应由测试替身提供。
+
+**返回旧版。** 先停用 Rune 插件。若需要恢复已发布的 `0.1.0-preview.4`，在有 WebView2 的环境中通过相同索引选择旧版本，核对固定包提交 `f10c9ac7983effd5849d8bbffe1a00758d732d5c`。旧版继续使用 `aura-translation-dsh`，请先核对旧授权和触发设置。两个版本的数据分开保留，不要互相覆盖配置。
 
 索引由项目维护，用户需要手动添加，不代表 DSH 官方背书或内置推荐。Git 提交和校验值用于核对内容，不能证明 Windows 发布者身份。
 

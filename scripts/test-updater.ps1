@@ -10,7 +10,7 @@ if ($env:TAURI_SIGNING_PRIVATE_KEY -or $env:TAURI_SIGNING_PRIVATE_KEY_PATH -or
     $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -or $env:SIGNPATH_API_TOKEN) {
     throw 'Use an environment without release secrets for the smoke test.'
 }
-if (!(Test-Path -LiteralPath $verify -PathType Leaf)) { throw 'Build the verify_update example first.' }
+if (!(Test-Path -LiteralPath $verify -PathType Leaf)) { throw 'Build the aura-runtime verify_update example with native-updates first.' }
 if ($Installer) {
     $source = Get-Item -LiteralPath $Installer
     if ($source.Extension -ne '.exe' -or $source.Length -lt 100000) { throw 'Expected an NSIS smoke installer.' }

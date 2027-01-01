@@ -5,7 +5,7 @@ import { createRequire, registerHooks } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { once } from 'node:events'
-import { execFile, spawn } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdir, mkdtemp, readFile } from 'node:fs/promises'
 import { indexUrl, npmRegistry, repository } from './market-index.mjs'
@@ -129,6 +129,12 @@ try {
         else assert.equal(count, 0, 'Unexpected download of another architecture.')
       }
     }
+    if (!published && !fromArtifact) {
+      await verifySources(directory)
+      const read = root => readFile(join(root, 'native.json'), 'utf8')
+      assert.equal(await read(directory), await read(join(stage, 'package')))
+      resolveNative(pathToFileURL(join(directory, 'index.js')), 'dsh')
+    }
     console.log('Installed the Discover target into an isolated DSH profile')
   }
 } finally {
@@ -189,7 +195,7 @@ const ctx = {
 if (smoke) {
   const { smokeInstalled } = await import('./smoke-installed.mjs')
   const expectedDir = split ? nativeName('dsh-aura-translation', process.arch) : 'win32-' + process.arch
-  await smokeInstalled(plugin, ctx, home, expectedDir)
+  await smokeInstalled(plugin, ctx, expectedDir)
   assert.equal(calls, 0)
   assert.equal(lookups, 0)
   console.log('Installed plugin: UI ready, idle model calls 0, outstanding child processes 0')
@@ -238,35 +244,3 @@ await assert.rejects(adapter.translate(request, signal, () => {}), { message: 'l
 assert.equal(statusListener, undefined)
 assert.equal(calls, 2)
 console.log('DSH in-memory sessions, block assembly, Flash-only dispatch and failure boundaries passed')
-
-if (!published && !split) {
-  const { connect } = await import(pathToFileURL(join(directory, 'host.js')))
-  finish = 'stop'
-  const child = spawn(join(directory, 'native/win32-' + process.arch + '/aura-dsh.exe'),
-    ['--aura-companion', '--check-host-pipes'], { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'], timeout: 25_000 })
-  const exit = once(child, 'close')
-  const types = []
-  const warnings = []
-  const close = connect(child, {
-    id: adapter.id,
-    probe(signal) {
-      types.push('probe')
-      return adapter.probe(signal)
-    },
-    translate(message, signal, emit) {
-      types.push('translate')
-      assert.equal(message.text, 'Hello, world!')
-      assert.match(message.instruction, /Chinese/)
-      request.text = message.text
-      request.instruction = message.instruction
-      return adapter.translate(message, signal, emit)
-    },
-  }, code => warnings.push(code))
-  const [exitCode] = await exit
-  await close()
-  assert.deepEqual(warnings, [])
-  assert.equal(exitCode, 0)
-  assert.deepEqual(types, ['probe', 'translate'])
-  assert.equal(calls, 3)
-  console.log('Bundled Windows child -> private pipes -> DSH test adapter -> native sample passed')
-}
