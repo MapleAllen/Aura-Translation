@@ -88,14 +88,13 @@ Function .onInit
     Abort
 FunctionEnd
 
-Section Install
-  SetOutPath "$INSTDIR"
-  ; Wait for the approving client to exit. Never terminate running processes.
+; $2 is an installation directory. Never terminate running processes.
+Function WaitForExit
   StrCpy $0 80
   wait:
-    IfFileExists "$INSTDIR\${MAINBINARYNAME}.exe" 0 ready
+    IfFileExists "$2\${MAINBINARYNAME}.exe" 0 ready
     ClearErrors
-    FileOpen $1 "$INSTDIR\${MAINBINARYNAME}.exe" a
+    FileOpen $1 "$2\${MAINBINARYNAME}.exe" a
     ${If} ${Errors}
       IntOp $0 $0 - 1
       ${If} $0 <= 0
@@ -108,6 +107,18 @@ Section Install
     ${EndIf}
     FileClose $1
   ready:
+FunctionEnd
+
+Section Install
+  ; 0.4.0 predates the session mutex. A new destination still shares its data.
+  ReadRegStr $2 HKCU "${PRODUCTKEY}" ""
+  ${If} $2 != ""
+  ${AndIf} $2 != $INSTDIR
+    Call WaitForExit
+  ${EndIf}
+  StrCpy $2 $INSTDIR
+  Call WaitForExit
+  SetOutPath "$INSTDIR"
   ClearErrors
   File "${MAINBINARYSRCPATH}"
   WriteUninstaller "$INSTDIR\uninstall.exe"

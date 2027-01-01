@@ -16,6 +16,7 @@ $root = (New-Item -ItemType Directory -Path "$env:TEMP\AuraLifecycleTest-$id").F
 $name = "AuraFixture-$id"
 $binary = "aura-fixture-$id"
 $dest = "$root\test install"
+$alternate = "$root\other install"
 $uninstall = "$base\Uninstall\$name"
 $run = "$base\Run"
 $approval = "$base\Explorer\StartupApproved\Run"
@@ -25,9 +26,9 @@ function Read-FixtureValue([string]$Path, [string]$Key) {
     if (!$sub) { return }
     try { $sub.GetValue($Key) } finally { $sub.Dispose() }
 }
-function Invoke-Fixture([string]$Exe, [string]$Options, [switch]$ExpectFailure) {
+function Invoke-Fixture([string]$Exe, [string]$Options, [int]$ExpectedExitCode = 0) {
     $result = Start-Process -FilePath $Exe -ArgumentList $Options -WindowStyle Hidden -Wait -PassThru
-    if (($result.ExitCode -ne 0) -ne $ExpectFailure.IsPresent) {
+    if ($result.ExitCode -ne $ExpectedExitCode) {
         throw "Unexpected exit code $($result.ExitCode) running $Exe $Options"
     }
 }
@@ -101,12 +102,24 @@ try {
     $k = $registry.CreateSubKey($approval)
     try { $k.SetValue($name, $disabled) } finally { $k.Dispose() }
     Set-Content -LiteralPath "$root\data\history.json" -Value '[]' -NoNewline
+    # 0.4.0 has no mutex. Simulate a running image at the registered location
+    # even when the user chooses a different destination for the upgrade.
+    $busy = [IO.File]::OpenRead("$dest\$binary.exe")
+    try {
+        Invoke-Fixture "$root\setup-$candidate.exe" "/S /NS /D=$alternate" -ExpectedExitCode 3
+        Invoke-Fixture "$root\setup-$candidate.exe" '/S /UPDATE /NS' -ExpectedExitCode 3
+    } finally { $busy.Dispose() }
+    if ((Test-Path -LiteralPath "$alternate\$binary.exe") -or
+        (Read-FixtureValue $uninstall 'DisplayVersion') -ne '0.4.0' -or
+        (Get-FileHash -LiteralPath "$dest\$binary.exe").Hash -ne $hashes['0.4.0']) {
+        throw 'Busy upgrade changed the installation.'
+    }
     Invoke-Fixture "$root\setup-$candidate.exe" "/P /UPDATE /NS"
     if ((Read-FixtureValue $uninstall 'DisplayVersion') -ne $candidate -or
         (Get-FileHash -LiteralPath "$dest\$binary.exe").Hash -ne $hashes[$candidate] -or
         (Read-FixtureValue $run $name) -ne ('"' + $dest + '\' + $binary + '.exe" --login') -or
         ((Read-FixtureValue $approval $name) -join ',') -ne ($disabled -join ',')) { throw 'Upgrade changed startup policy or failed to repair path' }
-    Invoke-Fixture "$root\setup-0.4.0.exe" "/S /NS /D=$dest" -ExpectFailure
+    Invoke-Fixture "$root\setup-0.4.0.exe" "/S /NS /D=$dest" -ExpectedExitCode 2
     if ((Read-FixtureValue $uninstall 'DisplayVersion') -ne $candidate -or
         (Get-FileHash -LiteralPath "$dest\$binary.exe").Hash -ne $hashes[$candidate]) { throw 'Downgrade damaged installation' }
     Invoke-Fixture "$root\setup-$next.exe" "/S /UPDATE /NS"
@@ -114,18 +127,18 @@ try {
         (Get-FileHash -LiteralPath "$dest\$binary.exe").Hash -ne $hashes[$next] -or
         (Read-FixtureValue $run $name) -ne ('"' + $dest + '\' + $binary + '.exe" --login') -or
         ((Read-FixtureValue $approval $name) -join ',') -ne ($disabled -join ',')) { throw 'Second upgrade failed' }
-    Invoke-Fixture "$root\setup-$candidate.exe" '/S /UPDATE /NS' -ExpectFailure
+    Invoke-Fixture "$root\setup-$candidate.exe" '/S /UPDATE /NS' -ExpectedExitCode 2
     if ((Read-FixtureValue $uninstall 'DisplayVersion') -ne $next -or
         (Get-FileHash -LiteralPath "$dest\$binary.exe").Hash -ne $hashes[$next]) { throw 'Update accepted an older release' }
     Invoke-Fixture "$dest\uninstall.exe" '/S'
     if ((Read-FixtureValue $run $name) -or (Read-FixtureValue $approval $name) -or (Read-FixtureValue $uninstall 'DisplayVersion') -or
         (Test-Path -LiteralPath "$dest\$binary.exe") -or (Test-Path -LiteralPath "$dest\uninstall.exe") -or
         (Get-Content -LiteralPath "$root\data\history.json" -Raw) -ne '[]') { throw 'Uninstall failed to clean owned entries or preserve data' }
-    "PASS isolated installer versions 0.4.0 -> $candidate -> $next, payload hashes, disabled startup preservation, downgrade rejection, silent uninstall and data retention"
+    "PASS isolated installer versions 0.4.0 -> $candidate -> $next, busy and downgrade rejection, payload hashes, disabled startup preservation, silent uninstall and data retention"
 } finally {
     if ($base -ceq "Software\AuraLifecycleTest-$id") { $registry.DeleteSubKeyTree($base,$false) }
     if ($root -ceq [io.path]::GetFullPath("$env:TEMP\AuraLifecycleTest-$id")) {
-        foreach ($folder in @($dest, "$root\data", "$root\desktop", "$root\menu", $root)) {
+        foreach ($folder in @($dest, $alternate, "$root\data", "$root\desktop", "$root\menu", $root)) {
             if (!(Test-Path -LiteralPath $folder)) { continue }
             if ((Get-Item -LiteralPath $folder).Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
             Get-ChildItem -LiteralPath $folder -File | Remove-Item -Force

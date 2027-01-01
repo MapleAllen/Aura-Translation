@@ -38,7 +38,7 @@
 
 ## 本机数据
 
-安装版沿用 `%APPDATA%\aura-translation` 下的 `config.json`、`profiles.json` 与 `history.json`。升级前退出旧版，避免两个进程同时写入。DSH 和原生开发版各自使用独立目录。
+安装版沿用 `%APPDATA%\aura-translation` 下的 `config.json`、`profiles.json` 与 `history.json`。升级前请从托盘退出旧版，安装后不要再运行其他目录中的旧副本。`v0.4.0` 没有单实例锁，安装器会等待原安装目录中的程序退出。DSH 和原生开发版各自使用独立目录。
 
 历史和手动草稿以明文保存在本机。历史文件损坏时，可在历史页确认备份后重置。配置与方案无法读取或不一致时，Aura 会停止加载；请保留原文件并核对本机备份。
 

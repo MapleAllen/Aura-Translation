@@ -17,6 +17,8 @@ mod activation;
 mod center;
 mod desktop;
 mod editor;
+mod i18n;
+mod instance;
 mod mock;
 mod overlay;
 mod selection;
@@ -25,6 +27,7 @@ mod session;
 mod triggers;
 mod workload;
 
+use instance::Instance;
 use rune::{Tray, TrayEvent, TraySpec};
 use std::{sync::mpsc, thread, time::Duration};
 
@@ -235,50 +238,6 @@ enum Event {
     Copied(u64, bool),
     Shutdown,
 }
-
-struct Instance(windows::Win32::Foundation::HANDLE);
-impl Instance {
-    fn claim() -> Result<Option<Self>, String> {
-        use windows::{
-            Win32::{
-                Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
-                System::Threading::CreateMutexW,
-            },
-            core::w,
-        };
-        // Only one instance of each product can own its desktop triggers.
-        let lock = unsafe {
-            Self(
-                CreateMutexW(
-                    None,
-                    false,
-                    if cfg!(feature = "dsh-package") {
-                        w!("Local\\aura-translation-dsh-rune")
-                    } else if cfg!(feature = "standalone-package") {
-                        w!("Local\\aura-translation-rune")
-                    } else if cfg!(feature = "dsh-companion") {
-                        w!("Local\\aura-translation-dsh-native-dev")
-                    } else {
-                        w!("Local\\aura-translation-native-dev")
-                    },
-                )
-                .map_err(|_| "Cannot create instance lock")?,
-            )
-        };
-        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            return Ok(None);
-        }
-        Ok(Some(lock))
-    }
-}
-impl Drop for Instance {
-    fn drop(&mut self) {
-        // SAFETY: Instance owns the mutex handle.
-        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
-    }
-}
-
-mod i18n;
 
 fn main() -> Result<(), String> {
     // The isolated preview and profile editor have no runtime. A companion must
