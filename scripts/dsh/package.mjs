@@ -108,7 +108,13 @@ async function finish(directory, m, files, known, record) {
 
 async function loadBinary(path, arch) {
   const bytes = await readFile(path)
-  return { bytes, sha256: binaryDigest(bytes, arch) }
+  const sha256 = binaryDigest(bytes, arch)
+  // Both Cargo products share a target directory. Reject the standalone
+  // executable, a development fixture or a stale Tauri build before packing.
+  if (!bytes.includes(Buffer.from('Aura Translation for DSH (Rune)', 'utf16le'))) {
+    throw new Error('Expected the packaged Rune DSH component.')
+  }
+  return { bytes, sha256 }
 }
 
 async function assemble(directory, binaries, origin, layout, load = loadBinary) {
@@ -225,10 +231,11 @@ async function main(mode, output, arch) {
     if (!preview && arch !== 'both' && arch !== target) continue
     const triple = target === 'x64' ? 'x86_64-pc-windows-msvc' : 'aarch64-pc-windows-msvc'
     binaries[target] = preview ? join(root, 'artifacts/dsh/dsh-native-' + target, 'aura-dsh.exe') :
-      join(root, 'src-tauri/target', triple, 'debug/aura-translation.exe')
+      join(root, 'native/target', triple, 'debug/aura-desktop.exe')
   }
   const origin = preview ? { source: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID } : undefined
   const m = await stagePackage(resolve(output), binaries, origin)
+  if (preview) await inspectPreview(resolve(output), origin)
   console.log(m.name, m.version, m.cpu.join(', '), preview ? 'UNSIGNED PREVIEW' : 'development')
 }
 

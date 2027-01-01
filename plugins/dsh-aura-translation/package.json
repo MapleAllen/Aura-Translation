@@ -1,8 +1,8 @@
 {
   "name": "dsh-aura-translation",
   "private": true,
-  "version": "0.1.0-preview.4",
-  "description": "Translate selections in a popup or bilingual editor with a Rust desktop companion for DeepSeek Harness. Unsigned Windows x64/ARM64 preview. Translation uses your Harness account balance after consent.",
+  "version": "0.1.0-preview.5",
+  "description": "Translate selected or typed text in a native Windows popup for DeepSeek Harness. Unsigned x64/ARM64 preview. Translation uses your Harness account balance after consent.",
   "author": "MapleAllen",
   "license": "MIT",
   "type": "module",

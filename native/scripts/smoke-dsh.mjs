@@ -21,7 +21,7 @@ assert.ok(relative(base, output) && !relative(base, output).startsWith('..'))
 mkdirSync(output, { recursive: true })
 const bytes = readFileSync(exe)
 const sha256 = binaryDigest(bytes, 'x64')
-const main = { name: 'aura-spike-test', version: '0.0.0' }
+const main = { name: 'aura-spike-test', version: '0.0.0', os: ['win32'], cpu: ['x64'] }
 const system32 = join(process.env.SystemRoot, 'System32')
 const sid = execFileSync(join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { windowsHide: true })
   .toString().match(/S-1-[0-9-]+/i)?.[0]

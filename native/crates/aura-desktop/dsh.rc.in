@@ -1,0 +1,23 @@
+1 ICON "../../../src-tauri/icons/icon.ico"
+1 VERSIONINFO
+FILEVERSION @NUMBERS@
+PRODUCTVERSION @NUMBERS@
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "Aura Translation for DSH (Rune)"
+            VALUE "FileVersion", "@VERSION@"
+            VALUE "OriginalFilename", "aura-dsh.exe"
+            VALUE "ProductName", "Aura Translation"
+            VALUE "ProductVersion", "@VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

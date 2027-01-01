@@ -609,7 +609,9 @@ fn application(appearance: Appearance) -> App<Center> {
     build(Center::new_examples(appearance))
 }
 fn build(center: Center) -> App<Center> {
-    let title = if center.managed {
+    let title = if cfg!(feature = "dsh-package") {
+        "Aura Translation · DeepSeek Harness"
+    } else if center.managed {
         "Aura Translation · Management (Native Dev)"
     } else if center.persistent() {
         "Aura Translation · Profiles & Apps (Native Dev)"

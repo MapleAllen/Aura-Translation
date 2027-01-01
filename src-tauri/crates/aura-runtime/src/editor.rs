@@ -1,4 +1,4 @@
-//! Explicitly saved drafts and geometry belong to the native development
+//! Explicitly saved drafts and geometry belong to the native
 //! scope. Never persist a request, response, provider key or launch arguments.
 use crate::{config, scope};
 use serde::{Deserialize, Serialize};
@@ -23,8 +23,8 @@ pub struct Placement {
 
 fn file(name: &str) -> Result<PathBuf, String> {
     let ctx = scope::context();
-    if !ctx.scope.development() {
-        return Err("Editor storage requires a development scope".into());
+    if !ctx.scope.native() {
+        return Err("Editor storage requires a native scope".into());
     }
     let path = ctx.settings.join(name);
     scope::check(&path)?;

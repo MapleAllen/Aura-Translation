@@ -1,6 +1,6 @@
 # Aura 桌面端迁移到 Rust + Rune
 
-**当前：Stage 4E 统一译文浮窗和轻量手动输入，待手工验收。** [本机试用](#4e-统一译文浮窗和轻量手动输入)可单独检查输入与译文切换。Stage 0–2 已手工验收，Stage 3 保留为编辑、草稿和历史回归工具。输入法和读屏体验仍需实机确认。下一步是 4F DSH 宿主与发布链集成。Windows 先交付无 WebView2 的 DSH 预览版，再切换独立版。现有 Tauri 版本继续维护。
+**当前：Stage 4F DSH 宿主与组包，待手工验收。** 已接入 [Rune 插件构建](#4f-dsh-宿主与组包)。公开索引仍指向旧版，未发布新包。可用 [4E 本机试用](#4e-统一译文浮窗和轻量手动输入)单独检查输入与译文切换。输入法和读屏体验仍需实机确认。独立版继续维护 Tauri 版本。
 
 在仓库根目录用 PowerShell 7 运行 `./native/scripts/stage4.ps1 -Step Manage`，打开[本机开发版管理窗口](#4d-1-本机历史与隐私设置)。只用方案和应用两页且不读取历史时使用 `-Step Profiles`。只想查看五页示例、不保存更改时使用 `-Step Manual`。
 
@@ -12,7 +12,7 @@
 | 共享逻辑 | [aura-core](../src-tauri/crates/aura-core/src/lib.rs) 只用标准库，无 I/O。Stage 2 在 `src-tauri/crates/aura-runtime` 按需抽取服务，Rune 通过路径依赖引用，同步[旧版签名暂存清单](../scripts/windows-signing.ps1)。 |
 | 公共接口 | 只暴露标准库类型、Aura 数据与错误、[TranslationEventSink](../src-tauri/crates/aura-runtime/src/translate.rs) 等自有 trait。窗口句柄留在平台适配层。禁止将 Tauri、Rune、`windows`、Tokio、reqwest 类型跨工作区传递。 |
 | 异步执行 | 默认由 `aura-runtime` 在每个进程中用一条专用线程驱动一个 Tokio 单线程运行时，阻塞工作限并发。壳层提交命令、接收事件，不注入执行器。退出时停止接单、取消请求、清理 MCP 子进程、限时收尾并显式关闭运行时。 |
-| 数据隔离 | 首次读写前显式指定 [RuntimeScope](../src-tauri/crates/aura-runtime/src/scope.rs)，禁止根据管道连接或 `ready` 时序推断。开发版使用 `aura-translation-native-dev` 或 `aura-translation-dsh-native-dev`，目录不可用则停止，禁止回落到生产路径。 |
+| 数据隔离 | 首次读写前显式指定 [RuntimeScope](../src-tauri/crates/aura-runtime/src/scope.rs)，禁止根据管道连接或 `ready` 时序推断。开发版使用 `aura-translation-native-dev` 或 `aura-translation-dsh-native-dev`；DSH Rune 预览包使用 `aura-translation-dsh-rune`。目录不可用则停止，禁止回落到其他路径。 |
 | 防误写 | 配置、方案、历史、日志、恢复、缓存、凭据服务名、单实例与通知身份均隔离，禁写正式启动项。兼容测试仅显式加载隔离副本和测试凭据，拒绝指向正式目录的路径或联接。正式接管前确保旧进程退出。 |
 
 ## Rune 特性与系统能力
@@ -47,7 +47,7 @@
 | 资源与降级 | 冷托盘及 CPU 气泡均未观察到 GPU 设备创建。收起 330 秒时私有工作集分别约 2.90 和 4.95 MB。DX12 对照约 301 秒后显存归零。强制 WARP 收起、重开和滚动通过。 |
 | DSH | [受限启动](../native/scripts/smoke-dsh.mjs)通过，保留环境白名单与 System32 PATH。空缓存及隔离目录拒写时均能出帧，协议流无污染，退出无残留。 |
 
-**不阻塞 Stage 1 的待验项**　ARM64 已通过 `cargo check`，仍需补齐 MSVC 链接环境并真机验证。真实多屏混合 DPI、双显卡独显休眠、多品牌第三方输入法另行验收。
+**待验项**　4F 已完成 DSH ARM64 的 MSVC 交叉链接。ARM64 真机、真实多屏混合 DPI、双显卡独显休眠、多品牌第三方输入法另行验收。
 
 [测量入口](../native/scripts/measure.ps1)与[自动判定](../native/scripts/summarize.mjs)保留在仓库，原始记录位于本地 `artifacts/rune-spike/`。
 
@@ -236,6 +236,18 @@ Ctrl+1 至 Ctrl+5 依次打开概览、方案、应用、历史和设置。右�
 | 保留草稿 | Ctrl+S 或保存图标保存一份草稿。允许记录历史时，符合长度及敏感内容检查的草稿明文保存在开发目录 `editor-draft.json`。选择「不保存」后只保留内存草稿。恢复文字不自动发送。 |
 | 查看结果 | 提交后输入窗隐藏。手动、划词、选区快捷键和复制后翻译使用同一个不抢焦点的浮窗，仅显示译文，长文可滚动。完成后可固定、复制或关闭。手动结果的铅笔按钮可返回编辑。历史页保留原译文对照。 |
 | 取消 | 生成中点 × 或重新唤起输入窗可停止请求。取消或被替换的请求不会覆盖新结果或写入历史。关闭账号翻译会停止进行中的账号请求。 |
+
+### 4F DSH 宿主与组包
+
+```powershell
+./scripts/dsh/build.ps1 -Architecture x64
+```
+
+脚本输出本机私有包目录。按[开发与隔离安装说明](dsh-development.md#本机构建)启动回环索引或运行 Harness 的安装检查。未签名私有包版本为 `0.1.0-dev.0`，预览源码版本为 `0.1.0-preview.5`。项目公开索引、Git 标签、npm 和 Windows 安装包均单独管理。
+
+- `dsh-package` 在 `native/` 构建 `aura-desktop`，把原版图标、桌面版本和 `aura-dsh.exe` 文件身份写入 Windows 资源。SDK 只启动与宿主进程匹配的组件。开发参数、缺失或不匹配的组件在启动或握手时即被拒绝。
+- 预览版使用独立目录和单实例锁，不继承旧版账号授权、触发规则或历史。默认关闭账号请求和自动读取。旧版固定提交与回退步骤见[分发说明](dsh-distribution.md#验证公开安装入口)。
+- 本地用 Windows x64 Harness `0.4.0-rc.1` 的 Node 模式、实际插件安装器和模拟账号检查启停、授权、翻译、取消及撤权。已检查 PE 依赖和运行中模块。没有卸载本机 WebView2，纯净系统、ARM64 真机和真实登录账号仍需单独验证。真实计费、签名、发布和公开索引变更须另行授权。
 
 ### 交付顺序
 

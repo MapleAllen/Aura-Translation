@@ -8,6 +8,12 @@ publish = false
 default = ["standalone"]
 standalone = ["aura-runtime/standalone", "rune/native-file-dialog"]
 dsh-companion = ["aura-runtime/dsh", "rune/native-file-dialog"]
+# Installed companions accept only the SDK invocation, without developer modes.
+dsh-package = ["dsh-companion", "dep:find-msvc-tools"]
+
+[build-dependencies]
+find-msvc-tools = { version = "0.1.18", optional = true }
+serde_json = "1"
 
 [dependencies]
 aura-runtime = { path = "../../../src-tauri/crates/aura-runtime" }

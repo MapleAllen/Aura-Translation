@@ -219,7 +219,9 @@ impl Instance {
                 CreateMutexW(
                     None,
                     false,
-                    if cfg!(feature = "dsh-companion") {
+                    if cfg!(feature = "dsh-package") {
+                        w!("Local\\aura-translation-dsh-rune")
+                    } else if cfg!(feature = "dsh-companion") {
                         w!("Local\\aura-translation-dsh-native-dev")
                     } else {
                         w!("Local\\aura-translation-native-dev")
@@ -229,7 +231,12 @@ impl Instance {
             )
         };
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            return Err("Aura native development shell is already running.".into());
+            return Err(if cfg!(feature = "dsh-package") {
+                "Aura DSH is already running."
+            } else {
+                "Aura native development shell is already running."
+            }
+            .into());
         }
         Ok(lock)
     }
@@ -264,7 +271,9 @@ fn main() -> Result<(), String> {
         return Ok(());
     }
     #[cfg(feature = "dsh-companion")]
-    if !aura_runtime::host::handshake() {
+    if (cfg!(feature = "dsh-package") && std::env::args_os().nth(2).is_some())
+        || !aura_runtime::host::handshake()
+    {
         return Err("Invalid host handshake".into());
     }
     let Some(mut opts) =
@@ -293,7 +302,11 @@ fn main() -> Result<(), String> {
     let menu_tx = tx.clone();
     let tray = Tray::new(
         TraySpec::new(service.scope.folder(), "Aura Translation", logo)
-            .tooltip("Aura Translation · Native Dev")
+            .tooltip(if cfg!(feature = "dsh-package") {
+                "Aura Translation · DeepSeek Harness"
+            } else {
+                "Aura Translation · Native Dev"
+            })
             .menu(desktop::menu(opts))
             .menu_on_primary_click(true),
         move |ev| {

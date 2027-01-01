@@ -22,5 +22,14 @@ for (const marker of markers) {
     throw new Error('Unexpected guest trial state for ' + marker);
   }
 }
-if (!bundle.includes('translate_text')) throw new Error('Missing normal translation command');
+if (binary && process.argv.includes('--dsh-rune')) {
+  for (const marker of ['aura-host-receive', 'dsh://deepseek-account', 'AURA_CENTER_READY', 'aura-translation-dsh-rune']) {
+    if (!bundle.includes(marker)) throw new Error('Missing Rune DSH marker: ' + marker);
+  }
+  for (const marker of ['WebView2Loader', 'CreateCoreWebView2Environment', 'tauri://', 'VCRUNTIME140.dll']) {
+    if (bundle.includes(marker) || bundle.includes(Buffer.from(marker, 'utf16le'))) {
+      throw new Error('Unexpected Rune DSH dependency: ' + marker);
+    }
+  }
+} else if (!bundle.includes('translate_text')) throw new Error('Missing normal translation command');
 console.log('Guest trial in', binary ? 'native application' : 'frontend bundle', expected ? 'enabled' : 'disabled');

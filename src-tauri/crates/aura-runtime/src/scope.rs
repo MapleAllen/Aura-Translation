@@ -13,6 +13,7 @@ pub enum RuntimeScope {
     LegacyDsh,
     NativeDev,
     NativeDshDev,
+    NativeDshPreview,
 }
 
 impl RuntimeScope {
@@ -24,6 +25,7 @@ impl RuntimeScope {
             Self::LegacyDsh => "aura-translation-dsh",
             Self::NativeDev => "aura-translation-native-dev",
             Self::NativeDshDev => "aura-translation-dsh-native-dev",
+            Self::NativeDshPreview => "aura-translation-dsh-rune",
         }
     }
 
@@ -31,13 +33,16 @@ impl RuntimeScope {
         match self {
             #[cfg(feature = "legacy")]
             Self::LegacyDsh => true,
-            Self::NativeDshDev => true,
+            Self::NativeDshDev | Self::NativeDshPreview => true,
             _ => false,
         }
     }
 
-    pub fn development(self) -> bool {
-        matches!(self, Self::NativeDev | Self::NativeDshDev)
+    pub(crate) fn native(self) -> bool {
+        matches!(
+            self,
+            Self::NativeDev | Self::NativeDshDev | Self::NativeDshPreview
+        )
     }
 
     pub fn bind(self) -> Result<(), String> {
@@ -54,7 +59,7 @@ impl RuntimeScope {
             let local = dirs::data_local_dir()
                 .ok_or("Missing local root")?
                 .join(self.folder());
-            if self.development() {
+            if self.native() {
                 for root in [&settings, &local] {
                     validate(root)?;
                 }
@@ -74,7 +79,7 @@ impl RuntimeScope {
         if self.host() {
             return Err("Host owns credentials".into());
         }
-        Ok(if self.development() {
+        Ok(if self.native() {
             (self.folder(), format!("{}:{account}", self.folder()))
         } else {
             ("Aura Translation", account.to_owned())
@@ -151,7 +156,7 @@ fn validate(path: &Path) -> Result<(), String> {
 
 pub fn check(path: &Path) -> Result<(), String> {
     let ctx = context();
-    if ctx.scope.development() {
+    if ctx.scope.native() {
         if !path.starts_with(&ctx.settings) && !path.starts_with(&ctx.local) {
             return Err("Outside private data directory".into());
         }
@@ -160,7 +165,7 @@ pub fn check(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A development shell consumes a snapshot of the settings files. A replacement
+/// A native shell consumes a snapshot of the settings files. A replacement
 /// (including a change to routing, application rules or history) revokes that
 /// snapshot. Never silently switch an in-flight selection to a new destination.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -232,7 +237,7 @@ pub(crate) fn inherit(ctx: Arc<Context>) {
 }
 
 pub(crate) fn allow_legacy_keys() -> bool {
-    cfg!(test) || !context().scope.development()
+    cfg!(test) || !context().scope.native()
 }
 
 #[cfg(test)]
@@ -259,6 +264,20 @@ mod tests {
         assert!(version.current());
         crate::config::write_json(&crate::profiles::profiles_path(), &"fixture").unwrap();
         assert!(!version.current());
+    }
+    #[test]
+    fn installed_dsh_has_a_fresh_host_only_storage_scope() {
+        let scope = RuntimeScope::NativeDshPreview;
+        assert!(scope.host() && scope.native());
+        assert!(scope.credential("default").is_err());
+        for other in [
+            "aura-translation",
+            "aura-translation-dsh",
+            RuntimeScope::NativeDev.folder(),
+            RuntimeScope::NativeDshDev.folder(),
+        ] {
+            assert_ne!(scope.folder(), other);
+        }
     }
     #[test]
     fn isolation_precedes_first_access() {

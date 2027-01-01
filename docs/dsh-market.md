@@ -15,16 +15,16 @@
 
 ### 收录申请
 
-**标题**　[plugin-add] Aura 桌面翻译 · Windows 划词浮窗、双语对照与个人术语库
+**标题**　[plugin-add] Aura 桌面翻译 · Windows 原生划词浮窗、手动输入与个人术语库
 
 **插件地址**　`https://github.com/MapleAllen/Aura-Translation/tree/<source.commit>`。将占位符替换为 40 位**包提交**。供审查的适配器源码位于独立的**源码提交**下的 `plugins/dsh-aura-translation`。
 
-**简短说明**　在 Windows 应用中划词看浮窗，按快捷键打开双语对照，按应用选择翻译方案和个人术语库。无需另装 Aura 或填写 API Key，明确授权后按 Harness 账号计费。
+**简短说明**　在 Windows 应用中划词看浮窗，按快捷键打开手动输入，在历史中对照原文。可按应用选择方案和个人术语库。无需另装 Aura 或填写 API Key，明确授权后按 Harness 账号计费。
 
 **补充信息**
 
-- MIT 许可。Windows x64 / ARM64 未签名预览版，需要 WebView2。启用时只启动匹配宿主架构的 Rust 桌面组件，经私有管道通信。停用时取消请求并退出。
-- 按用户设置使用选区、剪贴板、快捷键、通知和托盘。自动读取默认关闭，本地配置和历史在卸载后保留。
+- MIT 许可。Windows x64 / ARM64 未签名预览版。Rune 版无需 WebView2。启用时只启动匹配宿主架构的 Rust 桌面组件，经私有管道通信。停用时取消请求并退出。
+- 按用户设置使用选区、剪贴板、快捷键和托盘。自动读取默认关闭，本地配置和历史在卸载后保留。
 - 用户明确同意后，原文、翻译指令和相关术语会通过已登录的 Harness 账号发送至 DeepSeek Flash，可能扣减账号余额。只查询连接状态不会发起翻译。没有其他模型或 API Key 回退路径。
 
 ## Awesome DSH Plugin / DSH Market
@@ -38,14 +38,14 @@ url: https://github.com/MapleAllen/Aura-Translation/tree/main/plugins/dsh-aura-t
 name: MapleAllen/Aura-Translation#dsh-aura-translation
 category: tools
 description:
-  en: Translate selected text on Windows in a floating panel or bilingual editor using your Harness account balance after consent.
-  zh: 在 Windows 应用里划词，在浮窗或双语窗口查看译文。需授权使用 Harness 账号余额。
+  en: Translate selected or typed text in a Windows popup using your Harness account balance after consent.
+  zh: 在 Windows 应用里划词或手动输入，在浮窗看译文。需授权使用 Harness 账号余额。
 icon: https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/static/aura-mark.png
 ```
 
 ## 页面截图
 
-以下图片来自 Windows x64 的隔离开发包，使用 DSH 0.3.0-rc.5 运行时和模拟账号，均未授权付费翻译。图片只用于展示，未打入插件归档。
+提交 Rune 版时请重新采集授权页、手动输入和译文浮窗，使用合成文本。以下为旧版参考，来自 Windows x64 的隔离开发包，使用 DSH 0.3.0-rc.5 运行时和模拟账号。图片未打入插件归档。
 
 - [服务连接](../plugins/dsh-aura-translation/screenshots/harness.jpg)展示账号授权、计费提示和连接测试的区别。
 - [触发与显示](../plugins/dsh-aura-translation/screenshots/triggers.jpg)展示默认关闭的划词和复制翻译，以及两种显示模式。

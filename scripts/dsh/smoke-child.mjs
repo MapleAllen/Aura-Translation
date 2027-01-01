@@ -1,50 +1,46 @@
-// Disposable CI machine only. No account, model, real user data or input.
+// Disposable CI machine only. No account, live profile or model.
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { resolve } from 'node:path'
-import { createInterface } from 'node:readline'
 import { connect } from '@aura/host-sdk'
+import { freshProfile, observe } from './rune-smoke.mjs'
 
 assert.equal(process.env.AURA_DISPOSABLE_RUNNER, 'github-hosted')
 assert.equal(process.platform, 'win32')
 assert.equal(process.arch, 'x64')
-const executable = resolve(process.argv.includes('--debug') ?
-  'src-tauri/target/debug/aura-translation.exe' : 'artifacts/dsh/dsh-native-x64/aura-dsh.exe')
-const child = spawn(executable, ['--aura-companion'], {
-  env: { ...process.env, AURA_TRACE: '1' },
-  windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], timeout: 60_000,
-})
-const exit = once(child, 'close')
-const reader = createInterface({ input: child.stdout })
-const trace = createInterface({ input: child.stderr })
-const settings = new Promise(resolve => {
-  trace.on('line', line => {
-    const event = /^\[aura\]\[trace\] \{"event":"(setup-start|tray-ready|window-show:settings|ui-ready:settings)","t_ms":(\d+)\}$/.exec(line)
-    if (!event) return
-    console.log(event[1], event[2] + 'ms')
-    if (event[1] === 'ui-ready:settings') resolve()
+const executable = resolve(process.argv.includes('--debug')
+  ? 'native/target/x86_64-pc-windows-msvc/debug/aura-desktop.exe'
+  : 'artifacts/dsh/dsh-native-x64/aura-dsh.exe')
+
+for (const args of [[], ['--listen'], ['--aura-companion', '--stage2-fixture=0'], ['--aura-companion', '--editor']]) {
+  const result = spawnSync(executable, args, {
+    input: '{"type":"hello","protocol":2,"host":"dsh"}\n', timeout: 5000, windowsHide: true,
   })
-})
-const first = once(reader, 'line')
-const prematureExit = exit.then(() => { throw new Error('Companion exited before settings became ready.') })
-const warnings = []
-const calls = []
-const dispose = connect(child, {
-  id: 'dsh',
-  async probe() { calls.push('probe') },
-  async translate() { calls.push('translate'); return {} },
-}, code => warnings.push(code))
-try {
-  const [line] = await Promise.race([first, prematureExit])
-  assert.deepEqual(JSON.parse(line), { type: 'ready', protocol: 2, host: 'dsh' })
-  // The transport becomes available before the first webview is initialized.
-  await Promise.race([settings, prematureExit])
-  assert.equal(child.exitCode, null)
-} finally {
-  await dispose()
+  assert.ifError(result.error)
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout.length, 0)
 }
-assert.deepEqual(await exit, [0, null])
-assert.deepEqual(warnings, [])
-assert.deepEqual(calls, [])
-console.log('Companion UI became ready, remained idle and exited with its parent.')
+
+await freshProfile(async () => {
+  const child = spawn(executable, ['--aura-companion'], {
+    windowsHide: true, stdio: 'pipe', timeout: 60_000,
+  })
+  const { exit, ready } = observe(child)
+  const warnings = []
+  const calls = []
+  const dispose = connect(child, {
+    id: 'dsh',
+    async probe() { calls.push('probe') },
+    async translate() { calls.push('translate'); return {} },
+  }, code => warnings.push(code))
+  try {
+    await ready()
+  } finally {
+    await dispose()
+  }
+  assert.deepEqual(await exit, [0, null])
+  assert.equal(child.killed, false)
+  assert.deepEqual(warnings, [])
+  assert.deepEqual(calls, [])
+})
+console.log('Rune management ready without WebView2, no account requests, clean shutdown.')

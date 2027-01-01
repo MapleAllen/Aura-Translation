@@ -59,6 +59,8 @@ export function resolveNative(entryURL, host, platform = process.platform, arch 
     requireMatch(/^[a-z][a-z0-9-]{0,31}$/.test(host) && host === map.host &&
       typeof main.name === 'string' && /^[a-z0-9][a-z0-9._-]*$/.test(main.name) &&
       typeof main.version === 'string' && main.version.length > 0 &&
+      Array.isArray(main.os) && main.os.length === 1 && main.os[0] === platform &&
+      Array.isArray(main.cpu) && main.cpu.includes(arch) &&
       row.os === platform && row.cpu === arch && row.version === main.version)
     const filename = 'aura-' + host + '.exe'
     let file
