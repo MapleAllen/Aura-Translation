@@ -1,5 +1,5 @@
 #Requires -Version 7.2
-# Run after the two unsigned builds (which provision the Tauri NSIS tools)
+# Run after the two unsigned builds
 # and cargo build --locked --example verify_update. No production key, remote
 # signing service, root-store import, tag, installation or published output.
 [CmdletBinding()]
@@ -16,8 +16,7 @@ $root = Split-Path $PSScriptRoot
 $cli = "$root/node_modules/@tauri-apps/cli/tauri.js"
 $verifier = "$root/src-tauri/target/debug/examples/verify_update.exe"
 $version = Get-AuraWindowsVersion
-if (!(Test-Path -LiteralPath "$env:LOCALAPPDATA/tauri/NSIS/makensis.exe") -or
-    !(Test-Path -LiteralPath $verifier)) { throw 'Build both architectures and verify_update before the offline test.' }
+if (!(Test-Path -LiteralPath $verifier)) { throw 'Build verify_update before the offline test.' }
 $id = [guid]::NewGuid().ToString('N')
 $work = (New-Item -ItemType Directory -Path "$root/artifacts/signpath fixture-$id").FullName
 

@@ -74,7 +74,7 @@ cargo test --locked --lib --manifest-path src-tauri/Cargo.toml headless_chromium
 
 ### SignPath 双批次验收
 
-在 x64 和 ARM64 上，先签原始 `UNK` 文件再交给 Tauri 默认打包，解包后的 Windows 校验均返回 `HashMismatch`。现在先从冒烟包提取 `NSS` 主程序，再用 `makensis /WX` 直接封装第一批签回的字节。`scripts/test-signpath-pipeline.ps1` 使用一次性发布者、回环 RFC 3161 服务和临时更新密钥，验证两次 ZIP 往返、签名前后 PE 摘要、解包与独立文件哈希、版本绑定和篡改拒绝。正式信任检查必须拒绝临时证书。此测试不证明基金会已批准项目，也不代表已完成在线签发。
+Windows x64 和 ARM64 使用 `native/installer/installer.nsi`。先逐字节核对冒烟包内的 Rune 主程序与构建输出，再用固定版本的 `makensis /WX` 封装第一批签回的字节。`scripts/test-signpath-pipeline.ps1` 使用一次性发布者、回环 RFC 3161 服务和临时更新密钥，验证两次 ZIP 往返、签名前后 PE 摘要、解包与独立文件哈希、版本绑定和篡改拒绝。正式信任检查必须拒绝临时证书。在线签发与正式发布需要单独验收。
 
 ### 预览阶段后台采样
 

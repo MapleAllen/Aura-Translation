@@ -1,8 +1,10 @@
 #Requires -Version 7.2
 # Exercise the installed NSIS hooks in a disposable per-user namespace.
 [CmdletBinding()]
-param([string]$Compiler = "$env:LOCALAPPDATA\tauri\NSIS\makensis.exe")
+param([string]$Compiler)
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/windows-signing.ps1"
+if (!$Compiler) { $Compiler = Get-AuraNsisCompiler }
 $id = [guid]::NewGuid().ToString('N')
 $base = "Software\AuraInstallerTest-$id"
 $service = "AuraFixture-$id"

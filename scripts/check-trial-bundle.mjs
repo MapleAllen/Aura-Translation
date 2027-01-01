@@ -22,13 +22,16 @@ for (const marker of markers) {
     throw new Error('Unexpected guest trial state for ' + marker);
   }
 }
-if (binary && process.argv.includes('--dsh-rune')) {
-  for (const marker of ['aura-host-receive', 'dsh://deepseek-account', 'AURA_CENTER_READY', 'aura-translation-dsh-rune']) {
-    if (!bundle.includes(marker)) throw new Error('Missing Rune DSH marker: ' + marker);
+if (binary && (process.argv.includes('--dsh-rune') || process.argv.includes('--standalone-rune'))) {
+  const markers = process.argv.includes('--dsh-rune') ?
+    ['aura-host-receive', 'dsh://deepseek-account', 'aura-translation-dsh-rune'] :
+    ['--translate', '--login', 'aura-activation'];
+  for (const marker of ['AURA_CENTER_READY', ...markers]) {
+    if (!bundle.includes(marker)) throw new Error('Missing Rune marker: ' + marker);
   }
   for (const marker of ['WebView2Loader', 'CreateCoreWebView2Environment', 'tauri://', 'VCRUNTIME140.dll']) {
     if (bundle.includes(marker) || bundle.includes(Buffer.from(marker, 'utf16le'))) {
-      throw new Error('Unexpected Rune DSH dependency: ' + marker);
+      throw new Error('Unexpected Rune dependency: ' + marker);
     }
   }
 } else if (!bundle.includes('translate_text')) throw new Error('Missing normal translation command');

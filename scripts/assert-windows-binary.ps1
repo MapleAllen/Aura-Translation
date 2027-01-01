@@ -23,7 +23,7 @@ try {
         throw "Expected a $Architecture Windows desktop executable."
     }
     if ($RequireNoGuestTrial) {
-        & node "$PSScriptRoot/check-trial-bundle.mjs" --binary $exe.FullName
+        & node "$PSScriptRoot/check-trial-bundle.mjs" --binary $exe.FullName --standalone-rune
         if ($LASTEXITCODE) { throw 'Guest trial check failed for the Windows application.' }
     }
     Write-Output "Verified $Architecture Windows executable $Version."
