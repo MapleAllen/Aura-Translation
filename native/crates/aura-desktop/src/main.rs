@@ -12,6 +12,8 @@ compile_error!("Choose exactly one product");
 
 use aura_runtime::{aura_guard as guard, selection as shared};
 
+#[cfg(feature = "standalone-package")]
+mod activation;
 mod center;
 mod desktop;
 mod editor;
@@ -61,6 +63,7 @@ impl Preferences {
 
 #[derive(Clone, Copy)]
 struct Options {
+    launch: Option<&'static str>,
     editor: bool,
     input: bool,
     editor_check: bool,
@@ -100,6 +103,7 @@ impl Options {
             return None;
         }
         let mut opts = Self {
+            launch: None,
             editor,
             input,
             editor_check,
@@ -167,6 +171,25 @@ impl Options {
             && !self.prefs.mock
             && self.port.is_none()
     }
+    #[cfg(any(test, feature = "standalone-package"))]
+    fn installed(mut args: impl Iterator<Item = String>) -> Option<Self> {
+        let launch = match args.next().as_deref() {
+            None | Some("--settings") => "center",
+            Some("--login") => "login",
+            Some("--translate") => "editor",
+            _ => return None,
+        };
+        if args.next().is_some() {
+            return None;
+        }
+        let mut opts = Self::parse(["--listen".to_owned()].into_iter())?;
+        // The installed app uses the persisted privacy policy and per-command
+        // MCP approvals. Development sessions additionally require CLI opt-ins.
+        opts.remote = true;
+        opts.stdio = true;
+        opts.launch = Some(launch);
+        Some(opts)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -205,7 +228,7 @@ enum Event {
 
 struct Instance(windows::Win32::Foundation::HANDLE);
 impl Instance {
-    fn claim() -> Result<Self, String> {
+    fn claim() -> Result<Option<Self>, String> {
         use windows::{
             Win32::{
                 Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
@@ -213,7 +236,7 @@ impl Instance {
             },
             core::w,
         };
-        // Only one native development shell can own real desktop triggers.
+        // Only one instance of each product can own its desktop triggers.
         let lock = unsafe {
             Self(
                 CreateMutexW(
@@ -221,24 +244,21 @@ impl Instance {
                     false,
                     if cfg!(feature = "dsh-package") {
                         w!("Local\\aura-translation-dsh-rune")
+                    } else if cfg!(feature = "standalone-package") {
+                        w!("Local\\aura-translation-rune")
                     } else if cfg!(feature = "dsh-companion") {
                         w!("Local\\aura-translation-dsh-native-dev")
                     } else {
                         w!("Local\\aura-translation-native-dev")
                     },
                 )
-                .map_err(|_| "Cannot create development instance lock")?,
+                .map_err(|_| "Cannot create instance lock")?,
             )
         };
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            return Err(if cfg!(feature = "dsh-package") {
-                "Aura DSH is already running."
-            } else {
-                "Aura native development shell is already running."
-            }
-            .into());
+            return Ok(None);
         }
-        Ok(lock)
+        Ok(Some(lock))
     }
 }
 impl Drop for Instance {
@@ -254,18 +274,26 @@ fn main() -> Result<(), String> {
     // The isolated preview and profile editor have no runtime. A companion must
     // always handshake before opening storage or creating any window.
     #[cfg(feature = "standalone")]
-    match std::env::args_os()
-        .nth(1)
-        .as_deref()
-        .and_then(std::ffi::OsStr::to_str)
-    {
-        Some("--center-preview") => {
-            return center::run(std::env::args().skip(2), center::Mode::Preview);
+    if !cfg!(feature = "standalone-package") {
+        match std::env::args_os()
+            .nth(1)
+            .as_deref()
+            .and_then(std::ffi::OsStr::to_str)
+        {
+            Some("--center-preview") => {
+                return center::run(std::env::args().skip(2), center::Mode::Preview);
+            }
+            Some("--profiles") => {
+                return center::run(std::env::args().skip(2), center::Mode::Profiles);
+            }
+            _ => {}
         }
-        Some("--profiles") => return center::run(std::env::args().skip(2), center::Mode::Profiles),
-        _ => {}
     }
-    #[cfg(all(debug_assertions, feature = "standalone"))]
+    #[cfg(all(
+        debug_assertions,
+        feature = "standalone",
+        not(feature = "standalone-package")
+    ))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify-shortcut")) {
         triggers::verify_registration();
         return Ok(());
@@ -276,6 +304,9 @@ fn main() -> Result<(), String> {
     {
         return Err("Invalid host handshake".into());
     }
+    #[cfg(feature = "standalone-package")]
+    let mut opts = Options::installed(std::env::args().skip(1)).ok_or("Invalid launch option")?;
+    #[cfg(not(feature = "standalone-package"))]
     let Some(mut opts) =
         Options::parse(std::env::args().skip(if cfg!(feature = "dsh-companion") {
             2
@@ -291,9 +322,18 @@ fn main() -> Result<(), String> {
     if opts.fixture.is_some() || opts.editor_check {
         workload::init();
     }
-    let _lock = Instance::claim()?;
+    #[cfg(feature = "standalone-package")]
+    let activation = activation::Signals::new()?;
+    let Some(_lock) = Instance::claim()? else {
+        #[cfg(feature = "standalone-package")]
+        return activation.notify(opts.launch);
+        #[cfg(not(feature = "standalone-package"))]
+        return Err("Aura is already running.".into());
+    };
     let (service, book) = service::Service::open(&mut opts)?;
     let (tx, rx) = mpsc::channel();
+    #[cfg(feature = "standalone-package")]
+    let _activation = activation.listen(tx.clone())?;
     rune::orderly_exit();
     rune::set_app_icon(center::MARK)?;
     let mut app = editor::application(service.editor_seed(!opts.manage), opts, tx.clone());
@@ -304,6 +344,8 @@ fn main() -> Result<(), String> {
         TraySpec::new(service.scope.folder(), "Aura Translation", logo)
             .tooltip(if cfg!(feature = "dsh-package") {
                 "Aura Translation · DeepSeek Harness"
+            } else if cfg!(feature = "standalone-package") {
+                "Aura Translation"
             } else {
                 "Aura Translation · Native Dev"
             })

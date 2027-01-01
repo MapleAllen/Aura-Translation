@@ -11,6 +11,8 @@ pub enum RuntimeScope {
     Legacy,
     #[cfg(feature = "legacy")]
     LegacyDsh,
+    #[cfg(feature = "standalone")]
+    NativeStandalone,
     NativeDev,
     NativeDshDev,
     NativeDshPreview,
@@ -23,6 +25,8 @@ impl RuntimeScope {
             Self::Legacy => "aura-translation",
             #[cfg(feature = "legacy")]
             Self::LegacyDsh => "aura-translation-dsh",
+            #[cfg(feature = "standalone")]
+            Self::NativeStandalone => "aura-translation",
             Self::NativeDev => "aura-translation-native-dev",
             Self::NativeDshDev => "aura-translation-dsh-native-dev",
             Self::NativeDshPreview => "aura-translation-dsh-rune",
@@ -39,10 +43,18 @@ impl RuntimeScope {
     }
 
     pub(crate) fn native(self) -> bool {
+        #[cfg(feature = "standalone")]
+        if self == Self::NativeStandalone {
+            return true;
+        }
         matches!(
             self,
             Self::NativeDev | Self::NativeDshDev | Self::NativeDshPreview
         )
+    }
+
+    fn isolated_credentials(self) -> bool {
+        self == Self::NativeDev || self.host()
     }
 
     pub fn bind(self) -> Result<(), String> {
@@ -79,7 +91,7 @@ impl RuntimeScope {
         if self.host() {
             return Err("Host owns credentials".into());
         }
-        Ok(if self.native() {
+        Ok(if self.isolated_credentials() {
             (self.folder(), format!("{}:{account}", self.folder()))
         } else {
             ("Aura Translation", account.to_owned())
@@ -112,6 +124,16 @@ pub fn host_managed() -> bool {
     return context().scope.host();
     #[cfg(not(any(test, feature = "test-support")))]
     BOUND.get().is_some_and(|ctx| ctx.scope.host())
+}
+
+#[cfg(feature = "standalone")]
+pub fn installed_standalone() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    return false;
+    #[cfg(not(any(test, feature = "test-support")))]
+    BOUND
+        .get()
+        .is_some_and(|ctx| ctx.scope == RuntimeScope::NativeStandalone)
 }
 pub fn logs_dir() -> Option<PathBuf> {
     let dir = context().local.join("logs");
@@ -237,12 +259,28 @@ pub(crate) fn inherit(ctx: Arc<Context>) {
 }
 
 pub(crate) fn allow_legacy_keys() -> bool {
-    cfg!(test) || !context().scope.native()
+    cfg!(test) || !context().scope.isolated_credentials()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "standalone")]
+    #[test]
+    fn standalone_reuses_the_existing_profile_accounts_and_validates_paths() {
+        let product = RuntimeScope::NativeStandalone;
+        assert!(product.native() && !product.host());
+        assert_eq!(product.folder(), "aura-translation");
+        assert_eq!(
+            product.credential("profile:x:key").unwrap(),
+            ("Aura Translation", "profile:x:key".into())
+        );
+        assert_ne!(
+            product.credential("default"),
+            RuntimeScope::NativeDev.credential("default")
+        );
+        assert!(product.bind().is_err());
+    }
     #[cfg(feature = "dsh")]
     #[test]
     fn dsh_requires_positive_consent_even_for_partial_config() {

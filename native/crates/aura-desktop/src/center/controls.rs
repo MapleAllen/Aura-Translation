@@ -133,7 +133,13 @@ pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
                 s.tr(TRIGGERS[3]),
             ]
         }
-        Menu::Shortcut => KEYS.map(|v| s.tr(v)).to_vec(),
+        Menu::Shortcut => {
+            let mut choices = KEYS.map(|v| s.tr(v)).to_vec();
+            if s.managed {
+                choices.push(s.tr("自定义快捷键…"));
+            }
+            choices
+        }
         Menu::Profile => s.entries.iter().map(|v| v.fields.name.as_str()).collect(),
         Menu::Filter => apps::FILTERS.map(|label| s.tr(label)).to_vec(),
         Menu::RecordStatus => history::STATUS.map(|v| s.tr(v)).to_vec(),
@@ -249,6 +255,15 @@ pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
 pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
     use preferences::Field;
     let (title, detail, confirm) = match dialog {
+        Dialog::Record(f) => (
+            f.label(),
+            if f == Field::Shortcut {
+                f.explanation(0)
+            } else {
+                "按下组合键可打开手动输入窗口。"
+            },
+            Some("保存"),
+        ),
         #[cfg(feature = "standalone")]
         Dialog::Connection(action) => return connection::confirm(s, p, action),
         #[cfg(feature = "standalone")]
@@ -408,6 +423,28 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
             )
     } else {
         box_ = box_.child(label(s.tr(title), 17., 650., p.ink));
+        if let Dialog::Record(_) = dialog {
+            box_ = box_
+                .child(
+                    label(
+                        s.recorded.as_deref().unwrap_or(s.tr("按下组合键…")),
+                        18.,
+                        600.,
+                        p.accent,
+                    )
+                    .role("status"),
+                )
+                .child(
+                    label(
+                        s.tr("使用 Ctrl 或 Alt 加字母、数字或功能键，可同时按 Shift。"),
+                        13.,
+                        450.,
+                        p.dim,
+                    )
+                    .w_full()
+                    .wrap(),
+                );
+        }
         if let Dialog::Rule(edit) = dialog {
             box_ = box_.child(apps::confirmation(s, p, edit));
         }
@@ -495,12 +532,15 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
         false,
         Center::dismiss,
     ));
-    if let Some(key) = confirm {
+    if let Some(key) = confirm
+        && (!matches!(dialog, Dialog::Record(_)) || s.recorded.is_some())
+    {
         bar = bar.child(button(p, "confirm", s.tr(key), true, move |s, tx| {
             if s.layer != Some(Layer::Dialog(dialog)) {
                 return;
             }
             match dialog {
+                Dialog::Record(f) => return s.commit_recorded(f, tx),
                 Dialog::Clipboard => s.state.clipboard = true,
                 Dialog::Reset => {
                     s.reset_examples(tx);

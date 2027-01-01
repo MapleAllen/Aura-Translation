@@ -197,6 +197,8 @@ impl Link {
     }
     fn apply(&mut self, service: &mut Service, change: Change) -> (store::Outcome, Effect) {
         let (result, effect) = match change {
+            #[cfg(feature = "standalone-package")]
+            Change::Setting(Field::Login, _) => (self.book.apply(change), Effect::None),
             Change::Setting(Field::Theme | Field::Language, _) => (
                 service.save_appearance(&mut self.book, |book| book.apply(change)),
                 Effect::Appearance,
@@ -276,6 +278,8 @@ impl Link {
             }
         };
         let shortcut = match change {
+            Change::Shortcut(Field::Shortcut, ref key) => Some((Binding::Selection, key.as_str())),
+            Change::Shortcut(Field::InputKey, ref key) => Some((Binding::Input, key.as_str())),
             Change::Setting(Field::Shortcut, i) => preferences::SHORTCUTS
                 .get(i)
                 .map(|&key| (Binding::Selection, key)),
@@ -291,9 +295,10 @@ impl Link {
                 .update(|s, tx| s.saved(Err("快捷键冲突，请选择其他组合。"), tx));
             return Effect::None;
         }
+        let binding = shortcut.map(|(binding, _)| binding);
         let (result, effect) = self.apply(service, change);
         if result.is_err()
-            && let Some((binding, _)) = shortcut
+            && let Some(binding) = binding
         {
             let old = match binding {
                 Binding::Selection => &service.config.hotkey,

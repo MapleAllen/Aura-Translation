@@ -1,13 +1,13 @@
-#[cfg(not(feature = "dsh-package"))]
+#[cfg(not(any(feature = "dsh-package", feature = "standalone-package")))]
 fn main() {}
 
-#[cfg(feature = "dsh-package")]
+#[cfg(any(feature = "dsh-package", feature = "standalone-package"))]
 fn main() {
     use std::{env, fs, path::PathBuf};
 
     println!("cargo:rerun-if-changed=../../../package.json");
     println!("cargo:rerun-if-changed=../../../src-tauri/icons/icon.ico");
-    println!("cargo:rerun-if-changed=dsh.rc.in");
+    println!("cargo:rerun-if-changed=windows.rc.in");
     // Keep the Windows file version tied to the desktop sources. The plugin
     // archive and its optional native packages have their own preview version.
     let package: serde_json::Value =
@@ -25,10 +25,17 @@ fn main() {
         .map(u16::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let resource = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("aura-dsh.rc");
+    let resource = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("aura.rc");
+    let (name, exe) = if cfg!(feature = "dsh-package") {
+        ("Aura Translation for DSH (Rune)", "aura-dsh.exe")
+    } else {
+        ("Aura Translation", "aura-translation.exe")
+    };
     fs::write(
         &resource,
-        include_str!("dsh.rc.in")
+        include_str!("windows.rc.in")
+            .replace("@NAME@", name)
+            .replace("@EXE@", exe)
             .replace("@NUMBERS@", &numbers)
             .replace("@VERSION@", version),
     )
@@ -43,7 +50,7 @@ fn main() {
         .arg(&res)
         .arg(resource)
         .status()
-        .expect("Windows resource compiler required for DSH");
-    assert!(status.success(), "DSH resource compilation failed");
+        .expect("Windows resource compiler required");
+    assert!(status.success(), "Windows resource compilation failed");
     println!("cargo:rustc-link-arg-bin=aura-desktop={}", res.display());
 }

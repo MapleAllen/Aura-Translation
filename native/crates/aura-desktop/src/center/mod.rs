@@ -181,6 +181,7 @@ impl Menu {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Dialog {
+    Record(preferences::Field),
     #[cfg(feature = "standalone")]
     Connection(connection::Action),
     Sample,
@@ -198,6 +199,7 @@ enum Dialog {
 impl Dialog {
     fn anchor(self) -> &'static str {
         match self {
+            Self::Record(_) => "shortcut",
             #[cfg(feature = "standalone")]
             Self::Connection(_) => "connection-save",
             Self::Sample => "sample",
@@ -350,6 +352,7 @@ struct Center {
     state: Preview,
     page: Page,
     layer: Option<Layer>,
+    recorded: Option<String>,
     browsing: usize,
     entries: Vec<store::Entry>,
     draft: Draft,
@@ -390,6 +393,7 @@ impl Center {
             },
             page,
             layer: None,
+            recorded: None,
             browsing: data.selected,
             draft: Draft::existing(&data.entries[data.selected].fields),
             glossary: false,
@@ -465,7 +469,9 @@ impl Center {
                 match layer {
                     Layer::Menu(m) => m.anchor(),
                     Layer::Dialog(Dialog::Rule(edit)) => edit.anchor(),
-                    Layer::Dialog(Dialog::Setting(f, _)) => self.setting_anchor(f),
+                    Layer::Dialog(Dialog::Setting(f, _) | Dialog::Record(f)) => {
+                        self.setting_anchor(f)
+                    }
                     Layer::Dialog(d) => d.anchor().into(),
                 },
                 tx.focus_visible(),
@@ -479,6 +485,7 @@ impl Center {
             Menu::Connection(list) => self.connection.as_ref()?.selected(list),
             Menu::Profile => Some(self.state.active),
             Menu::Selection => Some(self.state.selection),
+            Menu::Shortcut if self.managed => self.settings.selected(preferences::Field::Shortcut),
             Menu::Shortcut => Some(self.state.shortcut),
             Menu::Theme => Theme::ALL.iter().position(|v| *v == self.appearance.theme),
             Menu::Pause => None,
@@ -575,6 +582,15 @@ impl Center {
         if self.saving.is_some() {
             return true;
         }
+        if matches!(self.layer, Some(Layer::Dialog(Dialog::Record(_)))) {
+            if matches!(event.key, Key::Escape | Key::Tab | Key::Enter) {
+                return false;
+            }
+            if !tx.key_repeat() {
+                self.recorded = crate::triggers::capture(event);
+            }
+            return true;
+        }
         if self.composing() || event.mods.alt || event.mods.shift {
             return false;
         }
@@ -651,6 +667,8 @@ fn application(appearance: Appearance) -> App<Center> {
 fn build(center: Center) -> App<Center> {
     let title = if cfg!(feature = "dsh-package") {
         "Aura Translation · DeepSeek Harness"
+    } else if cfg!(feature = "standalone-package") {
+        "Aura Translation"
     } else if center.managed {
         "Aura Translation · Management (Native Dev)"
     } else if center.persistent() {
@@ -680,7 +698,7 @@ pub fn run(args: impl Iterator<Item = String>, mode: Mode) -> Result<(), String>
     rune::set_app_icon(MARK)?;
     rune::orderly_exit();
     if !matches!(mode, Mode::Preview) {
-        let _lock = crate::Instance::claim()?;
+        let _lock = crate::Instance::claim()?.ok_or("Aura is already running.")?;
         aura_runtime::RuntimeScope::NativeDev.bind()?;
         let mut book = store::Book::open()?;
         let (send, rx) = std::sync::mpsc::channel();

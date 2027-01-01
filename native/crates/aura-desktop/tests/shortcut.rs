@@ -1,5 +1,9 @@
 // Rune's Win32 event loop must run on the executable's main thread.
-#[cfg(all(debug_assertions, feature = "standalone"))]
+#[cfg(all(
+    debug_assertions,
+    feature = "standalone",
+    not(feature = "standalone-package")
+))]
 #[test]
 fn windows_conflict_keeps_the_previous_rune_chord_registered() {
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_aura-desktop"))

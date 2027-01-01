@@ -11,6 +11,42 @@ fn config() -> AppConfig {
     }
 }
 #[test]
+fn legacy_config_without_profiles_survives_first_read_and_saved_profile_roundtrip() {
+    let dir = aura_runtime::config::settings_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let original = r#"{"provider":"compatible","api_base_url":"http://127.0.0.1:8091/v1","model":"local","hotkey":"CmdOrCtrl+Shift+K","aura_mode_enabled":true,"source_lang":"auto","target_lang":"Japanese","setup_completed":true}"#;
+    std::fs::write(dir.join("config.json"), original).unwrap();
+    let mut book = Book::management().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.json")).unwrap(),
+        original
+    );
+    assert!(!dir.join("profiles.json").exists());
+    let (initial, _, _) = book.values();
+    assert!(initial.aura_mode_enabled);
+    assert_eq!(initial.desktop.selection, "off");
+    assert_eq!(initial.hotkey, "CmdOrCtrl+Shift+K");
+    let mut fields = book.snapshot().entries[0].fields.clone();
+    fields.name = "Preserved".into();
+    assert!(
+        book.apply(Change::Save {
+            base: "default".into(),
+            origin: store::Origin::Existing,
+            fields
+        })
+        .is_ok()
+    );
+    let (saved, err) = AppConfig::load_with_issues();
+    assert!(err.is_empty());
+    assert!(saved == initial);
+    let (profiles, err) = aura_runtime::profiles::TranslationProfilesStore::load_with_issues();
+    assert!(err.is_empty());
+    let p = profiles.find("default").unwrap();
+    assert_eq!(p.name, "Preserved");
+    assert_eq!(p.target_lang, "Japanese");
+    assert!(Book::management().is_ok());
+}
+#[test]
 fn cancelled_discovery_cannot_start_or_overwrite_a_new_form() {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.set_nonblocking(true).unwrap();

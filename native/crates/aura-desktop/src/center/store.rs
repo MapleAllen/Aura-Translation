@@ -141,6 +141,7 @@ pub(super) enum Origin {
     Duplicate,
 }
 pub(super) enum Change {
+    Shortcut(preferences::Field, String),
     #[cfg(feature = "standalone")]
     Connection(Box<super::connection::Submission>),
     Save {
@@ -445,13 +446,47 @@ impl Book {
         snapshot.warning = warning;
         Ok(snapshot)
     }
-    fn setting(&mut self, field: preferences::Field, index: usize) -> Outcome {
+    fn setting(
+        &mut self,
+        field: preferences::Field,
+        index: usize,
+        custom: Option<String>,
+    ) -> Outcome {
         if self.archive.is_none() || self.version.is_none() {
             return Err(CHANGED);
         }
         self.check_revision()?;
+        #[cfg(feature = "standalone-package")]
+        if field == preferences::Field::Login {
+            if !preferences::login_available() || index > 1 || custom.is_some() {
+                return Err(FAILED);
+            }
+            aura_runtime::autostart::set(index == 1)
+                .map_err(|_| "无法访问开机启动设置。请检查系统权限或同名启动项。")?;
+            return Ok(self.snapshot());
+        }
         let mut updated = self.config.read().unwrap().clone();
-        field.apply(index, &mut updated)?;
+        if let Some(key) = custom {
+            if crate::triggers::chord(&key).is_none() {
+                return Err(FAILED);
+            }
+            let slot = match field {
+                preferences::Field::Shortcut => &mut updated.hotkey,
+                preferences::Field::InputKey => &mut updated.desktop.manual_hotkey,
+                _ => return Err(FAILED),
+            };
+            *slot = key;
+        } else {
+            field.apply(index, &mut updated)?;
+        }
+        if matches!(
+            field,
+            preferences::Field::Shortcut | preferences::Field::InputKey
+        ) && let Some(key) = crate::triggers::chord(&updated.hotkey)
+            && Some(key) == crate::triggers::chord(&updated.desktop.manual_hotkey)
+        {
+            return Err("快捷键冲突，请选择其他组合。");
+        }
         self.check_revision()?;
         // Never compact history as a side effect of a preference write.
         aura_runtime::persist_global_config_change(&self.config, &mut self.revision, |current| {
@@ -497,7 +532,8 @@ impl Book {
             #[cfg(feature = "standalone")]
             Change::Connection(submission) => return self.save_connection(*submission),
             Change::Apps(request) => return self.apps(request),
-            Change::Setting(field, index) => return self.setting(field, index),
+            Change::Setting(field, index) => return self.setting(field, index, None),
+            Change::Shortcut(field, key) => return self.setting(field, 0, Some(key)),
             Change::History(action) => return self.history(action),
             Change::Save { ref base, .. }
             | Change::Activate(ref base)
@@ -515,7 +551,9 @@ impl Book {
         match change {
             #[cfg(feature = "standalone")]
             Change::Connection(_) => unreachable!(),
-            Change::Apps(_) | Change::History(_) | Change::Setting(..) => unreachable!(),
+            Change::Apps(_) | Change::History(_) | Change::Setting(..) | Change::Shortcut(..) => {
+                unreachable!()
+            }
             Change::Save { origin, fields, .. } => {
                 let create = origin != Origin::Existing;
                 fields.validate()?;

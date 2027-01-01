@@ -86,6 +86,9 @@ impl Drop for Job {
 
 impl Service {
     pub fn open(opts: &mut Options) -> Result<(Self, Option<crate::center::Book>), String> {
+        #[cfg(feature = "standalone-package")]
+        let scope = RuntimeScope::NativeStandalone;
+        #[cfg(not(feature = "standalone-package"))]
         let scope = if cfg!(feature = "dsh-package") {
             RuntimeScope::NativeDshPreview
         } else if cfg!(feature = "dsh-companion") {

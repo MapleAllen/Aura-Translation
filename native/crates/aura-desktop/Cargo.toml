@@ -7,6 +7,7 @@ publish = false
 [features]
 default = ["standalone"]
 standalone = ["aura-runtime/standalone", "rune/native-file-dialog"]
+standalone-package = ["standalone", "dep:find-msvc-tools"]
 dsh-companion = ["aura-runtime/dsh", "rune/native-file-dialog"]
 # Installed companions accept only the SDK invocation, without developer modes.
 dsh-package = ["dsh-companion", "dep:find-msvc-tools"]

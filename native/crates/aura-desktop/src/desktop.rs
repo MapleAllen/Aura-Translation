@@ -656,9 +656,13 @@ impl Desktop {
                 }
                 mark("ready", 0);
                 if self.options.manage
+                    || self.options.launch == Some("center")
                     || self.options.companion && !self.service.config.setup_completed
                 {
                     self.open_center();
+                }
+                if self.options.launch == Some("editor") {
+                    self.open_editor();
                 }
                 if self.options.editor {
                     self.open_editor();

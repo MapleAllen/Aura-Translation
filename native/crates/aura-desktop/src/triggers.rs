@@ -11,6 +11,41 @@ use std::sync::mpsc::Sender;
 pub const KEYS: [&str; 2] = ["Ctrl+Alt+T", "Ctrl+Shift+T"];
 pub const INPUT_KEYS: [&str; 3] = ["Ctrl+Alt+I", "Ctrl+Shift+I", ""];
 
+pub fn chord(key: &str) -> Option<rune::Shortcut> {
+    let key = key.replace("CmdOrCtrl", "Ctrl");
+    let parsed = rune::Shortcut::parse_on(&key, rune::KeyPlatform::Windows).ok()?;
+    (parsed.mods != 0).then_some(parsed)
+}
+
+pub fn capture(event: &rune::KeyEvent) -> Option<String> {
+    use rune::Key;
+    let m = event.mods;
+    if !m.ctrl && !m.alt {
+        return None;
+    }
+    let name = match &event.key {
+        Key::Command(c) if c.is_ascii_alphanumeric() => c.to_ascii_uppercase().to_string(),
+        Key::Text(s) if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() => {
+            s.to_ascii_uppercase()
+        }
+        Key::Function(n @ 1..=24) => format!("F{n}"),
+        Key::Text(s) if s == " " => "Space".into(),
+        _ => return None,
+    };
+    let mut key = String::new();
+    if m.ctrl {
+        key.push_str("Ctrl+");
+    }
+    if m.alt {
+        key.push_str("Alt+");
+    }
+    if m.shift {
+        key.push_str("Shift+");
+    }
+    key.push_str(&name);
+    chord(&key).map(|_| key)
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub enum Binding {
     #[default]
@@ -62,15 +97,7 @@ impl Shortcut {
             &mut self.current,
             !key.is_empty(),
             || {
-                let key = key.replace("CmdOrCtrl", "Ctrl");
-                if !key.split('+').any(|m| {
-                    ["ctrl", "control", "alt", "shift", "super", "win"]
-                        .contains(&m.to_ascii_lowercase().as_str())
-                }) {
-                    return Err(());
-                }
-                let chord =
-                    rune::Shortcut::parse_on(&key, rune::KeyPlatform::Windows).map_err(|_| ())?;
+                let chord = chord(key).ok_or(())?;
                 app.register_shortcut(chord, move |_, _| {
                     let _ = send.send(Event::Hotkey(binding, next));
                 })
@@ -144,7 +171,11 @@ pub fn read_copy(
     policy.checked(text)
 }
 
-#[cfg(all(debug_assertions, feature = "standalone"))]
+#[cfg(all(
+    debug_assertions,
+    feature = "standalone",
+    not(feature = "standalone-package")
+))]
 pub fn verify_registration() {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     rune::orderly_exit();

@@ -321,6 +321,87 @@ fn overview_tray_and_appearance_share_settings_without_overwriting_a_draft() {
 }
 
 #[test]
+fn record_custom_shortcuts_without_enabling_automatic_triggers() {
+    let mut session = Session::new(&AppConfig::default());
+    for (control, binding, key, expected) in [
+        (
+            "shortcut",
+            Binding::Selection,
+            Key::Command('p'),
+            "Ctrl+Shift+P",
+        ),
+        (
+            "setting-InputKey",
+            Binding::Input,
+            Key::Function(8),
+            "Ctrl+Shift+F8",
+        ),
+    ] {
+        if binding == Binding::Input {
+            session.ui.click("settings");
+        }
+        session.ui.click(control);
+        session.ui.click("choice-3");
+        assert!(session.ui.find("confirm").is_none());
+        let ev = KeyEvent {
+            key,
+            mods: rune::Mods {
+                ctrl: true,
+                cmd: true,
+                shift: true,
+                ..rune::Mods::NONE
+            },
+        };
+        session.ui.key(ev.clone());
+        session.ui.key_up(ev);
+        session.ui.frame(0.1);
+        assert!(session.events.try_recv().is_err());
+        session.ui.click("confirm");
+        session.apply_with(|b, k| {
+            assert_eq!((b, k), (binding, expected));
+            Ok(())
+        });
+    }
+    let cfg = AppConfig::load_with_issues().0;
+    assert_eq!(cfg.hotkey, "Ctrl+Shift+P");
+    assert_eq!(cfg.desktop.manual_hotkey, "Ctrl+Shift+F8");
+    assert_eq!(cfg.desktop.selection, "off");
+    assert!(!cfg.aura_mode_enabled);
+    assert!(
+        session
+            .link
+            .book
+            .apply(Change::Shortcut(
+                Field::InputKey,
+                "CmdOrCtrl+Shift+P".into()
+            ))
+            .is_err()
+    );
+    assert!(
+        session
+            .link
+            .book
+            .apply(Change::Shortcut(Field::Shortcut, "B".into()))
+            .is_err()
+    );
+}
+
+#[cfg(feature = "standalone-package")]
+#[test]
+fn isolated_scope_never_manages_real_startup_items() {
+    let mut session = Session::new(&AppConfig::default());
+    session.ui.click("settings");
+    assert!(session.ui.find("setting-Login").is_none());
+    assert!(
+        session
+            .link
+            .book
+            .apply(Change::Setting(Field::Login, 1))
+            .is_err()
+    );
+}
+
+#[test]
 fn shortcut_conflict_keeps_existing_registration_and_preference() {
     let cfg = AppConfig {
         hotkey: KEYS[0].into(),

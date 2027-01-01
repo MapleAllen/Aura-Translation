@@ -1,4 +1,9 @@
 {
+  "登录 Windows 时在托盘启动 Aura，使用已保存的翻译设置。": "Start Aura in the tray at Windows sign-in with your saved translation settings.",
+  "联网翻译会向所选服务发送原文、提示词和相关术语，可能产生费用。": "Online translation sends the text, instructions and relevant terms to your service. Charges may apply.",
+  "自定义快捷键…": "Custom shortcut…",
+  "按下组合键可打开手动输入窗口。": "Press this shortcut to open manual input.",
+  "使用 Ctrl 或 Alt 加字母、数字或功能键，可同时按 Shift。": "Hold Ctrl or Alt and press a letter, digit or function key. Shift is optional.",
   "服务已更改，原密钥不会用于新地址。": "The service changed. Your previous key will not be sent to the new destination.",
   "选择": "Choose",
   "要先保存翻译服务的修改吗？": "Save changes to the translation service first?",

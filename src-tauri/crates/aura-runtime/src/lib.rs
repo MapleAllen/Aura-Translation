@@ -11,6 +11,8 @@ pub enum ConnectionResult {
 }
 pub use scope::RuntimeScope;
 pub mod aura_guard;
+#[cfg(any(feature = "legacy", feature = "standalone"))]
+pub mod autostart;
 pub mod config;
 pub mod desktop;
 pub mod diagnostics;

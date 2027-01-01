@@ -334,6 +334,33 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn installed_launch_uses_saved_policy_and_rejects_development_arguments() {
+        let parse = |args: &[&str]| crate::Options::installed(args.iter().map(|s| s.to_string()));
+        assert_eq!(parse(&[]).unwrap().launch, Some("center"));
+        for (flag, window) in [
+            ("--login", "login"),
+            ("--settings", "center"),
+            ("--translate", "editor"),
+        ] {
+            let opts = parse(&[flag]).unwrap();
+            assert!(opts.managed() && opts.remote && opts.stdio);
+            assert_eq!(opts.launch, Some(window));
+            assert!(parse(&[flag, "--mock"]).is_none());
+        }
+        for flag in [
+            "--manage",
+            "--listen",
+            "--profiles",
+            "--center-preview",
+            "--local-port=1234",
+            "--approve-stdio",
+            "--allow-remote",
+            "--aura-companion",
+        ] {
+            assert!(parse(&[flag]).is_none());
+        }
+    }
+    #[test]
     fn never_listens_without_explicit_opt_in() {
         let parse = |args: &[&str]| crate::Options::parse(args.iter().map(|s| s.to_string()));
         if cfg!(feature = "dsh-companion") {
