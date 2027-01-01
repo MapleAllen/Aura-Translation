@@ -65,7 +65,7 @@ try {
     }
     $candidate = (Get-Content -LiteralPath "$PSScriptRoot/../package.json" -Raw | ConvertFrom-Json).version
     if ($candidate -cnotmatch '^\d+\.\d+\.\d+(-rc\.\d+)?$' -or $candidate -eq '0.4.0') { throw 'Invalid upgrade target.' }
-    $next = '65535.0.0'
+    $next = if ($candidate.Contains('-rc.')) { $candidate.Split('-')[0] } else { '65535.65535.65535' }
     $versions = @('0.4.0', $candidate, $next)
     $hashes = @{}
     if ($PreviousBinary -or $CurrentBinary) {
@@ -114,6 +114,9 @@ try {
         (Get-FileHash -LiteralPath "$dest\$binary.exe").Hash -ne $hashes[$next] -or
         (Read-FixtureValue $run $name) -ne ('"' + $dest + '\' + $binary + '.exe" --login') -or
         ((Read-FixtureValue $approval $name) -join ',') -ne ($disabled -join ',')) { throw 'Second upgrade failed' }
+    Invoke-Fixture "$root\setup-$candidate.exe" '/S /UPDATE /NS' -ExpectFailure
+    if ((Read-FixtureValue $uninstall 'DisplayVersion') -ne $next -or
+        (Get-FileHash -LiteralPath "$dest\$binary.exe").Hash -ne $hashes[$next]) { throw 'Update accepted an older release' }
     Invoke-Fixture "$dest\uninstall.exe" '/S'
     if ((Read-FixtureValue $run $name) -or (Read-FixtureValue $approval $name) -or (Read-FixtureValue $uninstall 'DisplayVersion') -or
         (Test-Path -LiteralPath "$dest\$binary.exe") -or (Test-Path -LiteralPath "$dest\uninstall.exe") -or

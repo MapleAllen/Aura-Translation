@@ -66,6 +66,9 @@ function Assert-AuraSetupPayload {
     if ($info.ProductName -cne 'Aura Translation' -or $info.ProductVersion -cne $Version -or $info.FileVersion -cne $Version) {
         throw "Unexpected NSIS product or version in $Setup."
     }
+    if ($info.FileDescription -cne "Aura Translation Setup ($Arch)") {
+        throw "Installer does not identify the expected $Arch payload."
+    }
     $extracted = Expand-AuraInstaller -Installer $Setup -Directory $Directory
     $inner = Join-Path $extracted 'aura-translation.exe'
     Assert-AuraRuneApplication $inner $Arch $Version

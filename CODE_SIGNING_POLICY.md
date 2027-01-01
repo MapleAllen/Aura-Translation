@@ -39,7 +39,7 @@ Aura includes no telemetry, analytics or automatic crash reporting. The project 
 
 The [Windows workflow](.github/workflows/windows.yml) builds both architectures from the public tagged source on GitHub-hosted `windows-2025` runners. Actions are pinned to full commit hashes. The build matrix receives no signing secrets.
 
-1. The first GitHub Actions ZIP contains only the x64 and ARM64 Aura applications extracted from their unsigned NSIS smoke installers. The workflow checks the complete bytes against the expected NSIS marker change.
+1. The first GitHub Actions ZIP contains only the x64 and ARM64 Aura applications extracted from their unsigned NSIS smoke installers. The workflow checks each application byte for byte against its original Rune build.
 2. After the first approval and publisher verification, NSIS embeds each signed file unchanged. The second ZIP contains only the two outer installers. The generated uninstaller and third-party NSIS plugins are covered by the installer signature, without individual Foundation signatures. See the [two artifact configurations](docs/signpath/) and [release procedure](RELEASING.md).
 3. The workflow checks the Authenticode image digest against each submitted file, the Windows trust chain, approved full publisher subject and RFC 3161 timestamp. It unpacks each signed installer and compares its application byte for byte with the standalone `*-scoop.exe`. Each installer then receives a separate version-bound Minisign updater signature. A draft contains both architectures, both `.sig` files, `latest.json` and `SHA256SUMS.txt`.
 
