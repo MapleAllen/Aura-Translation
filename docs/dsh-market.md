@@ -1,31 +1,39 @@
-# Aura 桌面翻译社区市场投稿材料
+# Aura 桌面翻译社区市场更新
 
-投稿前先查询同名条目，确认公示的安装来源可以直接安装。仅提交已公开且验证过的版本。审核结果以各社区为准。
+仅提交已公开并通过安装验证的版本。项目索引与社区市场各自审核、分别更新。
 
 ## DSH Open
 
-[投稿规则](https://github.com/polang233/dsh-plugin-index/blob/main/.github/CONTRIBUTING.md) · [新建收录申请](https://github.com/polang233/dsh-plugin-index/issues/new?template=plugin-add.yml)
+[市场详情](https://dshopen.org/zh/plugins/dsh-aura-translation/) · [原收录申请 #1356](https://github.com/polang233/dsh-plugin-index/issues/1356) · [更新规则](https://github.com/polang233/dsh-plugin-index/blob/main/.github/CONTRIBUTING.md#更新与更正--updates-and-corrections)
 
-### 投稿前核对
+`dsh-aura-translation` 已按固定 Git 提交收录。更新时在原 Issue 回复新版本和完整的包提交，即使 Issue 已关闭也可以回复。用户继续使用 `https://dshopen.org/index.json`。
 
-1. 在 [DSH Open 索引](https://dshopen.org/index.json)和[已有申请](https://github.com/polang233/dsh-plugin-index/issues?q=is%3Aissue%20%22dsh-aura-translation%22)中查找 `dsh-aura-translation`。已有条目时按社区的更新流程办理。
-2. 在[项目公开索引](../distribution/dsh/index.json)中选择要投稿的版本。对 Git 版本，记录同一条记录的 `version`、`engines.dsh` 和完整的 `source.commit`。可安装包在该提交的根目录，含 `package.json`、`cordis.patch.yml` 和双架构桌面程序。请勿把源码子目录填作安装路径。
-3. 从该包的 `provenance.json` 取出源码提交和构建记录，按[公开安装验证步骤](dsh-distribution.md#验证公开安装入口)检查同一版本。提交时附上构建记录、`SHA256SUMS.txt`、实测宿主版本及架构，区分实机运行、交叉构建和模拟账号的结果。
-4. 在收录申请中使用下方文案和[真实界面截图](#页面截图)。GitHub 链接固定到对应提交。收录后核对社区索引中的包名、版本与安装提交。
+### 从 WebView2 切换到 Rune
 
-### 收录申请
+1. 核对当前来源。2027-01-01，[DSH Open 索引](https://dshopen.org/index.json)和[项目索引](../distribution/dsh/index.json)均指向 `0.1.0-preview.4`，包提交为 `f10c9ac7983effd5849d8bbffe1a00758d732d5c`。保留此版本和标签。
+2. 源码 PR 合并后，按 [Git 预览发布流程](dsh-distribution.md#通用构建与-git-预览发布)构建并审核 `0.1.0-preview.5`，获准后发布包标签，单独合并项目索引 PR。插件版本取自[插件清单](../plugins/dsh-aura-translation/package.json)，根目录的 `1.0.0-rc.1` 是独立版版本。
+3. 从项目索引取新条目的 `source.commit`，核对 `dsh-aura-translation@0.1.0-preview.5` 指向同一提交。包根目录 `.` 应含 `package.json`、`cordis.patch.yml`、入口文件和两个架构的程序。安装时省略 `path`。源码分支、源码子目录、本机 `-dev.0` 包和 Release 附件均不可作为此 Git 来源。
+4. 读取包根目录的 `provenance.json`，核对 `source` 和 `build`，完成[公开安装验证](dsh-distribution.md#验证公开安装入口)。确认通过后再填写下方回复，附上实际验证结果和[截图](#页面截图)。
+5. 维护者更新后，在 [DSH Open 索引](https://dshopen.org/index.json)中按包名查找插件，逐项对照项目索引的 `version`、`source.url`、`source.commit` 和 `engines.dsh`。检查中英文详情页已更新系统要求，并在隔离环境从市场安装验证。
 
-**标题**　[plugin-add] Aura 桌面翻译 · Windows 原生划词浮窗、手动输入与个人术语库
+### 回复 #1356 的草稿
 
-**插件地址**　`https://github.com/MapleAllen/Aura-Translation/tree/<source.commit>`。将占位符替换为 40 位**包提交**。供审查的适配器源码位于独立的**源码提交**下的 `plugins/dsh-aura-translation`。
+提交前替换全部占位符。`<包提交>` 和 `<源码提交>` 分别使用安装包及其构建源码的 40 位 SHA。
 
-**简短说明**　在 Windows 应用中划词看浮窗，按快捷键打开手动输入，在历史中对照原文。可按应用选择方案和个人术语库。无需另装 Aura 或填写 API Key，明确授权后按 Harness 账号计费。
+```markdown
+请协助复核并更新 Aura 桌面翻译（`dsh-aura-translation`）的 Git 安装来源，从 `0.1.0-preview.4` 升级到 `0.1.0-preview.5`。
 
-**补充信息**
+- 仓库：https://github.com/MapleAllen/Aura-Translation
+- 包提交：`<包提交>`，从根目录安装，省略 `path`。
+- [安装清单](https://github.com/MapleAllen/Aura-Translation/blob/<包提交>/package.json) · [构建来源](https://github.com/MapleAllen/Aura-Translation/blob/<包提交>/provenance.json) · [校验值](https://github.com/MapleAllen/Aura-Translation/blob/<包提交>/SHA256SUMS.txt)
+- [源码](https://github.com/MapleAllen/Aura-Translation/tree/<源码提交>) · [Actions 构建](https://github.com/MapleAllen/Aura-Translation/actions/runs/<构建编号>)
+- 界面示例（模拟账号）：[授权与计费提示](https://raw.githubusercontent.com/MapleAllen/Aura-Translation/<源码提交>/plugins/dsh-aura-translation/screenshots/rune-consent.png) · [手动输入](https://raw.githubusercontent.com/MapleAllen/Aura-Translation/<源码提交>/plugins/dsh-aura-translation/screenshots/rune-input.png) · [译文浮窗](https://raw.githubusercontent.com/MapleAllen/Aura-Translation/<源码提交>/plugins/dsh-aura-translation/screenshots/rune-result.png)
+- 公开安装验证：<填写 DSH 版本、实测系统与架构、模拟账号结果及未覆盖范围>
 
-- MIT 许可。Windows x64 / ARM64 未签名预览版。Rune 版无需 WebView2。启用时只启动匹配宿主架构的 Rust 桌面组件，经私有管道通信。停用时取消请求并退出。
-- 按用户设置使用选区、剪贴板、快捷键和托盘。自动读取默认关闭，本地配置和历史在卸载后保留。
-- 用户明确同意后，原文、翻译指令和相关术语会通过已登录的 Harness 账号发送至 DeepSeek Flash，可能扣减账号余额。只查询连接状态不会发起翻译。没有其他模型或 API Key 回退路径。
+新版改用 Rune 原生界面，无需 WebView2。请在切换版本时同步移除中英文简介中的 WebView2 要求，保留 Windows x64 / ARM64、未签名预览和账号计费提示。
+
+插件使用 MIT 许可。随包组件通过私有管道与宿主通信，停用时取消请求并退出。新版使用独立数据目录，首次使用须重新授权。划词与复制监听默认关闭。授权后，原文、翻译指令及相关术语会通过 Harness 账号发送至 DeepSeek Flash，可能扣减账号余额。
+```
 
 ## Awesome DSH Plugin / DSH Market
 
@@ -45,8 +53,8 @@ icon: https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/static/
 
 ## 页面截图
 
-提交 Rune 版时请重新采集授权页、手动输入和译文浮窗，使用合成文本。以下为旧版参考，来自 Windows x64 的隔离开发包，使用 DSH 0.3.0-rc.5 运行时和模拟账号。图片未打入插件归档。
+以下截图来自 Windows x64 的隔离 Rune 开发包，使用 DSH `0.4.0-rc.1` 桌面运行时、模拟账号和示例文本。图片仅用于市场说明，未打入插件归档。提交时将图片链接固定到 `provenance.json` 中的源码提交。
 
-- [服务连接](../plugins/dsh-aura-translation/screenshots/harness.jpg)展示账号授权、计费提示和连接测试的区别。
-- [触发与显示](../plugins/dsh-aura-translation/screenshots/triggers.jpg)展示默认关闭的划词和复制翻译，以及两种显示模式。
-- [翻译方案](../plugins/dsh-aura-translation/screenshots/profiles.jpg)展示首选语言、提示词和个人术语库。
+- [账号授权](../plugins/dsh-aura-translation/screenshots/rune-consent.png)：确认前展示数据去向和计费提示，划词与复制监听默认关闭。
+- [手动输入](../plugins/dsh-aura-translation/screenshots/rune-input.png)：输入示例原文，按 Ctrl+Enter 提交翻译。
+- [译文浮窗](../plugins/dsh-aura-translation/screenshots/rune-result.png)：浮窗只显示译文，可复制、固定或返回编辑。
