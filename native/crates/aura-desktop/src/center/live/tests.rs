@@ -19,6 +19,7 @@ impl Session {
             RuntimeScope::NativeDev,
             aura_runtime::Runtime::isolated().unwrap(),
         )
+        .unwrap()
         .unwrap();
         let book = owner.unwrap();
         let (send, events) = channel();

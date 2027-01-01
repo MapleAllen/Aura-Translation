@@ -1,6 +1,7 @@
 //! Windows standalone updates. An offer is bound to the current proxy,
 //! architecture and version. Only a verified installer can be launched.
 use crate::{
+    diagnostics::{self, Code},
     network::{ProxySettings, Route},
     request::CancelSignal,
     scope, Runtime,
@@ -131,7 +132,16 @@ fn redirect_ok(url: &url::Url) -> bool {
             )
         )
 }
-async fn fetch(route: &Route, url: &str, limit: usize, seconds: u64) -> Option<Vec<u8>> {
+async fn fetch(
+    route: &Route,
+    url: &str,
+    limit: usize,
+    seconds: u64,
+    stage: Code,
+) -> Option<Vec<u8>> {
+    let report = |e: &reqwest::Error| {
+        diagnostics::record(diagnostics::transport_code(e, Some(route), stage));
+    };
     let client = route
         .apply(reqwest::Client::builder())
         .https_only(true)
@@ -146,9 +156,14 @@ async fn fetch(route: &Route, url: &str, limit: usize, seconds: u64) -> Option<V
             }
         }))
         .build()
+        .inspect_err(report)
         .ok()?;
-    let response = client.get(url).send().await.ok()?;
-    bounded(response, limit).await
+    let response = client.get(url).send().await.inspect_err(report).ok()?;
+    let result = bounded(response, limit).await;
+    if result.is_none() {
+        diagnostics::record(stage);
+    }
+    result
 }
 async fn bounded(mut response: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
     if response.status() != reqwest::StatusCode::OK
@@ -178,7 +193,10 @@ impl Installer {
         self.offer.version()
     }
     fn stage(offer: Offer, bytes: &[u8], key: &str) -> Option<Self> {
-        verify(bytes, &offer, key)?;
+        if verify(bytes, &offer, key).is_none() {
+            diagnostics::record(Code::UpdateSignature);
+            return None;
+        }
         let dir = scope::context().local.join("updates");
         scope::check(&dir).ok()?;
         fs::create_dir_all(&dir).ok()?;
@@ -221,11 +239,17 @@ impl Installer {
         if !scope::installed_standalone() || !self.offer.current(proxy) {
             return Err(CHANGED);
         }
-        let _locked = self.locked(KEY).ok_or(FAILED)?;
+        let _locked = self.locked(KEY).ok_or_else(|| {
+            diagnostics::record(Code::UpdateSignature);
+            FAILED
+        })?;
         std::process::Command::new(&self.path)
             .args(["/P", "/UPDATE", "/R", "/ARGS", "--settings"])
             .spawn()
-            .map_err(|_| FAILED)?;
+            .map_err(|_| {
+                diagnostics::record(Code::UpdateInstall);
+                FAILED
+            })?;
         self.launched = true;
         Ok(())
     }
@@ -257,7 +281,7 @@ impl Runtime {
                     if !offer.current(&proxy) {
                         return Err(CHANGED);
                     }
-                    let data = fetch(&offer.route, &offer.url, LIMIT, 180)
+                    let data = fetch(&offer.route, &offer.url, LIMIT, 180, Code::UpdateDownload)
                         .await
                         .ok_or(FAILED)?;
                     if !offer.current(&proxy) {
@@ -272,9 +296,17 @@ impl Runtime {
                     .map(ResultState::Ready)
                     .ok_or(FAILED);
                 }
-                let route = Route::resolve(&proxy, false).map_err(|_| CHECK)?;
-                let data = fetch(&route, FEED, 512 * 1024, 20).await.ok_or(CHECK)?;
-                parse(&data, installed, route).ok_or(CHECK)
+                let route = Route::resolve(&proxy, false).map_err(|_| {
+                    diagnostics::record(Code::UpdateProxy);
+                    CHECK
+                })?;
+                let data = fetch(&route, FEED, 512 * 1024, 20, Code::UpdateCheck)
+                    .await
+                    .ok_or(CHECK)?;
+                parse(&data, installed, route).ok_or_else(|| {
+                    diagnostics::record(Code::UpdateAsset);
+                    CHECK
+                })
             };
             tokio::select! {
                 biased;

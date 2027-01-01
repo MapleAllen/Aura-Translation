@@ -11,6 +11,7 @@ use aura_runtime::{
     Runtime, RuntimeScope,
     config::{AppConfig, Provider},
     desktop,
+    diagnostics::{self, Code},
     history::TranslationHistoryStore,
     profiles::TranslationProfilesStore,
     request::{CancellationRegistry, RegisteredTranslation},
@@ -23,6 +24,7 @@ use std::sync::{
 };
 
 pub type Buffer = Arc<Mutex<String>>;
+type Opened = (Service, Option<crate::center::Book>);
 struct Sink(Sender<Event>, Buffer, Option<Key>);
 impl TranslationEventSink for Sink {
     fn emit_chunk(&mut self, id: u64, delta: String) {
@@ -86,7 +88,7 @@ impl Drop for Job {
 }
 
 impl Service {
-    pub fn open(opts: &mut Options) -> Result<(Self, Option<crate::center::Book>), String> {
+    pub fn open(opts: &mut Options) -> Result<Option<Opened>, Code> {
         #[cfg(feature = "standalone-package")]
         let scope = RuntimeScope::NativeStandalone;
         #[cfg(not(feature = "standalone-package"))]
@@ -97,14 +99,18 @@ impl Service {
         } else {
             RuntimeScope::NativeDev
         };
-        let runtime = Runtime::start(scope)?;
+        let runtime = Runtime::start(scope).map_err(|_| Code::Storage)?;
+        if opts.managed() {
+            diagnostics::install_panic_hook();
+            diagnostics::start();
+        }
         Self::load(opts, scope, runtime)
     }
     pub(crate) fn load(
         opts: &mut Options,
         scope: RuntimeScope,
         runtime: Runtime,
-    ) -> Result<(Self, Option<crate::center::Book>), String> {
+    ) -> Result<Option<Opened>, Code> {
         let ephemeral =
             opts.port.is_some() || opts.prefs.mock || opts.fixture.is_some() || opts.sdk_idle;
         let mut book = None;
@@ -124,7 +130,19 @@ impl Service {
             }
             (c, TranslationProfilesStore::default(), None)
         } else {
-            let owner = crate::center::Book::management()?;
+            let owner = match crate::center::Book::management() {
+                Ok(owner) => owner,
+                Err(issue @ (Code::Config | Code::Profiles | Code::SettingsConflict))
+                    if opts.managed() && opts.launch != Some("login") =>
+                {
+                    diagnostics::record(issue);
+                    // No editor, history, translation requests or desktop
+                    // listeners exist until a future, clean startup.
+                    crate::center::recovery::run(issue)?;
+                    return Ok(None);
+                }
+                Err(code) => return Err(code),
+            };
             let settings = owner.values();
             book = opts.managed().then_some(owner);
             settings
@@ -170,7 +188,7 @@ impl Service {
             opts.prefs.dark = theme == "dark";
             opts.prefs.system = theme == "system";
         }
-        Ok((
+        Ok(Some((
             Self {
                 scope,
                 runtime,
@@ -185,7 +203,7 @@ impl Service {
                 stdio: opts.stdio,
             },
             book,
-        ))
+        )))
     }
     pub fn synchronize(&mut self, book: &crate::center::Book) {
         let (config, profiles, version) = book.values();

@@ -5,6 +5,7 @@ use aura_runtime::{
     ConfigState, ProfilesState,
     config::{ApiKeyStorage, AppConfig, Provider},
     desktop,
+    diagnostics::Code,
     profiles::{TranslationProfile, TranslationProfilesStore, next_profile_id},
     scope::SettingsVersion,
 };
@@ -249,7 +250,7 @@ impl Book {
         book.archive = Some(archive);
         book
     }
-    pub fn management() -> Result<Self, String> {
+    pub fn management() -> Result<Self, Code> {
         let mut book = Self::open()?;
         book.archive = Some(archive::Archive::default());
         Ok(book)
@@ -259,30 +260,30 @@ impl Book {
             self.archive = Some(archive::Archive::default());
         }
     }
-    // The caller claims the native instance lock and binds NativeDev before
+    // The caller claims the native instance lock and binds the scope before
     // opening storage. Never initialize over a broken or orphaned profile file.
-    pub fn open() -> Result<Self, String> {
-        let mut version = SettingsVersion::capture()?;
+    pub fn open() -> Result<Self, Code> {
+        let mut version = SettingsVersion::capture().map_err(|_| Code::Storage)?;
         let (mut store, errors) = TranslationProfilesStore::load_with_issues();
-        if !errors.is_empty()
-            || !version.current()
-            || (!version.initialized() && !store.profiles.is_empty())
-        {
-            return Err("Development profiles unavailable".into());
+        if !version.current() || (!version.initialized() && !store.profiles.is_empty()) {
+            return Err(Code::SettingsConflict);
+        }
+        if !errors.is_empty() {
+            return Err(Code::Profiles);
         }
         let (config, issues) = AppConfig::load_with_issues();
         if !issues.is_empty() {
-            return Err("Development settings unavailable".into());
+            return Err(Code::Config);
         }
         if !version.initialized() {
-            version = SettingsVersion::capture()?;
+            version = SettingsVersion::capture().map_err(|_| Code::Storage)?;
             let (fresh, issues) = TranslationProfilesStore::load_with_issues();
             if !issues.is_empty() || fresh != store {
-                return Err("Settings changed during startup".into());
+                return Err(Code::SettingsConflict);
             }
         }
         if !version.current() {
-            return Err("Settings changed during startup".into());
+            return Err(Code::SettingsConflict);
         }
         if store.profiles.is_empty() {
             store.active_profile_id = config.active_profile_id.clone();
@@ -294,13 +295,13 @@ impl Book {
         }
         let active = store
             .find(&store.active_profile_id)
-            .ok_or("Unknown active profile")?;
+            .ok_or(Code::SettingsConflict)?;
         // A partial two-file commit must not turn an unrelated rename into
         // a route change or overwrite the only copy of a profile setting.
         if active
             != TranslationProfile::from_config(&config.active_profile_id, &active.name, &config)
         {
-            return Err("Development settings and active profile disagree".into());
+            return Err(Code::SettingsConflict);
         }
         Ok(Self::new(config, store, Some(version)))
     }
@@ -692,18 +693,32 @@ impl Book {
             return Err(CHANGED);
         }
         self.check_revision()?;
+        let migration_only = submission.migration_only;
         let (mut config, old) = submission.prepare(
             self.config.read().unwrap().clone(),
             super::connection::Action::Save(super::Next::Stay),
         )?;
         self.check_revision()?;
-        let result = aura_runtime::persist_service(
-            &self.config,
-            &self.profiles,
-            &old,
-            &mut config,
-            &mut self.revision,
-        );
+        let result = if migration_only {
+            // Keep setup, execution approval, model lists and privacy policy
+            // exactly as loaded. No network access or new consent is required.
+            aura_runtime::persist_profile_config(
+                &self.config,
+                &self.profiles,
+                Some(&old),
+                &mut config,
+                &mut self.revision,
+                None,
+            )
+        } else {
+            aura_runtime::persist_service(
+                &self.config,
+                &self.profiles,
+                &old,
+                &mut config,
+                &mut self.revision,
+            )
+        };
         let warning = self.advance_revision();
         let note = result.map_err(|_| warning.unwrap_or(FAILED))?;
         let mut data = self.snapshot();

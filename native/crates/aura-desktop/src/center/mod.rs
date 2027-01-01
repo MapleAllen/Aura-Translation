@@ -13,6 +13,7 @@ mod overview;
 mod pages;
 mod preferences;
 mod profile_view;
+pub(crate) mod recovery;
 mod rules;
 mod store;
 mod style;
@@ -714,9 +715,11 @@ pub fn run(args: impl Iterator<Item = String>, mode: Mode) -> Result<(), String>
     rune::set_app_icon(MARK)?;
     rune::orderly_exit();
     if !matches!(mode, Mode::Preview) {
-        let _lock = crate::Instance::claim()?.ok_or("Aura is already running.")?;
+        let _lock = crate::Instance::claim()
+            .map_err(crate::startup::message)?
+            .ok_or("Aura is already running.")?;
         aura_runtime::RuntimeScope::NativeDev.bind()?;
-        let mut book = store::Book::open()?;
+        let mut book = store::Book::open().map_err(crate::startup::message)?;
         let (send, rx) = std::sync::mpsc::channel();
         let app = build(Center::new(
             appearance,

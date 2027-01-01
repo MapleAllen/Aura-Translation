@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { lstat, mkdir, readFile, rmdir, unlink } from 'node:fs/promises'
+import { lstat, mkdir, readFile, readdir, rmdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
@@ -37,6 +37,25 @@ export function observe(child) {
   return { exit, ready }
 }
 
+// Only the single startup event from this fresh, idle run is disposable.
+// An older build may not create a log at all.
+export async function removeStartupLog(root) {
+  const dir = join(root, 'logs')
+  const info = await lstat(dir).catch(error => {
+    if (error.code !== 'ENOENT') throw error
+  })
+  if (!info) return
+  assert.ok(info.isDirectory() && !info.isSymbolicLink())
+  assert.deepEqual(await readdir(dir), ['aura.log'])
+  const file = join(dir, 'aura.log')
+  const stat = await lstat(file)
+  assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size < 128)
+  const line = await readFile(file, 'utf8')
+  assert.ok(/^\{"time":\d+,"code":"STARTED"\}\n$/.test(line), 'Unexpected diagnostic record')
+  await unlink(file)
+  await rmdir(dir)
+}
+
 // Known folders need not follow APPDATA. Reserve *both* empty directories
 // exclusively; never redirect an existing profile or follow a junction.
 export async function freshProfile(run) {
@@ -57,6 +76,7 @@ export async function freshProfile(run) {
     for (const item of owned.reverse()) {
       const info = await lstat(item.path, { bigint: true })
       assert.ok(info.isDirectory() && info.ino === item.ino && info.dev === item.dev)
+      if (item.path === join(roots[1], 'aura-translation-dsh-rune')) await removeStartupLog(item.path)
       const file = join(item.path, 'config.json')
       const data = await readFile(file, 'utf8').catch(error => {
         if (error.code !== 'ENOENT') throw error

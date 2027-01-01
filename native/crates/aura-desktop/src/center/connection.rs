@@ -28,6 +28,7 @@ const PROXIES: [&str; 3] = ["跟随系统", "不使用代理", "自定义代理"
 const INVALID: &str = "请检查服务地址，勿包含密钥、查询或片段";
 const CREDENTIAL: &str = "无法访问系统凭据库。请检查权限后重试。";
 const REPAIR: &str = "上次密钥保存未完成。请在原服务重新填写或移除密钥并保存。";
+const MIGRATE: &str = "保存后，旧版明文密钥将移至 Windows 凭据管理器，并从配置和方案中移除。";
 const CHANGED_KEY: &str = "服务或环境变量名已更改，请为新目标配置不同的凭据。";
 const MISSING_KEY: &str = "尚未配置 API Key。请为当前服务商保存密钥。";
 
@@ -80,6 +81,7 @@ fn safe_model(name: &str) -> bool {
 pub(super) struct Config {
     profile: String,
     repair_key: bool,
+    storage: ApiKeyStorage,
     kind: usize,
     address: String,
     args: String,
@@ -113,6 +115,7 @@ impl Config {
         Self {
             profile: c.active_profile_id.clone(),
             repair_key: secrets::credential_warning(c).is_some(),
+            storage: c.api_key_storage.clone(),
             kind,
             address,
             args: if kind == 5 {
@@ -150,12 +153,16 @@ impl Config {
             && self.args == other.args
             && self.env == other.env
     }
+    pub fn legacy(&self) -> bool {
+        self.kind != 2 && self.storage == ApiKeyStorage::LegacyPlaintext
+    }
 }
 pub(super) struct Submission {
     values: Config,
     key: String,
     remove: bool,
     confirmed: bool,
+    pub(super) migration_only: bool,
 }
 impl Submission {
     pub fn prepare(
@@ -172,10 +179,28 @@ impl Submission {
         }
         let base = Config::read(&old);
         let same = base.same_target(&v);
+        // The migration dialog authorizes storage only. A stale or modified
+        // form cannot fall through into setup or MCP command approval.
+        if self.migration_only {
+            if !matches!(action, Action::Save(_))
+                || !self.confirmed
+                || !base.legacy()
+                || self.remove
+                || !self.key.is_empty()
+                || v.address.is_empty()
+                || v != base
+            {
+                return Err(store::CHANGED);
+            }
+            let mut next = old.clone();
+            next.api_key_storage = ApiKeyStorage::System;
+            return Ok((next, old));
+        }
         if !self.confirmed
             && (!same
                 || !self.key.is_empty()
                 || self.remove
+                || (base.legacy() && matches!(action, Action::Save(_)))
                 || v.proxy != base.proxy
                 || v.kind >= 4)
         {
@@ -265,10 +290,18 @@ impl Submission {
         } else {
             secrets::hydrate_api_key(&mut old).map_err(|_| CREDENTIAL)?;
         }
-        next.api_key_storage = ApiKeyStorage::System;
+        // Preserve the user's explicit fallback for an unrelated edit. New or
+        // replaced keys always go through the system credential transaction.
+        let retain_key = self.key.trim().is_empty() && same && !self.remove;
+        next.api_key_storage =
+            if retain_key && old.api_key_storage == ApiKeyStorage::PlaintextFallback {
+                ApiKeyStorage::PlaintextFallback
+            } else {
+                ApiKeyStorage::System
+            };
         next.api_key = if !next.provider.supports_key() || self.remove {
             String::new()
-        } else if self.key.trim().is_empty() && same {
+        } else if retain_key {
             old.api_key.clone()
         } else {
             self.key.trim().to_owned()
@@ -356,6 +389,7 @@ impl Form {
         Config {
             profile: self.base.profile.clone(),
             repair_key: self.base.repair_key,
+            storage: self.base.storage.clone(),
             kind: self.kind,
             address: self.address.text.trim().into(),
             args: self.args.text.clone(),
@@ -371,6 +405,12 @@ impl Form {
             || !self.same_target()
             || self.model.text.trim() != self.base.model
             || self.proxy_settings() != self.base.proxy
+    }
+    fn migrates_key(&self) -> bool {
+        self.base.legacy() && self.same_target() && self.key.text.trim().is_empty() && !self.remove
+    }
+    fn migration_only(&self) -> bool {
+        self.migrates_key() && self.key.text.is_empty() && self.values() == self.base
     }
     pub fn composing(&self) -> bool {
         [&self.address, &self.model, &self.args, &self.env, &self.url]
@@ -453,6 +493,7 @@ impl Center {
                 || f.remove
                 || !f.same_target()
                 || f.proxy_settings() != f.base.proxy
+                || (f.base.legacy() && matches!(action, Action::Save(_)))
                 || action == Action::Sample
                 || !f.key.text.is_empty())
         {
@@ -465,6 +506,7 @@ impl Center {
             key: f.key.text.clone(),
             remove: f.remove,
             confirmed,
+            migration_only: matches!(action, Action::Save(_)) && f.migration_only(),
         };
         if let Action::Save(next) = action {
             return self.submit(store::Change::Connection(Box::new(submission)), next, tx);

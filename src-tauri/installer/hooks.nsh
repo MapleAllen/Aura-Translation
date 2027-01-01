@@ -175,6 +175,8 @@
   Delete "$APPDATA\aura-translation\config.json.*.tmp"
   Delete "$APPDATA\aura-translation\profiles.json.*.tmp"
   Delete "$APPDATA\aura-translation\history.json.*.tmp"
+  Delete "$APPDATA\aura-translation\editor-window.json.*.tmp"
+  Delete "$APPDATA\aura-translation\editor-draft.json.*.tmp"
   Delete "$APPDATA\aura-translation\config.json.recovery-*.bak"
   Delete "$APPDATA\aura-translation\profiles.json.recovery-*.bak"
   Delete "$APPDATA\aura-translation\history.json.recovery-*.bak"

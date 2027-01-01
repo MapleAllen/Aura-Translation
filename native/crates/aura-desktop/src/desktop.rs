@@ -377,6 +377,7 @@ impl Desktop {
             Event::Editor(cmd) => return self.editor(*cmd),
             Event::DisplayFailed(id) => {
                 if self.session.panel().is_some_and(|p| p.token == id) {
+                    aura_runtime::diagnostics::record(aura_runtime::diagnostics::Code::Window);
                     mark("error", id);
                     self.options.prefs.display_failed = true;
                     self.tray.set_menu(menu(self.options));

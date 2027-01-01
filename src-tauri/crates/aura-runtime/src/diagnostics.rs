@@ -1,9 +1,16 @@
 use serde::{Deserialize, Serialize};
+mod log;
+pub use log::{install_panic_hook, record, start, summary_codes};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[allow(dead_code)]
 pub enum Code {
     Started,
+    Startup,
+    Storage,
+    Instance,
+    SettingsConflict,
+    Recovery,
     Panic,
     FrontendError,
     FrontendRejection,
@@ -39,15 +46,6 @@ pub enum Code {
     Daemon,
 }
 
-static REPORT: std::sync::OnceLock<fn(Code)> = std::sync::OnceLock::new();
-pub fn install(reporter: fn(Code)) {
-    let _ = REPORT.set(reporter);
-}
-pub fn record(code: Code) {
-    if let Some(f) = REPORT.get() {
-        f(code)
-    }
-}
 use std::io;
 // Inspect typed errors only. Never format a URL, OS error, header, certificate
 // or message. TLS can be nested inside an io::Error from the connector.

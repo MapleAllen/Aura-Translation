@@ -96,6 +96,131 @@ fn interrupted_key_stays_blocked_when_repair_cannot_commit() {
 }
 
 #[test]
+fn legacy_key_migration_requires_explicit_consent_and_survives_restart() {
+    use aura_runtime::config::{ApiKeyStorage, settings_dir};
+    let c = AppConfig {
+        api_key: "old-test-fixture".into(),
+        api_key_storage: ApiKeyStorage::LegacyPlaintext,
+        ..config()
+    };
+    c.save().unwrap();
+    let root = settings_dir();
+    let original = std::fs::read(root.join("config.json")).unwrap();
+    let mut s = Session::new(&c);
+    assert_eq!(std::fs::read(root.join("config.json")).unwrap(), original);
+    assert!(!root.join("profiles.json").exists());
+    s.ui.click("service");
+    s.ui.click("connection-save");
+    assert!(s.events.try_recv().is_err(), "unconfirmed migration");
+    assert!(s.ui.find("confirm").is_some());
+    s.ui.click("dismiss");
+    assert_eq!(std::fs::read(root.join("config.json")).unwrap(), original);
+    // A failed replacement must neither migrate the key nor leave the UI
+    // claiming that the original plaintext has gone.
+    use std::os::windows::fs::OpenOptionsExt;
+    let guard = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(root.join("config.json"))
+        .unwrap();
+    s.ui.click("connection-save");
+    s.ui.click("confirm");
+    s.apply();
+    assert!(s.ui.state.connection.is_some());
+    assert_eq!(std::fs::read(root.join("config.json")).unwrap(), original);
+    let mut probe = AppConfig {
+        api_key_storage: ApiKeyStorage::System,
+        ..c.clone()
+    };
+    aura_runtime::secrets::hydrate_api_key(&mut probe).unwrap();
+    assert!(probe.api_key.is_empty());
+    drop(guard);
+    s.ui.click("connection-save");
+    s.ui.click("confirm");
+    s.apply();
+    let (mut loaded, _, _) = Book::management().unwrap().values();
+    assert_eq!(loaded.api_key_storage, ApiKeyStorage::System);
+    assert!(loaded.api_key.is_empty());
+    aura_runtime::secrets::hydrate_api_key(&mut loaded).unwrap();
+    assert_eq!(loaded.api_key, c.api_key);
+    for name in ["config.json", "profiles.json"] {
+        assert!(
+            !std::fs::read_to_string(root.join(name))
+                .unwrap()
+                .contains(&c.api_key)
+        );
+    }
+}
+
+#[test]
+fn migrating_a_blocked_remote_key_never_enables_the_service_or_grants_mcp_consent() {
+    use aura_runtime::config::ApiKeyStorage;
+    let mut c = AppConfig {
+        provider: Provider::Mcp,
+        api_base_url: "https://unused.invalid/mcp".into(),
+        api_key: "migration-only-fixture".into(),
+        api_key_storage: ApiKeyStorage::LegacyPlaintext,
+        ..config()
+    };
+    c.desktop.local_only = true;
+    let mut s = Session::new(&c);
+    s.ui.click("service");
+    s.ui.click("connection-save");
+    s.ui.click("confirm");
+    s.apply();
+    let (mut loaded, _, _) = Book::management().unwrap().values();
+    assert_eq!(loaded.api_key_storage, ApiKeyStorage::System);
+    aura_runtime::secrets::hydrate_api_key(&mut loaded).unwrap();
+    c.api_key_storage = ApiKeyStorage::System;
+    assert_eq!(loaded, c);
+    assert!(aura_runtime::desktop::validate_service(&loaded).is_err());
+}
+
+#[test]
+fn unapproved_stdio_stays_unapproved_after_storage_migration() {
+    use aura_runtime::config::ApiKeyStorage;
+    let mut c = AppConfig {
+        provider: Provider::Mcp,
+        api_base_url: "stdio:unused-fixture.exe".into(),
+        api_key: "migration-only-fixture".into(),
+        api_key_storage: ApiKeyStorage::LegacyPlaintext,
+        ..config()
+    };
+    c.recipe.env_name = "FIXTURE_TOKEN".into();
+    let mut s = Session::new(&c);
+    s.ui.click("service");
+    s.ui.click("connection-save");
+    s.ui.click("confirm");
+    s.apply();
+    let (mut loaded, _, _) = Book::management().unwrap().values();
+    assert_eq!(loaded.api_key_storage, ApiKeyStorage::System);
+    aura_runtime::secrets::hydrate_api_key(&mut loaded).unwrap();
+    c.api_key_storage = ApiKeyStorage::System;
+    assert_eq!(loaded, c);
+    assert!(aura_runtime::desktop::validate_service(&loaded).is_err());
+}
+
+#[test]
+fn explicit_plaintext_fallback_survives_a_model_only_edit() {
+    let c = AppConfig {
+        api_key: "fallback-fixture".into(),
+        api_key_storage: aura_runtime::config::ApiKeyStorage::PlaintextFallback,
+        ..config()
+    };
+    let mut s = Session::new(&c);
+    s.ui.click("service");
+    s.ui.click("model");
+    s.ui.paste("-v2");
+    s.ui.frame(0.1);
+    s.ui.click("connection-save");
+    s.apply();
+    let (loaded, _, _) = Book::management().unwrap().values();
+    assert_ne!(loaded.model, c.model);
+    assert_eq!(loaded.api_key_storage, c.api_key_storage);
+    assert_eq!(loaded.api_key, c.api_key);
+}
+
+#[test]
 fn legacy_config_without_profiles_survives_first_read_and_saved_profile_roundtrip() {
     let dir = aura_runtime::config::settings_dir();
     std::fs::create_dir_all(&dir).unwrap();

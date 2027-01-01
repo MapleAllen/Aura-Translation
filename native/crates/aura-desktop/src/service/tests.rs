@@ -34,6 +34,7 @@ fn tray_does_not_retain_the_persistent_history_after_startup_or_replay() {
         RuntimeScope::NativeDev,
         Runtime::isolated().unwrap(),
     )
+    .unwrap()
     .unwrap();
     assert!(service.history.is_none());
     let (send, rx) = std::sync::mpsc::channel();

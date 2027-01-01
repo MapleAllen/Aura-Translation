@@ -246,6 +246,7 @@ impl Desktop {
                 self.clipboard_changed(false);
             }
             Command::OpenFailed => {
+                aura_runtime::diagnostics::record(aura_runtime::diagnostics::Code::Window);
                 self.editor_open = false;
                 self.options.prefs.display_failed = true;
                 self.tray.set_menu(menu(self.options));

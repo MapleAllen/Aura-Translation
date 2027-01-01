@@ -18,6 +18,8 @@ function casesIn(path) {
 const old=casesIn(baseline),now=casesIn(join(dir,log))
 function migrated(name){
   return name.replace('selection::platform::','selection::win32::')
+    .replace('diagnostics::tests::panic_hook_records_only_the_time_and_event_code','diagnostics::log::tests::scoped_panic_log_contains_only_time_and_code')
+    .replace('diagnostics::tests::rotation_and_recovery_never_replay_file_contents','diagnostics::log::tests::rotation_and_recovery_never_replay_file_contents')
     .replace('desktop::tests::discovery_bounds_models','desktop::discovery_tests::discovery_bounds_models')
     .replace(/^translate::tests::(cancelling_an_active_request|cancelling_before_start|duplicate_registration_leaves)/,'request::tests::$1')
 }

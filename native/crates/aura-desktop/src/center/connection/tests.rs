@@ -8,6 +8,7 @@ fn request(c: &AppConfig) -> Submission {
         key: String::new(),
         remove: false,
         confirmed: true,
+        migration_only: false,
     }
 }
 
@@ -26,6 +27,7 @@ fn mcp_approval_is_bound_to_the_command_arguments_and_environment() {
         key: "fixture".into(),
         remove: false,
         confirmed,
+        migration_only: false,
     };
     assert!(retry(false).prepare(c.clone(), SAVE).is_err());
     let (mut next, _) = retry(true).prepare(c, SAVE).unwrap();
@@ -61,12 +63,36 @@ fn provider_defaults_and_local_only_rules_apply_before_discovery() {
             key: String::new(),
             remove: false,
             confirmed: true,
+            migration_only: false,
         };
         assert_eq!(
             request.prepare(c.clone(), Action::Discover).is_ok(),
             matches!(kind, 2 | 3)
         );
     }
+}
+
+#[test]
+fn migration_consent_cannot_authorize_other_operations_or_changed_forms() {
+    let c = AppConfig {
+        api_key_storage: ApiKeyStorage::LegacyPlaintext,
+        api_key: "old-fixture".into(),
+        ..Default::default()
+    };
+    let submission = || Submission {
+        migration_only: true,
+        ..request(&c)
+    };
+    assert!(submission().prepare(c.clone(), SAVE).is_ok());
+    for action in [Action::Discover, Action::Sample] {
+        assert!(submission().prepare(c.clone(), action).is_err());
+    }
+    let mut stale = submission();
+    stale.values.model.push_str("-changed");
+    assert!(stale.prepare(c.clone(), SAVE).is_err());
+    let mut unconfirmed = submission();
+    unconfirmed.confirmed = false;
+    assert!(unconfirmed.prepare(c, SAVE).is_err());
 }
 
 #[test]

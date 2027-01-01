@@ -199,6 +199,17 @@ pub(crate) fn body(s: &Center, f: &Form, p: &Style) -> El {
     let pending = f.pending.is_some();
     let (tip, bad) = s.notice.unwrap_or(if f.base.repair_key {
         (REPAIR, true)
+    } else if f.migrates_key() {
+        (MIGRATE, true)
+    } else if f.base.storage == ApiKeyStorage::PlaintextFallback
+        && f.same_target()
+        && !f.remove
+        && f.key.text.is_empty()
+    {
+        (
+            "明文备用模式：留空将保留现有明文密钥，重新填写后将使用系统凭据库。",
+            true,
+        )
     } else {
         (
             if f.kind == 5 {
@@ -286,7 +297,8 @@ pub(crate) fn confirm(s: &Center, p: &Style, action: Action) -> El {
         Action::Sample => "试译示例",
     });
     let mut lines = vec![format!("{} · {}", PROVIDERS[f.kind], f.address.text.trim())];
-    if f.kind == 5 {
+    let migration_only = matches!(action, Action::Save(_)) && f.migration_only();
+    if f.kind == 5 && !migration_only {
         lines.push(s.tr("确认后允许启动此程序并传入以下参数。").into());
         if !f.args.text.is_empty() {
             lines.push(f.args.text.clone());
@@ -311,11 +323,15 @@ pub(crate) fn confirm(s: &Center, p: &Style, action: Action) -> El {
     if f.remove && matches!(action, Action::Save(_)) {
         lines.push(s.tr("保存时移除密钥").into());
     }
+    if matches!(action, Action::Save(_)) && f.migrates_key() {
+        lines.push(s.tr(MIGRATE).into());
+    }
     if !f.same_target() && f.kind != 2 {
         lines.push(s.tr("服务已更改，原密钥不会用于新地址。").into());
     }
     lines.push(
         s.tr(match action {
+            Action::Save(_) if migration_only => "仅迁移密钥，不会连接服务或改变现有授权。",
             Action::Save(_) => "保存后，当前方案的翻译将使用此服务。代理设置对所有方案生效。",
             Action::Discover => "只查询模型或工具列表，不发送原文。",
             Action::Sample => "将发送固定示例 Hello, world!，可能产生费用。",

@@ -331,7 +331,22 @@ pub fn stage_api_key(
         config.api_key.clear();
         return Ok(None);
     }
-    if config.active_profile_id == old_config.active_profile_id {
+    // Unrelated writes (including deleting another profile) must not change
+    // an existing legacy key or turn it into an explicit plaintext fallback.
+    // A storage-only migration may also preserve a disabled stdio route; it
+    // cannot change its destination, approval, arguments or credential source.
+    let same_legacy = old_config.api_key_storage == ApiKeyStorage::LegacyPlaintext
+        && config
+            == &AppConfig {
+                api_key_storage: config.api_key_storage.clone(),
+                ..old_config.clone()
+            };
+    if same_legacy && config.api_key_storage == ApiKeyStorage::LegacyPlaintext {
+        return Ok(None);
+    }
+    if config.active_profile_id == old_config.active_profile_id
+        && !(same_legacy && config.api_key_storage == ApiKeyStorage::System)
+    {
         check_destination(config, old_config)?;
     }
     config.api_key = config.api_key.trim().to_string();

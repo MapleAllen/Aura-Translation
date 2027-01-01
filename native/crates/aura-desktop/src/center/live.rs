@@ -127,6 +127,7 @@ impl Link {
                 }
             })
             .on_open_failed(|s, _, _| {
+                aura_runtime::diagnostics::record(aura_runtime::diagnostics::Code::Window);
                 if let Source::Live(send) = &s.source {
                     let _ = send.send(Message::event(Operation::Closed));
                 }
@@ -365,6 +366,7 @@ impl Link {
         if let Some((binding, key)) = shortcut
             && register(binding, key).is_err()
         {
+            aura_runtime::diagnostics::record(aura_runtime::diagnostics::Code::Hotkey);
             self.window
                 .update(|s, tx| s.saved(Err("快捷键冲突，请选择其他组合。"), tx));
             return Effect::None;

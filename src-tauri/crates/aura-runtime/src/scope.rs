@@ -283,6 +283,33 @@ mod tests {
     }
     #[cfg(feature = "dsh")]
     #[test]
+    fn recovered_host_configuration_requires_fresh_consent_and_a_host_route() {
+        use crate::{profiles::TranslationProfilesStore, recovery::SettingsRepair, AppConfig};
+        let invalid = TranslationProfilesStore::seeded(&AppConfig::default());
+        FIXTURE.with(|s| {
+            Arc::get_mut(&mut s.borrow_mut()).unwrap().scope = RuntimeScope::NativeDshPreview
+        });
+        let path = AppConfig::config_path();
+        fs::write(&path, b"{").unwrap();
+        let profiles = crate::profiles::profiles_path();
+        fs::write(&profiles, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert!(SettingsRepair::inspect().is_none());
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+        let mut host = AppConfig::default();
+        host.desktop.local_only = false;
+        host.setup_completed = true;
+        let store = TranslationProfilesStore::seeded(&host);
+        fs::write(&profiles, serde_json::to_vec(&store).unwrap()).unwrap();
+        let mut repair = SettingsRepair::inspect().unwrap();
+        repair.repair(crate::recovery::Target::Config).unwrap();
+        let (c, issues) = AppConfig::load_with_issues();
+        assert!(issues.is_empty());
+        crate::host::validate(&c).unwrap();
+        assert!(!c.setup_completed && c.desktop.local_only);
+        assert!(crate::desktop::validate_service(&c).is_err());
+    }
+    #[cfg(feature = "dsh")]
+    #[test]
     fn dsh_requires_positive_consent_even_for_partial_config() {
         FIXTURE.with(|s| {
             Arc::get_mut(&mut s.borrow_mut()).unwrap().scope = RuntimeScope::NativeDshDev
