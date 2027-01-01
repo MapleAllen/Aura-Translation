@@ -114,6 +114,8 @@ pub(super) fn term_issue(terms: &str) -> Option<(usize, &'static str)> {
 }
 
 pub(super) struct Entry {
+    #[cfg(feature = "standalone")]
+    pub connection: Option<super::connection::Config>,
     pub id: String,
     pub fields: Fields,
     pub service: String,
@@ -139,6 +141,8 @@ pub(super) enum Origin {
     Duplicate,
 }
 pub(super) enum Change {
+    #[cfg(feature = "standalone")]
+    Connection(Box<super::connection::Submission>),
     Save {
         base: String,
         origin: Origin,
@@ -335,6 +339,11 @@ impl Book {
             .profiles
             .iter()
             .map(|p| Entry {
+                #[cfg(feature = "standalone")]
+                connection: (p.id == config.active_profile_id
+                    && self.archive.is_some()
+                    && self.version.is_some())
+                .then(|| super::connection::Config::read(&config)),
                 id: p.id.clone(),
                 fields: Fields::read(p),
                 service: if self.version.is_none() {
@@ -485,6 +494,8 @@ impl Book {
     }
     pub(super) fn apply(&mut self, change: Change) -> Outcome {
         let id = match change {
+            #[cfg(feature = "standalone")]
+            Change::Connection(submission) => return self.save_connection(*submission),
             Change::Apps(request) => return self.apps(request),
             Change::Setting(field, index) => return self.setting(field, index),
             Change::History(action) => return self.history(action),
@@ -502,6 +513,8 @@ impl Book {
             .ok_or(MISSING)?;
         let deleting = matches!(change, Change::Delete(_));
         match change {
+            #[cfg(feature = "standalone")]
+            Change::Connection(_) => unreachable!(),
             Change::Apps(_) | Change::History(_) | Change::Setting(..) => unreachable!(),
             Change::Save { origin, fields, .. } => {
                 let create = origin != Origin::Existing;
@@ -625,5 +638,27 @@ impl Book {
         snapshot.selected = selected;
         snapshot.warning = warning;
         Ok(snapshot)
+    }
+
+    #[cfg(feature = "standalone")]
+    fn save_connection(&mut self, submission: super::connection::Submission) -> Outcome {
+        if self.archive.is_none() || self.version.is_none() {
+            return Err(CHANGED);
+        }
+        self.check_revision()?;
+        let (mut config, old) = submission.prepare(self.config.read().unwrap().clone(), false)?;
+        self.check_revision()?;
+        let result = aura_runtime::persist_service(
+            &self.config,
+            &self.profiles,
+            &old,
+            &mut config,
+            &mut self.revision,
+        );
+        let warning = self.advance_revision();
+        let note = result.map_err(|_| warning.unwrap_or(FAILED))?;
+        let mut data = self.snapshot();
+        data.warning = warning.or(note);
+        Ok(data)
     }
 }

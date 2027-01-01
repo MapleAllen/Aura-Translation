@@ -2,6 +2,8 @@
 //! development store separately and never starts translation or desktop events.
 mod apps;
 mod archive;
+#[cfg(feature = "standalone")]
+mod connection;
 mod controls;
 mod edit;
 mod history;
@@ -120,6 +122,8 @@ impl Appearance {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
+    #[cfg(feature = "standalone")]
+    Connection(connection::List),
     Pause,
     Profile,
     Selection,
@@ -137,6 +141,8 @@ enum Menu {
 impl Menu {
     fn anchor(self) -> String {
         match self {
+            #[cfg(feature = "standalone")]
+            Self::Connection(list) => list.anchor(),
             Self::Pause => "pause",
             Self::Profile => "profile",
             Self::Selection => "selection",
@@ -155,6 +161,8 @@ impl Menu {
     }
     fn label(self) -> &'static str {
         match self {
+            #[cfg(feature = "standalone")]
+            Self::Connection(list) => list.label(),
             Self::Pause => "暂停自动翻译",
             Self::Profile => "当前方案",
             Self::Selection => "划词翻译",
@@ -173,6 +181,8 @@ impl Menu {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Dialog {
+    #[cfg(feature = "standalone")]
+    Connection(connection::Action),
     Sample,
     Clipboard,
     Help,
@@ -188,6 +198,8 @@ enum Dialog {
 impl Dialog {
     fn anchor(self) -> &'static str {
         match self {
+            #[cfg(feature = "standalone")]
+            Self::Connection(_) => "connection-save",
             Self::Sample => "sample",
             Self::Clipboard => "clipboard",
             Self::Help => "help",
@@ -332,6 +344,8 @@ impl Preview {
 }
 
 struct Center {
+    #[cfg(feature = "standalone")]
+    connection: Option<Box<connection::Form>>,
     appearance: Appearance,
     state: Preview,
     page: Page,
@@ -365,6 +379,8 @@ impl Center {
             Page::Overview
         };
         let mut center = Self {
+            #[cfg(feature = "standalone")]
+            connection: None,
             appearance,
             state: Preview {
                 managed: data.managed,
@@ -411,6 +427,10 @@ impl Center {
         )
     }
     fn go(&mut self, page: Page, tx: &mut Tx) {
+        #[cfg(feature = "standalone")]
+        if self.connection.is_some() && page == self.page {
+            return self.leave(Next::Stay, tx);
+        }
         if self.layer.is_some() || !self.has_page(page) || self.page == page {
             return;
         }
@@ -455,6 +475,8 @@ impl Center {
     }
     fn selected(&self, menu: Menu) -> Option<usize> {
         match menu {
+            #[cfg(feature = "standalone")]
+            Menu::Connection(list) => self.connection.as_ref()?.selected(list),
             Menu::Profile => Some(self.state.active),
             Menu::Selection => Some(self.state.selection),
             Menu::Shortcut => Some(self.state.shortcut),
@@ -501,6 +523,13 @@ impl Center {
             }
         }
         match menu {
+            #[cfg(feature = "standalone")]
+            Menu::Connection(list) => {
+                if let Some(form) = &mut self.connection {
+                    form.choose(list, index);
+                    self.notice = None;
+                }
+            }
             Menu::Pause => {
                 self.state.pause = match index {
                     0 | 1 => {
@@ -551,6 +580,17 @@ impl Center {
         }
         if self.layer.is_some() {
             return false;
+        }
+        #[cfg(feature = "standalone")]
+        if self.connection.is_some() {
+            if event.key == Key::Escape {
+                self.leave(Next::Stay, tx);
+                return true;
+            }
+            if event.is_command('s') {
+                self.connection_action(connection::Action::Save(Next::Stay), tx);
+                return true;
+            }
         }
         if self.page == Page::Profiles {
             if event.is_command('s') {

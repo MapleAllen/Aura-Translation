@@ -262,6 +262,12 @@ Ctrl+1 至 Ctrl+5 依次打开概览、方案、应用、历史和设置。右�
 | 4E | [译文浮窗](../native/crates/aura-desktop/src/overlay/bubble.rs)、[手动输入](../native/crates/aura-desktop/src/editor/input.rs)与[请求切换](../native/crates/aura-desktop/src/session.rs)。托盘和专用快捷键打开输入，支持草稿、组词、取消和迟到响应保护。 |
 | 4F | 接入 DSH 宿主、构建及组包，验证安装、授权、启停、回退、完整性及无 WebView2 环境。真实账号、计费请求及对外发布另行授权。 |
 
+## Stage 5A · 当前方案的翻译服务
+
+独立版从「概览 → 翻译服务」编辑当前方案。支持 DeepSeek、OpenRouter、Ollama、OpenAI 兼容地址、MCP HTTP 和 stdio。地址、参数或环境变量名变化时清空新输入的密钥，原密钥不随目标迁移。保存会同步方案与系统凭据；网络代理对所有方案生效。DSH 由宿主管理账号、模型及代理。
+
+测试连接只取模型或工具列表。试译需确认，发送固定 `Hello, world!`，不附带个人提示词、术语或历史。关闭、离开或取消会丢弃未完成的请求。`--manage` 仍只允许本机服务，开发模式 `--listen` 继续用 `--allow-remote` 和 `--approve-stdio` 限定本次运行权限。
+
 ## Stage 6 · 独立版发布链切换
 
 | 子项 | 约束与验收 |

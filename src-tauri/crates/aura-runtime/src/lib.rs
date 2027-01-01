@@ -4,6 +4,11 @@ compile_error!("Host transport and standalone credentials are mutually exclusive
 mod runtime;
 pub mod scope;
 pub use runtime::Runtime;
+#[cfg(feature = "standalone")]
+pub enum ConnectionResult {
+    Models(Vec<String>),
+    Sample(String),
+}
 pub use scope::RuntimeScope;
 pub mod aura_guard;
 pub mod config;
@@ -122,9 +127,44 @@ pub fn persist_profile_config(
     revision: &mut u64,
     next_profiles: Option<profiles::TranslationProfilesStore>,
 ) -> Result<Option<&'static str>, String> {
+    commit_profile(
+        state,
+        profiles_state,
+        old_config,
+        config,
+        revision,
+        next_profiles,
+        false,
+    )
+}
+
+/// Complete setup in the same write as the reviewed service. Ordinary profile
+/// changes must never grant consent or overwrite a newer setup flag.
+#[cfg(feature = "standalone")]
+pub fn persist_service(
+    state: &ConfigState,
+    profiles: &ProfilesState,
+    old: &AppConfig,
+    config: &mut AppConfig,
+    revision: &mut u64,
+) -> Result<Option<&'static str>, String> {
+    let ready = readiness::is_translation_ready(config);
+    commit_profile(state, profiles, Some(old), config, revision, None, ready)
+}
+
+fn commit_profile(
+    state: &ConfigState,
+    profiles_state: &ProfilesState,
+    old_config: Option<&AppConfig>,
+    config: &mut AppConfig,
+    revision: &mut u64,
+    next_profiles: Option<profiles::TranslationProfilesStore>,
+    complete_setup: bool,
+) -> Result<Option<&'static str>, String> {
     let mut current = state.write().unwrap();
     let mut profiles = profiles_state.write().unwrap();
     preserve_runtime_config_fields(config, &current);
+    config.setup_completed |= complete_setup;
     let removed = if let Some(next) = &next_profiles {
         let remaining: std::collections::HashSet<_> =
             next.profiles.iter().map(|p| p.id.as_str()).collect();

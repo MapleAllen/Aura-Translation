@@ -134,6 +134,10 @@ impl Center {
         }
     }
     pub(super) fn composing(&self) -> bool {
+        #[cfg(feature = "standalone")]
+        if let Some(form) = &self.connection {
+            return form.composing();
+        }
         match self.page {
             Page::Profiles => {
                 self.draft.name.is_composing()
@@ -146,6 +150,10 @@ impl Center {
         }
     }
     pub(super) fn dirty(&self) -> bool {
+        #[cfg(feature = "standalone")]
+        if let Some(form) = &self.connection {
+            return form.dirty();
+        }
         let d = &self.draft;
         let f = &self.entries[self.browsing].fields;
         d.creating()
@@ -157,6 +165,10 @@ impl Center {
             || d.second != f.second
     }
     pub(super) fn close_request(&mut self, tx: &mut Tx) -> CloseResponse {
+        #[cfg(feature = "standalone")]
+        if let Some(f) = &mut self.connection {
+            f.pending = None;
+        }
         if self.saving.is_some() || self.composing() {
             return CloseResponse::Defer;
         }
@@ -172,6 +184,10 @@ impl Center {
         }
         if next == Next::Browse(self.browsing) && !self.draft.creating() {
             return;
+        }
+        #[cfg(feature = "standalone")]
+        if let Some(f) = &mut self.connection {
+            f.pending = None;
         }
         if self.dirty() {
             self.dialog(Dialog::Unsaved(next), tx)
@@ -190,6 +206,13 @@ impl Center {
         self.proceed(next, tx);
     }
     fn proceed(&mut self, next: Next, tx: &mut Tx) {
+        #[cfg(feature = "standalone")]
+        if self.connection.take().is_some() && next == Next::Stay {
+            self.notice = None;
+            tx.focus("service", tx.focus_visible());
+            tx.instant();
+            return;
+        }
         if next != Next::Stay {
             self.notice = None
         }
@@ -279,6 +302,11 @@ impl Center {
         }
     }
     pub(super) fn save(&mut self, next: Next, tx: &mut Tx) {
+        #[cfg(feature = "standalone")]
+        if self.connection.is_some() {
+            self.layer = None;
+            return self.connection_action(connection::Action::Save(next), tx);
+        }
         if self.composing() || !self.dirty() || self.saving.is_some() {
             return;
         }
@@ -379,6 +407,20 @@ impl Center {
                 Err(error) => self.notice = Some((error, true)),
             }
             tx.focus(self.setting_anchor(f), tx.focus_visible());
+            return;
+        }
+        #[cfg(feature = "standalone")]
+        if self.connection.is_some() {
+            match result {
+                Ok(data) => {
+                    self.entries = data.entries;
+                    self.settings = data.settings;
+                    self.reflect_settings();
+                    self.proceed(next, tx);
+                    self.notice = data.warning.map(|w| (w, true));
+                }
+                Err(error) => self.notice = Some((error, true)),
+            }
             return;
         }
         match result {

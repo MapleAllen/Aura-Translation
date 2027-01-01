@@ -223,6 +223,55 @@ impl Service {
     pub fn current(&self) -> bool {
         self.version.as_ref().is_none_or(Revision::current)
     }
+    #[cfg(feature = "standalone")]
+    pub fn check_connection(
+        &self,
+        mut draft: AppConfig,
+        mut saved: AppConfig,
+        sample: bool,
+        signal: aura_runtime::request::CancelSignal,
+        complete: impl FnOnce(Result<aura_runtime::ConnectionResult, &'static str>) + Send + 'static,
+    ) -> Result<(), &'static str> {
+        if !self.current() || self.version.is_none() {
+            return Err("记录或配置已变更，请取消后重试。");
+        }
+        if !self.remote {
+            draft.desktop.local_only = true;
+        }
+        desktop::validate(&draft.desktop, &draft.provider, &draft.api_base_url)
+            .map_err(|_| "本次运行仅允许本机翻译。")?;
+        desktop::validate_model(&draft.desktop, &draft.model)
+            .map_err(|_| "仅在本机翻译已阻止云端模型")?;
+        if draft.api_base_url.starts_with("stdio:") && !self.stdio {
+            return Err("本次运行未允许启动 MCP 程序。");
+        }
+        let version = self.version.clone().unwrap();
+        // A confirmed proxy edit applies to the test only until Save.
+        saved.desktop.proxy.clone_from(&draft.desktop.proxy);
+        self.runtime
+            .check_connection(
+                draft,
+                saved,
+                sample,
+                signal,
+                move || version.current(),
+                move |result| {
+                    complete(result.map_err(|reason| {
+                        if reason.contains("认证")
+                            || reason.contains("401")
+                            || reason.contains("403")
+                        {
+                            "认证失败，请检查 API Key 和访问权限。"
+                        } else if sample {
+                            "试译失败，请检查模型和服务设置。"
+                        } else {
+                            "无法连接服务，请检查地址或启动命令。"
+                        }
+                    }));
+                },
+            )
+            .map_err(|_| "翻译任务过多，请稍后重试。")
+    }
     pub fn start(
         &mut self,
         id: u64,

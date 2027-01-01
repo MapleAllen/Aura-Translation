@@ -117,6 +117,11 @@ pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
     let trigger_names;
     let options;
     let names: Vec<&str> = match menu {
+        #[cfg(feature = "standalone")]
+        Menu::Connection(list) => {
+            options = s.connection.as_ref().unwrap().options(s, list);
+            options.iter().map(String::as_str).collect()
+        }
         Menu::Theme => Theme::ALL.map(|v| s.tr(v.label())).to_vec(),
         Menu::Pause => PAUSES.map(|v| s.tr(v)).to_vec(),
         Menu::Selection => {
@@ -244,6 +249,12 @@ pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
 pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
     use preferences::Field;
     let (title, detail, confirm) = match dialog {
+        #[cfg(feature = "standalone")]
+        Dialog::Connection(action) => return connection::confirm(s, p, action),
+        #[cfg(feature = "standalone")]
+        Dialog::Unsaved(_) if s.connection.is_some() => {
+            ("有未保存的更改", "要先保存翻译服务的修改吗？", Some("保存"))
+        }
         Dialog::Clipboard => (
             "启用复制后翻译",
             "正式启用后，Aura 会自动读取允许应用中的复制内容并交给对应方案翻译。此次预览仅模拟开关。",

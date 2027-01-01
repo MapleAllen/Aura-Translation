@@ -1,6 +1,8 @@
 use super::*;
 use aura_runtime::{RuntimeScope, config::AppConfig, fixture, history::TranslationHistoryStore};
 use std::sync::mpsc::{Receiver, channel};
+#[cfg(feature = "standalone")]
+mod connections;
 
 struct Session {
     ui: rune::Runtime<Center>,

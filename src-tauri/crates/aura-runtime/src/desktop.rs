@@ -149,6 +149,16 @@ pub struct StdioApproval {
 }
 
 impl StdioApproval {
+    /// Only create this binding after the user has reviewed the exact command.
+    pub fn confirmed(config: &AppConfig) -> Self {
+        Self {
+            command: config.api_base_url.clone(),
+            args: config.recipe.args.clone(),
+            env_name: config.recipe.env_name.clone(),
+            use_api_key: !config.api_key.trim().is_empty(),
+        }
+    }
+
     pub fn matches(&self, config: &AppConfig) -> bool {
         let has_key = !config.api_key.trim().is_empty();
         self.command == config.api_base_url

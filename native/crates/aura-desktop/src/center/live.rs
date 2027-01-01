@@ -14,6 +14,8 @@ mod tests;
 
 pub(crate) struct Message(Operation);
 enum Operation {
+    #[cfg(feature = "standalone")]
+    Check(Box<connection::Submission>, bool, CancelSignal, u64),
     Apply(Change),
     Replay(usize, bool, RegisteredTranslation, CancelSignal),
     Copy(String),
@@ -21,6 +23,15 @@ enum Operation {
     Quit,
 }
 impl Message {
+    #[cfg(feature = "standalone")]
+    pub(super) fn check(
+        submission: connection::Submission,
+        sample: bool,
+        signal: CancelSignal,
+        id: u64,
+    ) -> Event {
+        Self::event(Operation::Check(Box::new(submission), sample, signal, id))
+    }
     fn event(op: Operation) -> Event {
         Event::Center(Box::new(Self(op)))
     }
@@ -82,6 +93,10 @@ impl Link {
         let center = build(state)
             .windowless()
             .on_close(|s, _| {
+                #[cfg(feature = "standalone")]
+                {
+                    s.connection = None;
+                }
                 if s.page == Page::History {
                     s.leave_history();
                 }
@@ -112,6 +127,10 @@ impl Link {
     }
     pub fn request_exit(&self) {
         self.window.update(|s, tx| {
+            #[cfg(feature = "standalone")]
+            if let Some(f) = &mut s.connection {
+                f.pending = None;
+            }
             if s.dirty() {
                 s.layer = None;
                 s.leave(Next::Quit, tx);
@@ -202,6 +221,23 @@ impl Link {
         mut register: impl FnMut(Binding, &str) -> Result<(), ()>,
     ) -> Effect {
         let change = match message.0 {
+            #[cfg(feature = "standalone")]
+            Operation::Check(submission, sample, signal, id) => {
+                let window = self.window.clone();
+                let result = self
+                    .book
+                    .check_revision()
+                    .and_then(|_| submission.prepare(service.config.clone(), !sample))
+                    .and_then(|(draft, saved)| {
+                        service.check_connection(draft, saved, sample, signal, move |result| {
+                            window.update(move |s, _| s.checked(id, result));
+                        })
+                    });
+                if let Err(msg) = result {
+                    self.window.update(move |s, _| s.checked(id, Err(msg)));
+                }
+                return Effect::None;
+            }
             Operation::Closed => return Effect::Closed,
             Operation::Quit => return Effect::Quit,
             Operation::Apply(Change::History(archive::Action::Leave)) => {

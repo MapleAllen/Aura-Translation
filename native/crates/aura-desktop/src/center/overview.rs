@@ -143,6 +143,10 @@ fn shortcut(s: &Center, p: &Style) -> El {
 }
 
 pub(super) fn body(s: &Center, p: &Style) -> El {
+    #[cfg(feature = "standalone")]
+    if let Some(form) = &s.connection {
+        return connection::body(s, form, p);
+    }
     let d = &s.state;
     let profile = &s.entries[d.active].fields;
     let two = !profile.second.is_empty();
@@ -161,17 +165,23 @@ pub(super) fn body(s: &Center, p: &Style) -> El {
         .child(label(if two { "⇄" } else { "→" }, 16., 400., p.subtle))
         .child(to);
     let model = &s.entries[d.active].service;
-    let service = hit(p, "service", model, |s, tx| s.go(Page::Settings, tx))
-        .description(s.tr("服务与账号"))
-        .h(CONTROL)
-        .px(8.)
-        .gap(9.)
-        .child(
-            label(model, 13., 450., p.dim)
-                .max_w(if p.compact { 280. } else { 410. })
-                .truncate(),
-        )
-        .child(icon(&RIGHT, 16.).color(p.dim));
+    let service = hit(p, "service", model, |s, tx| {
+        #[cfg(feature = "standalone")]
+        if s.managed && !s.settings.host {
+            return s.open_connection(tx);
+        }
+        s.go(Page::Settings, tx)
+    })
+    .description(s.tr("服务与账号"))
+    .h(CONTROL)
+    .px(8.)
+    .gap(9.)
+    .child(
+        label(model, 13., 450., p.dim)
+            .max_w(if p.compact { 280. } else { 410. })
+            .truncate(),
+    )
+    .child(icon(&RIGHT, 16.).color(p.dim));
     let copy = row()
         .center_y()
         .gap(4.)

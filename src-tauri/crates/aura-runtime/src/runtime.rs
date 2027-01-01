@@ -159,6 +159,51 @@ impl Runtime {
             .await
     }
 
+    /// Check a reviewed draft without publishing it to desktop listeners.
+    /// Dropping the operation on cancellation also releases an MCP session.
+    #[cfg(feature = "standalone")]
+    pub fn check_connection(
+        &self,
+        draft: crate::AppConfig,
+        saved: crate::AppConfig,
+        sample: bool,
+        mut cancel: crate::request::CancelSignal,
+        current: impl Fn() -> bool + Send + 'static,
+        complete: impl FnOnce(Result<crate::ConnectionResult, String>) + Send + 'static,
+    ) -> Result<(), String> {
+        let pool = self.clients.clone();
+        self.enqueue(async move {
+            let check = async move {
+                if !current() {
+                    return Err("记录或配置已变更，请取消后重试。".into());
+                }
+                crate::secrets::check_destination(&draft, &saved)?;
+                crate::desktop::validate_service(&draft)?;
+                // A provider can echo request headers in a model id or sample.
+                // Never pass those back to the form or the persisted model cache.
+                let key = draft.api_key.trim().to_owned();
+                let safe = |value: &str| key.is_empty() || !value.contains(&key);
+                if sample {
+                    let client = pool.for_service(&draft)?;
+                    let result = crate::translate::translate_setup_sample(&client, &draft).await;
+                    return result
+                        .translated_text
+                        .filter(|text| safe(text))
+                        .map(crate::ConnectionResult::Sample)
+                        .ok_or(result.message);
+                }
+                let mut models = crate::desktop::discover(draft, &saved).await?;
+                models.retain(|model| safe(model));
+                Ok(crate::ConnectionResult::Models(models))
+            };
+            tokio::select! {
+                biased;
+                _ = &mut cancel.receiver => (),
+                result = check => complete(result),
+            }
+        })
+    }
+
     pub fn shutdown(&self) -> Result<(), String> {
         self.accepting
             .store(false, std::sync::atomic::Ordering::Release);
