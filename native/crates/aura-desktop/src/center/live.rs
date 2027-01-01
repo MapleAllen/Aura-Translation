@@ -22,6 +22,8 @@ enum Operation {
         bool,
     ),
     #[cfg(feature = "standalone")]
+    InspectService(String),
+    #[cfg(feature = "standalone")]
     Check(Box<connection::Submission>, bool, CancelSignal, u64),
     Apply(Change),
     Replay(usize, bool, RegisteredTranslation, CancelSignal),
@@ -38,6 +40,10 @@ impl Message {
         automatic: bool,
     ) -> Event {
         Self::event(Operation::Update(offer, signal, id, automatic))
+    }
+    #[cfg(feature = "standalone")]
+    pub(super) fn inspect_service(id: String) -> Event {
+        Self::event(Operation::InspectService(id))
     }
     #[cfg(feature = "standalone")]
     pub(super) fn check(
@@ -231,10 +237,11 @@ impl Link {
     }
     fn apply(&mut self, service: &mut Service, change: Change) -> (store::Outcome, Effect) {
         #[cfg(feature = "standalone-package")]
-        let reset_updates = matches!(
-            change,
-            Change::Connection(_) | Change::Setting(Field::AutoUpdate, 0)
-        );
+        let reset_updates = matches!(change, Change::Setting(Field::AutoUpdate, 0))
+            || matches!(
+                &change,
+                Change::Connection(submission) if !submission.inactive && !submission.migration_only
+            );
         let (result, effect) = match change {
             #[cfg(feature = "standalone-package")]
             Change::Setting(Field::Login, _) => (self.book.apply(change), Effect::None),
@@ -292,24 +299,28 @@ impl Link {
                 return Effect::None;
             }
             #[cfg(feature = "standalone")]
+            Operation::InspectService(id) => {
+                let result = self.book.inspect_service(&id);
+                self.window
+                    .update(move |s, tx| s.inspected_service(result, tx));
+                return Effect::None;
+            }
+            #[cfg(feature = "standalone")]
             Operation::Check(submission, sample, signal, id) => {
                 let window = self.window.clone();
-                let result = self
-                    .book
-                    .check_revision()
-                    .and_then(|_| {
-                        let action = if sample {
-                            connection::Action::Sample
-                        } else {
-                            connection::Action::Discover
-                        };
-                        submission.prepare(service.config.clone(), action)
-                    })
-                    .and_then(|(draft, saved)| {
-                        service.check_connection(draft, saved, sample, signal, move |result| {
-                            window.update(move |s, _| s.checked(id, result));
-                        })
-                    });
+                let action = if sample {
+                    connection::Action::Sample
+                } else {
+                    connection::Action::Discover
+                };
+                let result =
+                    self.book
+                        .prepare_connection(*submission, action)
+                        .and_then(|(draft, saved)| {
+                            service.check_connection(draft, saved, sample, signal, move |result| {
+                                window.update(move |s, _| s.checked(id, result));
+                            })
+                        });
                 if let Err(msg) = result {
                     self.window.update(move |s, _| s.checked(id, Err(msg)));
                 }

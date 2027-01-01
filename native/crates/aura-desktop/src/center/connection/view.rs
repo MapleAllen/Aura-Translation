@@ -58,7 +58,7 @@ pub(crate) fn body(s: &Center, f: &Form, p: &Style) -> El {
         .px(p.inset)
         .child(label(s.tr("翻译服务"), 17., 650., p.ink))
         .child(
-            label(&s.entries[s.state.active].fields.name, 14., 450., p.dim)
+            label(&s.service_entry().fields.name, 14., 450., p.dim)
                 .w(0.)
                 .grow(1.)
                 .truncate(),
@@ -168,11 +168,14 @@ pub(crate) fn body(s: &Center, f: &Form, p: &Style) -> El {
     if !f.models.is_empty() {
         model_row = model_row.child(selector(s, p, Menu::Connection(List::Model), s.tr("选择")));
     }
-    form = form.child(model_row).child(line(p)).child(field(
-        "网络代理",
-        selector(s, p, Menu::Connection(List::Proxy), s.tr(PROXIES[f.proxy])),
-    ));
-    if f.proxy == 2 {
+    form = form.child(model_row).child(line(p));
+    if !f.inactive {
+        form = form.child(field(
+            "网络代理",
+            selector(s, p, Menu::Connection(List::Proxy), s.tr(PROXIES[f.proxy])),
+        ));
+    }
+    if !f.inactive && f.proxy == 2 {
         form = form
             .child(field(
                 "代理地址",
@@ -196,6 +199,39 @@ pub(crate) fn body(s: &Center, f: &Form, p: &Style) -> El {
                 .wrap(),
             );
     }
+    let choice = |list: List| {
+        let items = f.options(s, list);
+        let selected = f
+            .selected(list)
+            .map_or(s.tr("保留原值"), |index| items[index].as_str());
+        field(
+            list.label(),
+            selector(s, p, Menu::Connection(list), selected),
+        )
+    };
+    let mut advanced =
+        col()
+            .key("advanced")
+            .w_full()
+            .gap(10.)
+            .child(label(s.tr("高级设置"), 14., 600., p.ink));
+    if f.kind < 4 {
+        advanced = advanced.child(choice(List::Stream));
+    }
+    advanced = advanced.child(choice(List::Timeout));
+    if f.inactive {
+        advanced = advanced.child(
+            label(
+                s.tr("此方案沿用全局代理。请在概览 → 翻译服务中修改代理。"),
+                13.,
+                400.,
+                p.dim,
+            )
+            .w_full()
+            .wrap(),
+        );
+    }
+    form = form.child(advanced);
     let pending = f.pending.is_some();
     let (tip, bad) = s.notice.unwrap_or(if f.base.repair_key {
         (REPAIR, true)
@@ -296,12 +332,16 @@ pub(crate) fn confirm(s: &Center, p: &Style, action: Action) -> El {
         Action::Discover => "测试连接",
         Action::Sample => "试译示例",
     });
-    let mut lines = vec![format!("{} · {}", PROVIDERS[f.kind], f.address.text.trim())];
+    let entry = s.service_entry();
+    let mut lines = vec![
+        entry.fields.name.clone(),
+        format!("{} · {}", PROVIDERS[f.kind], f.address.text.trim()),
+    ];
     let migration_only = matches!(action, Action::Save(_)) && f.migration_only();
     if f.kind == 5 && !migration_only {
         lines.push(s.tr("确认后允许启动此程序并传入以下参数。").into());
-        if !f.args.text.is_empty() {
-            lines.push(f.args.text.clone());
+        for (i, arg) in f.arguments().iter().enumerate() {
+            lines.push(format!("{}: {arg:?}", i + 1));
         }
         if !f.env.text.is_empty() {
             lines.push(format!("{}: {}", s.tr("环境变量名"), f.env.text.trim()));
@@ -329,9 +369,16 @@ pub(crate) fn confirm(s: &Center, p: &Style, action: Action) -> El {
     if !f.same_target() && f.kind != 2 {
         lines.push(s.tr("服务已更改，原密钥不会用于新地址。").into());
     }
+    if f.inactive && entry.bound && !migration_only && matches!(action, Action::Save(_)) {
+        lines.push(
+            s.tr("绑定此方案的应用将使用新服务，包括已允许的自动翻译。")
+                .into(),
+        );
+    }
     lines.push(
         s.tr(match action {
             Action::Save(_) if migration_only => "仅迁移密钥，不会连接服务或改变现有授权。",
+            Action::Save(_) if f.inactive => "仅保存此方案的服务设置。当前方案和全局代理保持不变。",
             Action::Save(_) => "保存后，当前方案的翻译将使用此服务。代理设置对所有方案生效。",
             Action::Discover => "只查询模型或工具列表，不发送原文。",
             Action::Sample => "将发送固定示例 Hello, world!，可能产生费用。",

@@ -143,10 +143,6 @@ fn shortcut(s: &Center, p: &Style) -> El {
 }
 
 pub(super) fn body(s: &Center, p: &Style) -> El {
-    #[cfg(feature = "standalone")]
-    if let Some(form) = &s.connection {
-        return connection::body(s, form, p);
-    }
     let d = &s.state;
     let profile = &s.entries[d.active].fields;
     let two = !profile.second.is_empty();

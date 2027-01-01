@@ -256,6 +256,10 @@ pub(super) fn render(s: &Center, cx: &mut Cx<Center>) -> El {
     let p = Style::new(dark, cx.window_size());
     cx.caption_color(p.ink);
     let body = match s.page {
+        #[cfg(feature = "standalone")]
+        Page::Overview | Page::Profiles if let Some(form) = &s.connection => {
+            connection::body(s, form, &p)
+        }
         Page::Overview => overview::body(s, &p),
         Page::Profiles => pages::profiles(s, &p),
         Page::Apps => apps::body(s, &p),

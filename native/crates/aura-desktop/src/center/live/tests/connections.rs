@@ -11,6 +11,316 @@ fn config() -> AppConfig {
     }
 }
 
+fn inactive_mcp(duplicate: bool) -> Session {
+    use aura_runtime::{config::ApiKeyStorage, desktop::StdioApproval};
+    let mut c = AppConfig {
+        provider: Provider::Mcp,
+        api_base_url: "stdio:original-fixture.exe".into(),
+        api_key: "original-fixture-key".into(),
+        api_key_storage: ApiKeyStorage::PlaintextFallback,
+        model: "translate".into(),
+        ..config()
+    };
+    c.recipe.approved = c.api_base_url.clone();
+    c.recipe.env_name = "ORIGINAL_TOKEN".into();
+    c.recipe.args = vec!["--original".into()];
+    c.recipe.stdio_approval = Some(StdioApproval::confirmed(&c));
+    let mut s = Session::new(&c);
+    s.ui.click("profiles");
+    if duplicate {
+        s.ui.click("duplicate");
+    } else {
+        s.ui.click("new");
+        s.ui.paste("Separate");
+        s.ui.frame(0.1);
+    }
+    assert!(s.ui.find("profile-service").is_none());
+    s.ui.click("save");
+    s.apply();
+    assert_eq!(s.ui.state.browsing, 1);
+    assert_eq!(s.ui.state.state.active, 0);
+    assert!(
+        s.ui.find("profile-service").is_some(),
+        "missing inactive service editor"
+    );
+    s.ui.click("profile-service");
+    s.apply();
+    assert!(s.ui.find("service-form").is_some());
+    assert!(s.ui.find("proxy").is_none());
+    assert!(s.ui.find("stream").is_none(), "MCP owns streaming");
+    assert!(s.ui.find("timeout").is_some());
+    assert!(!s.ui.elements().iter().any(|e| {
+        e.text
+            .as_deref()
+            .is_some_and(|v| v.contains("original-fixture") || v.contains("ORIGINAL_TOKEN"))
+    }));
+    s
+}
+
+#[test]
+fn duplicated_mcp_gets_its_own_service_and_key_before_explicit_activation() {
+    use aura_runtime::{config::settings_dir, secrets};
+    let mut s = inactive_mcp(true);
+    let file = settings_dir().join("config.json");
+    let original = std::fs::read(&file).unwrap();
+    let id = s.ui.state.entries[1].id.clone();
+    s.ui.click("provider");
+    s.ui.click("choice-5");
+    for (field, value) in [
+        ("address", "new-fixture.exe"),
+        ("arguments", "--new"),
+        ("variable", "NEW_TOKEN"),
+        ("api-key", "separate-fixture-key"),
+    ] {
+        s.ui.click(field);
+        s.ui.paste(value);
+        s.ui.frame(0.1);
+    }
+    s.ui.click("connection-save");
+    s.ui.click("dismiss");
+    assert!(s.events.try_recv().is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), original);
+    s.ui.click("connection-save");
+    s.ui.click("confirm");
+    s.apply();
+    assert!(s.ui.state.connection.is_none(), "{:?}", s.ui.state.notice);
+    assert_eq!(s.ui.state.browsing, 1);
+    assert_eq!(s.ui.state.state.active, 0);
+    assert_eq!(std::fs::read(&file).unwrap(), original);
+    let (active, profiles, _) = Book::management().unwrap().values();
+    assert_eq!(active.api_key, "original-fixture-key");
+    assert_eq!(active.api_base_url, "stdio:original-fixture.exe");
+    assert_eq!(profiles.active_profile_id, "default");
+    let copy = profiles.find(&id).unwrap();
+    assert_eq!(copy.api_base_url, "stdio:new-fixture.exe");
+    assert_eq!(copy.recipe.args, ["--new"]);
+    assert!(copy.api_key.is_empty());
+    assert!(
+        !std::fs::read_to_string(settings_dir().join("profiles.json"))
+            .unwrap()
+            .contains("separate-fixture-key")
+    );
+    let mut selected = active.clone();
+    copy.apply_to_config(&mut selected);
+    secrets::hydrate_api_key(&mut selected).unwrap();
+    assert_eq!(selected.api_key, "separate-fixture-key");
+    assert!(
+        selected
+            .recipe
+            .stdio_approval
+            .as_ref()
+            .unwrap()
+            .matches(&selected)
+    );
+    s.ui.click("activate");
+    assert!(s.events.try_recv().is_err());
+    s.ui.click("confirm");
+    s.apply();
+    let (mut activated, _, _) = Book::management().unwrap().values();
+    secrets::hydrate_api_key(&mut activated).unwrap();
+    assert_eq!(activated, selected);
+}
+
+#[test]
+fn failed_inactive_service_save_rolls_back_only_its_key_and_can_retry() {
+    use aura_runtime::{config::settings_dir, secrets};
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut s = inactive_mcp(false);
+    let path = settings_dir().join("profiles.json");
+    let original = std::fs::read(&path).unwrap();
+    let guard = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    s.ui.click("api-key");
+    s.ui.paste("new-http-fixture");
+    s.ui.frame(0.1);
+    s.ui.click("connection-save");
+    s.ui.click("confirm");
+    s.apply();
+    assert!(s.ui.state.connection.is_some());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    let (active, profiles, _) = Book::management().unwrap().values();
+    let mut candidate = active.clone();
+    profiles.profiles[1].apply_to_config(&mut candidate);
+    secrets::hydrate_api_key(&mut candidate).unwrap();
+    assert!(candidate.api_key.is_empty() && candidate.recipe.approved.is_empty());
+    drop(guard);
+    s.ui.click("connection-save");
+    s.ui.click("confirm");
+    s.apply();
+    let (after, profiles, _) = Book::management().unwrap().values();
+    assert_eq!(active, after);
+    profiles.profiles[1].apply_to_config(&mut candidate);
+    secrets::hydrate_api_key(&mut candidate).unwrap();
+    assert_eq!(candidate.api_key, "new-http-fixture");
+    assert_eq!(candidate.recipe.approved, candidate.api_base_url);
+}
+
+#[test]
+fn stale_profile_form_cannot_publish_approval_or_overwrite_a_changed_store() {
+    let mut s = inactive_mcp(true);
+    s.ui.click("connection-save");
+    let path = aura_runtime::config::settings_dir().join("profiles.json");
+    let mut store = s.link.book.values().1;
+    store.profiles[1].name = "external".into();
+    let changed = serde_json::to_vec(&store).unwrap();
+    std::fs::write(&path, &changed).unwrap();
+    s.ui.click("confirm");
+    s.apply();
+    assert!(s.ui.state.connection.is_some());
+    assert_eq!(s.ui.state.notice, Some((store::CHANGED, true)));
+    assert_eq!(std::fs::read(&path).unwrap(), changed);
+    assert!(
+        s.link.book.values().1.profiles[1]
+            .recipe
+            .approved
+            .is_empty()
+    );
+}
+
+#[test]
+fn inactive_setup_from_overview_does_not_activate_an_unapproved_target() {
+    let mut s = inactive_mcp(false);
+    s.ui.click("connection-back");
+    s.ui.click("overview");
+    s.ui.click("profile");
+    s.ui.click("choice-1");
+    s.apply();
+    assert!(s.ui.find("service-form").is_some());
+    assert_eq!(s.ui.state.state.active, 0);
+    s.ui.click("connection-back");
+    assert!(s.ui.find("profile-setup").is_some());
+    assert!(s.ui.find("activate").is_none());
+    assert!(s.events.try_recv().is_err());
+    assert_eq!(s.service.config.active_profile_id, "default");
+}
+
+#[test]
+fn inactive_sample_uses_only_the_reviewed_key_and_response_mode() {
+    use aura_runtime::config::ApiKeyStorage;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let cfg = AppConfig {
+        api_base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+        api_key: "fixture-active".into(),
+        api_key_storage: ApiKeyStorage::PlaintextFallback,
+        ..config()
+    };
+    let mut s = Session::new(&cfg);
+    s.ui.click("profiles");
+    s.ui.click("duplicate");
+    s.ui.click("save");
+    s.apply();
+    s.ui.click("profile-service");
+    s.apply();
+    s.ui.click("api-key");
+    s.ui.paste("fixture-inactive");
+    s.ui.frame(0.1);
+    s.ui.update(|_, tx| tx.scroll_to("service-body", 0., 1000.));
+    s.ui.frame(0.25);
+    s.ui.click("stream");
+    s.ui.click("choice-2");
+    s.ui.click("connection-save");
+    s.ui.click("confirm");
+    s.apply();
+    s.ui.click("profile-service");
+    s.apply();
+    s.ui.click("try-sample");
+    assert!(s.events.try_recv().is_err());
+    s.ui.click("confirm");
+    s.apply();
+    listener.set_nonblocking(true).unwrap();
+    let started = Instant::now();
+    let mut socket = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    && started.elapsed() < Duration::from_secs(4) =>
+            {
+                std::thread::yield_now();
+            }
+            Err(e) => panic!("No loopback sample: {e}"),
+        }
+    };
+    socket.set_nonblocking(false).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .unwrap();
+    let mut reader = BufReader::new(&mut socket);
+    let headers = reader
+        .by_ref()
+        .lines()
+        .map(Result::unwrap)
+        .take_while(|line| !line.is_empty())
+        .map(|line| line.to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    assert!(
+        headers
+            .iter()
+            .any(|h| h == "authorization: bearer fixture-inactive")
+    );
+    assert!(headers.iter().all(|h| !h.contains("fixture-active")));
+    let len = headers
+        .iter()
+        .find_map(|h| h.strip_prefix("content-length: "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut data = vec![0; len];
+    reader.read_exact(&mut data).unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&data).unwrap();
+    assert_eq!(body["stream"], false);
+    assert_eq!(body["messages"][1]["content"], "Hello, world!");
+    let json = r#"{"choices":[{"message":{"content":"sample"},"finish_reason":"stop"}]}"#;
+    write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}", json.len()).unwrap();
+    while s.ui.find("cancel-check").is_some() {
+        assert!(started.elapsed() < Duration::from_secs(6));
+        std::thread::yield_now();
+        s.ui.frame(0.1);
+    }
+    assert_eq!(s.ui.state.notice, Some(("试译成功。", false)));
+    assert_eq!(s.service.config, cfg);
+    assert!(
+        TranslationHistoryStore::load_with_issues()
+            .0
+            .list()
+            .is_empty()
+    );
+}
+
+#[test]
+fn response_mode_and_timeout_round_trip_without_changing_the_service() {
+    let mut c = config();
+    c.recipe.stream = "sse".into();
+    c.recipe.timeout = 90;
+    let mut s = Session::new(&c);
+    s.ui.click("service");
+    assert!(
+        s.ui.find("stream").is_some(),
+        "missing response mode selector"
+    );
+    for (selector, old, next) in [("stream", 1, 2), ("timeout", 2, 3)] {
+        s.ui.update(|_, tx| tx.scroll_to("service-body", 0., 1000.));
+        s.ui.frame(0.25);
+        s.ui.click(selector);
+        assert!(s.ui.find(&format!("choice-{old}")).is_some());
+        s.ui.click(&format!("choice-{next}"));
+        s.ui.frame(0.1);
+        assert!(s.ui.state.dirty());
+    }
+    s.ui.click("connection-save");
+    s.apply();
+    let (loaded, profiles, _) = Book::management().unwrap().values();
+    assert_eq!(loaded.recipe.timeout, 180);
+    assert_eq!(loaded.recipe.stream, "json");
+    assert_eq!(profiles.profiles[0].recipe, loaded.recipe);
+    assert_eq!(loaded.api_base_url, c.api_base_url);
+    assert_eq!(loaded.provider, c.provider);
+    assert_eq!(loaded.model, c.model);
+}
+
 fn interrupted_key() -> Session {
     let c = config();
     let mut uncommitted = AppConfig {

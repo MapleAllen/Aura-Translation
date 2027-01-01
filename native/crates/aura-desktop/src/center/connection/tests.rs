@@ -8,6 +8,7 @@ fn request(c: &AppConfig) -> Submission {
         key: String::new(),
         remove: false,
         confirmed: true,
+        inactive: false,
         migration_only: false,
     }
 }
@@ -18,7 +19,7 @@ fn mcp_approval_is_bound_to_the_command_arguments_and_environment() {
     let mut q = request(&c);
     q.values.kind = 5;
     q.values.address = "fixture.exe".into();
-    q.values.args = "--test\none argument".into();
+    q.values.args = vec!["--test".into(), "one argument".into()];
     q.values.env = "TEST_TOKEN".into();
     q.values.model = "translate".into();
     q.confirmed = false;
@@ -27,6 +28,7 @@ fn mcp_approval_is_bound_to_the_command_arguments_and_environment() {
         key: "fixture".into(),
         remove: false,
         confirmed,
+        inactive: false,
         migration_only: false,
     };
     assert!(retry(false).prepare(c.clone(), SAVE).is_err());
@@ -39,6 +41,9 @@ fn mcp_approval_is_bound_to_the_command_arguments_and_environment() {
     next.api_key.clear();
     assert!(!next.recipe.stdio_approval.as_ref().unwrap().matches(&next));
     next.recipe.args = vec!["--first".into(), "two\nlines".into(), String::new()];
+    let form = Form::new(Config::read(&next), false);
+    assert_eq!(form.arguments(), next.recipe.args);
+    assert_eq!(form.values().args, next.recipe.args);
     let (resaved, _) = request(&next).prepare(next.clone(), SAVE).unwrap();
     assert_eq!(resaved.recipe.args, next.recipe.args);
 }
@@ -46,7 +51,7 @@ fn mcp_approval_is_bound_to_the_command_arguments_and_environment() {
 #[test]
 fn provider_defaults_and_local_only_rules_apply_before_discovery() {
     let mut c = AppConfig::default();
-    let mut f = Form::new(Config::read(&c));
+    let mut f = Form::new(Config::read(&c), false);
     for kind in [1, 0, 2, 3, 4, 5] {
         f.key.insert("test-secret");
         f.choose(List::Provider, kind);
@@ -63,6 +68,7 @@ fn provider_defaults_and_local_only_rules_apply_before_discovery() {
             key: String::new(),
             remove: false,
             confirmed: true,
+            inactive: false,
             migration_only: false,
         };
         assert_eq!(
@@ -93,6 +99,66 @@ fn migration_consent_cannot_authorize_other_operations_or_changed_forms() {
     let mut unconfirmed = submission();
     unconfirmed.confirmed = false;
     assert!(unconfirmed.prepare(c, SAVE).is_err());
+}
+
+#[test]
+fn inactive_review_cannot_change_the_proxy_skip_consent_or_target_another_profile() {
+    let c = AppConfig {
+        provider: Provider::Compatible,
+        api_base_url: Provider::Compatible.default_base_url().into(),
+        active_profile_id: "other".into(),
+        model: "local".into(),
+        ..Default::default()
+    };
+    let draft = || Submission {
+        inactive: true,
+        ..request(&c)
+    };
+    assert!(draft().prepare(c.clone(), SAVE).is_ok());
+    let mut no_consent = draft();
+    no_consent.confirmed = false;
+    assert!(no_consent.prepare(c.clone(), SAVE).is_err());
+    let mut no_consent = draft();
+    no_consent.confirmed = false;
+    assert!(no_consent.prepare(c.clone(), Action::Sample).is_err());
+    let mut proxy = draft();
+    proxy.values.proxy = ProxySettings::Direct;
+    assert!(proxy.prepare(c.clone(), Action::Discover).is_err());
+    let mut wrong_id = draft();
+    wrong_id.values.profile = "default".into();
+    assert!(wrong_id.prepare(c, SAVE).is_err());
+}
+
+#[test]
+fn advanced_options_keep_unknown_existing_values_and_reject_unsupported_edits() {
+    let mut c = AppConfig {
+        provider: Provider::Compatible,
+        api_base_url: Provider::Compatible.default_base_url().into(),
+        model: "local".into(),
+        ..Default::default()
+    };
+    c.recipe.stream = "unknown".into();
+    c.recipe.timeout = 42;
+    let mut edit = request(&c);
+    edit.values.model = "updated".into();
+    assert_eq!(edit.prepare(c.clone(), SAVE).unwrap().0.recipe, c.recipe);
+    let mut invalid = request(&c);
+    invalid.values.stream = "other".into();
+    assert!(invalid.prepare(c.clone(), SAVE).is_err());
+    let mut invalid = request(&c);
+    invalid.values.timeout = 120;
+    assert!(invalid.prepare(c.clone(), Action::Sample).is_err());
+    for mode in STREAMS {
+        for timeout in TIMEOUTS {
+            let mut edit = request(&c);
+            edit.values.stream = mode.into();
+            edit.values.timeout = timeout;
+            let (saved, _) = edit.prepare(c.clone(), SAVE).unwrap();
+            assert_eq!(saved.recipe.stream, mode);
+            assert_eq!(saved.recipe.timeout, timeout);
+            assert_eq!(desktop::timeout(&saved.recipe), timeout.max(45));
+        }
+    }
 }
 
 #[test]

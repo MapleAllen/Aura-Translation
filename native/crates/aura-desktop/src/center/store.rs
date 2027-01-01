@@ -10,6 +10,8 @@ use aura_runtime::{
     scope::SettingsVersion,
 };
 use std::sync::{Arc, RwLock};
+#[cfg(feature = "standalone")]
+mod services;
 
 pub(super) const INVALID_NAME: &str = "方案名称须为 1 至 64 个字符，不能包含控制字符。";
 pub(super) const INVALID_PROMPT: &str = "提示词最多 32,000 个字符，不能包含空字符。";
@@ -117,6 +119,8 @@ pub(super) fn term_issue(terms: &str) -> Option<(usize, &'static str)> {
 pub(super) struct Entry {
     #[cfg(feature = "standalone")]
     pub connection: Option<super::connection::Config>,
+    #[cfg(feature = "standalone")]
+    pub needs_approval: bool,
     pub id: String,
     pub fields: Fields,
     pub service: String,
@@ -346,6 +350,8 @@ impl Book {
                     && self.archive.is_some()
                     && self.version.is_some())
                 .then(|| super::connection::Config::read(&config)),
+                #[cfg(feature = "standalone")]
+                needs_approval: p.provider == Provider::Mcp && p.recipe.approved != p.api_base_url,
                 id: p.id.clone(),
                 fields: Fields::read(p),
                 service: if self.version.is_none() {
@@ -685,44 +691,5 @@ impl Book {
         snapshot.selected = selected;
         snapshot.warning = warning;
         Ok(snapshot)
-    }
-
-    #[cfg(feature = "standalone")]
-    fn save_connection(&mut self, submission: super::connection::Submission) -> Outcome {
-        if self.archive.is_none() || self.version.is_none() {
-            return Err(CHANGED);
-        }
-        self.check_revision()?;
-        let migration_only = submission.migration_only;
-        let (mut config, old) = submission.prepare(
-            self.config.read().unwrap().clone(),
-            super::connection::Action::Save(super::Next::Stay),
-        )?;
-        self.check_revision()?;
-        let result = if migration_only {
-            // Keep setup, execution approval, model lists and privacy policy
-            // exactly as loaded. No network access or new consent is required.
-            aura_runtime::persist_profile_config(
-                &self.config,
-                &self.profiles,
-                Some(&old),
-                &mut config,
-                &mut self.revision,
-                None,
-            )
-        } else {
-            aura_runtime::persist_service(
-                &self.config,
-                &self.profiles,
-                &old,
-                &mut config,
-                &mut self.revision,
-            )
-        };
-        let warning = self.advance_revision();
-        let note = result.map_err(|_| warning.unwrap_or(FAILED))?;
-        let mut data = self.snapshot();
-        data.warning = warning.or(note);
-        Ok(data)
     }
 }

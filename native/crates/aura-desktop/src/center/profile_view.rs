@@ -201,7 +201,30 @@ fn form(s: &Center, p: &Style) -> El {
         .center_y()
         .child(label(s.tr("翻译服务"), 14., 500., p.dim))
         .child(gap())
-        .child(label(service, 14., 450., p.ink).truncate().help(service));
+        .child(
+            label(service, 14., 450., p.ink)
+                .min_w(0.)
+                .truncate()
+                .help(service),
+        );
+    #[cfg(feature = "standalone")]
+    let service = if s.managed && !s.settings.host && !s.dirty() {
+        service.child(
+            hit(
+                p,
+                "profile-service",
+                s.tr("配置服务"),
+                Center::open_connection,
+            )
+            .h(30.)
+            .px(6.)
+            .gap(4.)
+            .child(label(s.tr("配置服务"), 13., 550., p.accent))
+            .child(icon(&RIGHT, 14.).color(p.accent)),
+        )
+    } else {
+        service
+    };
     let mut fields = col()
         .w_full()
         .gap(if p.compact { 6. } else { 14. })
@@ -220,6 +243,7 @@ fn form(s: &Center, p: &Style) -> El {
     if s.persistent() && s.draft.creating() {
         fields = fields.child(
             label(s.tr("新方案不复制密钥或 MCP 执行授权。"), 13., 400., p.dim)
+                .key("profile-copy-notice")
                 .w_full()
                 .wrap(),
         )
@@ -229,7 +253,16 @@ fn form(s: &Center, p: &Style) -> El {
 fn footer(s: &Center, p: &Style) -> El {
     let active = &s.entries[s.state.active].fields.name;
     let message = if s.saving.is_some() {
-        s.tr("保存中…").into()
+        #[cfg(feature = "standalone")]
+        let inspecting = matches!(s.saving, Some(Next::InspectService(_)));
+        #[cfg(not(feature = "standalone"))]
+        let inspecting = false;
+        s.tr(if inspecting {
+            "正在获取…"
+        } else {
+            "保存中…"
+        })
+        .into()
     } else if s.dirty() {
         s.tr(if s.draft.creating() {
             "保存后可单独启用"
@@ -258,6 +291,16 @@ fn footer(s: &Center, p: &Style) -> El {
                 s.save(Next::Stay, tx)
             }));
     } else if s.state.active != s.browsing {
+        #[cfg(feature = "standalone")]
+        if s.managed && s.entries[s.browsing].needs_approval {
+            return bar.child(button(
+                p,
+                "profile-setup",
+                s.tr("配置翻译服务"),
+                true,
+                Center::open_connection,
+            ));
+        }
         bar = bar.child(button(
             p,
             "activate",
