@@ -44,7 +44,7 @@ impl Book {
 
     pub(super) fn save_connection(&mut self, submission: Submission) -> Outcome {
         let inactive = submission.inactive;
-        let migration_only = submission.migration_only;
+        let storage_only = submission.storage_only();
         let (mut config, old) = self.prepare_connection(submission, Action::Save(Next::Stay))?;
         self.check_revision()?;
         let result = if inactive {
@@ -57,8 +57,8 @@ impl Book {
                 self.revision += 1;
             }
             result
-        } else if migration_only {
-            // Moving an existing key cannot complete setup or approve a route.
+        } else if storage_only {
+            // Moving or repairing a key cannot complete setup or approve a route.
             aura_runtime::persist_profile_config(
                 &self.config,
                 &self.profiles,

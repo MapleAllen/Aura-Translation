@@ -266,8 +266,8 @@ pub fn validate_service(config: &AppConfig) -> Result<(), String> {
     Ok(())
 }
 
-/// Validate the destination during an explicit credential repair. Dispatch
-/// must additionally check credential availability via `validate_service`.
+/// Check policy and approval independently of credential availability.
+/// Dispatch must use `validate_service` to check pending accounts as well.
 pub fn validate_service_binding(config: &AppConfig) -> Result<(), String> {
     validate(&config.desktop, &config.provider, &config.api_base_url)?;
     #[cfg(feature = "dsh")]

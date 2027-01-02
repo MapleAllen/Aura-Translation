@@ -242,7 +242,7 @@ impl Link {
         let reset_updates = matches!(change, Change::Setting(Field::AutoUpdate, 0))
             || matches!(
                 &change,
-                Change::Connection(submission) if !submission.inactive && !submission.migration_only
+                Change::Connection(submission) if !submission.inactive && !submission.storage_only()
             );
         let (result, effect) = match change {
             #[cfg(feature = "standalone-package")]

@@ -70,6 +70,21 @@ pub(crate) fn body(s: &Center, f: &Form, p: &Style) -> El {
             false,
             |s, tx| s.leave(Next::Stay, tx),
         ));
+    let pending = f.pending.is_some();
+    let form = fields(s, f, p);
+    let form = if pending { form.inert() } else { form };
+    col()
+        .key("service-form")
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .child(title)
+        .child(line(p))
+        .child(scroll("service-body").child(form))
+        .child(footer(s, f, p))
+}
+
+fn fields(s: &Center, f: &Form, p: &Style) -> El {
     let field = |name, control| {
         row()
             .w_full()
@@ -93,18 +108,25 @@ pub(crate) fn body(s: &Center, f: &Form, p: &Style) -> El {
         .w_full()
         .px(p.inset)
         .py(8.)
-        .gap(if p.compact { 9. } else { 14. })
-        .child(field(
-            "服务商",
-            selector(s, p, Menu::Connection(List::Provider), PROVIDERS[f.kind]),
-        ))
-        .child(field(
-            address,
-            input(p, f, "address", s.tr(address), s.tr(address), |f| {
-                &mut f.address
-            }),
-        ));
-    if f.kind == 5 {
+        .gap(if p.compact { 9. } else { 14. });
+    if f.base.repair_key {
+        form = form
+            .child(label(PROVIDERS[f.kind], 14., 550., p.ink))
+            .child(label(&f.base.address, 14., 450., p.ink).w_full().wrap());
+    } else {
+        form = form
+            .child(field(
+                "服务商",
+                selector(s, p, Menu::Connection(List::Provider), PROVIDERS[f.kind]),
+            ))
+            .child(field(
+                address,
+                input(p, f, "address", s.tr(address), s.tr(address), |f| {
+                    &mut f.address
+                }),
+            ));
+    }
+    if f.kind == 5 && !f.base.repair_key {
         form = form
             .child(field(
                 "参数",
@@ -125,7 +147,7 @@ pub(crate) fn body(s: &Center, f: &Form, p: &Style) -> El {
             ));
     }
     if provider(f.kind).supports_key() {
-        let same = f.same_target();
+        let same = f.base.repair_key || f.same_target();
         let placeholder = if f.remove {
             "保存时移除密钥"
         } else if same && !f.base.repair_key {
@@ -155,6 +177,9 @@ pub(crate) fn body(s: &Center, f: &Form, p: &Style) -> El {
             ));
         }
         form = form.child(key);
+    }
+    if f.base.repair_key {
+        return form;
     }
     let model = if f.kind >= 4 {
         "翻译工具"
@@ -231,7 +256,10 @@ pub(crate) fn body(s: &Center, f: &Form, p: &Style) -> El {
             .wrap(),
         );
     }
-    form = form.child(advanced);
+    form.child(advanced)
+}
+
+fn footer(s: &Center, f: &Form, p: &Style) -> El {
     let pending = f.pending.is_some();
     let (tip, bad) = s.notice.unwrap_or(if f.base.repair_key {
         (REPAIR, true)
@@ -272,57 +300,50 @@ pub(crate) fn body(s: &Center, f: &Form, p: &Style) -> El {
             s.notice = None;
         }))
     } else {
-        actions
-            .child(button(
-                p,
-                "discover",
-                s.tr(if f.kind >= 4 {
-                    "初始化并发现工具"
-                } else {
-                    "测试连接"
-                }),
-                false,
-                |s, tx| s.connection_action(Action::Discover, tx),
-            ))
-            .child(button(
-                p,
-                "try-sample",
-                s.tr("试译示例"),
-                false,
-                |s, tx| s.connection_action(Action::Sample, tx),
-            ))
-            .child(gap())
-            .child(button(
-                p,
-                "connection-save",
-                s.tr("保存"),
-                true,
-                |s, tx| s.connection_action(Action::Save(Next::Stay), tx),
-            ))
+        let actions = if f.base.repair_key {
+            actions
+        } else {
+            actions
+                .child(button(
+                    p,
+                    "discover",
+                    s.tr(if f.kind >= 4 {
+                        "初始化并发现工具"
+                    } else {
+                        "测试连接"
+                    }),
+                    false,
+                    |s, tx| s.connection_action(Action::Discover, tx),
+                ))
+                .child(button(
+                    p,
+                    "try-sample",
+                    s.tr("试译示例"),
+                    false,
+                    |s, tx| s.connection_action(Action::Sample, tx),
+                ))
+        };
+        actions.child(gap()).child(button(
+            p,
+            "connection-save",
+            s.tr("保存"),
+            true,
+            |s, tx| s.connection_action(Action::Save(Next::Stay), tx),
+        ))
     };
     col()
-        .key("service-form")
         .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .child(title)
-        .child(line(p))
-        .child(scroll("service-body").child(if pending { form.inert() } else { form }))
+        .px(p.inset)
+        .py(12.)
+        .gap(10.)
         .child(
-            col()
+            label(&status, 13., 500., if bad { p.warning } else { p.dim })
                 .w_full()
-                .px(p.inset)
-                .py(12.)
-                .gap(10.)
-                .child(
-                    label(&status, 13., 500., if bad { p.warning } else { p.dim })
-                        .w_full()
-                        .truncate()
-                        .help(status.clone())
-                        .role(if bad { "alert" } else { "status" }),
-                )
-                .child(actions),
+                .truncate()
+                .help(status.clone())
+                .role(if bad { "alert" } else { "status" }),
         )
+        .child(actions)
 }
 
 pub(crate) fn confirm(s: &Center, p: &Style, action: Action) -> El {
@@ -338,26 +359,31 @@ pub(crate) fn confirm(s: &Center, p: &Style, action: Action) -> El {
         format!("{} · {}", PROVIDERS[f.kind], f.address.text.trim()),
     ];
     let migration_only = matches!(action, Action::Save(_)) && f.migration_only();
+    let repair = f.base.repair_key;
     if f.kind == 5 && !migration_only {
-        lines.push(s.tr("确认后允许启动此程序并传入以下参数。").into());
+        if !repair {
+            lines.push(s.tr("确认后允许启动此程序并传入以下参数。").into());
+        }
         for (i, arg) in f.arguments().iter().enumerate() {
             lines.push(format!("{}: {arg:?}", i + 1));
         }
         if !f.env.text.is_empty() {
             lines.push(format!("{}: {}", s.tr("环境变量名"), f.env.text.trim()));
-            lines.push(
-                s.tr(if !f.key.text.is_empty() {
-                    "将向此程序传递输入的 API Key。"
-                } else if f.remove || !f.same_target() {
-                    "将读取指定的系统环境变量并传递给此程序。"
-                } else {
-                    "使用保存的密钥，否则读取同名系统环境变量。"
-                })
-                .into(),
-            );
+            if !repair {
+                lines.push(
+                    s.tr(if !f.key.text.is_empty() {
+                        "将向此程序传递输入的 API Key。"
+                    } else if f.remove || !f.same_target() {
+                        "将读取指定的系统环境变量并传递给此程序。"
+                    } else {
+                        "使用保存的密钥，否则读取同名系统环境变量。"
+                    })
+                    .into(),
+                );
+            }
         }
     }
-    if f.proxy == 2 {
+    if f.proxy == 2 && !repair {
         lines.push(format!("{}: {}", s.tr("代理地址"), f.url.text));
     }
     if f.remove && matches!(action, Action::Save(_)) {
@@ -366,10 +392,11 @@ pub(crate) fn confirm(s: &Center, p: &Style, action: Action) -> El {
     if matches!(action, Action::Save(_)) && f.migrates_key() {
         lines.push(s.tr(MIGRATE).into());
     }
-    if !f.same_target() && f.kind != 2 {
+    if !repair && !f.same_target() && f.kind != 2 {
         lines.push(s.tr("服务已更改，原密钥不会用于新地址。").into());
     }
-    if f.inactive && entry.bound && !migration_only && matches!(action, Action::Save(_)) {
+    if f.inactive && entry.bound && !migration_only && !repair && matches!(action, Action::Save(_))
+    {
         lines.push(
             s.tr("绑定此方案的应用将使用新服务，包括已允许的自动翻译。")
                 .into(),
@@ -377,6 +404,9 @@ pub(crate) fn confirm(s: &Center, p: &Style, action: Action) -> El {
     }
     lines.push(
         s.tr(match action {
+            Action::Save(_) if repair => {
+                "仅修复原服务的密钥，不会连接服务、启动程序或改变现有授权。"
+            }
             Action::Save(_) if migration_only => "仅迁移密钥，不会连接服务或改变现有授权。",
             Action::Save(_) if f.inactive => "仅保存此方案的服务设置。当前方案和全局代理保持不变。",
             Action::Save(_) => "保存后，当前方案的翻译将使用此服务。代理设置对所有方案生效。",

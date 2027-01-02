@@ -207,3 +207,27 @@ fn interrupted_key_cannot_be_reused_probed_or_moved() {
     }
     assert!(secrets::credential_pending(&c).unwrap());
 }
+
+#[test]
+fn interrupted_key_repair_rejects_other_edits_and_stale_consent() {
+    let c = AppConfig::default();
+    let mut staged = c.clone();
+    staged.api_key = "interrupted-fixture".into();
+    let pending = secrets::stage_api_key(&mut staged, &c).unwrap().unwrap();
+    let repair = || Submission {
+        remove: true,
+        ..request(&c)
+    };
+    let mut other = repair();
+    other.values.timeout = 180;
+    assert_eq!(other.prepare(c.clone(), SAVE).err(), Some(REPAIR));
+    let mut other = repair();
+    other.values.proxy = ProxySettings::Direct;
+    assert_eq!(other.prepare(c.clone(), SAVE).err(), Some(REPAIR));
+    let mut unconfirmed = repair();
+    unconfirmed.confirmed = false;
+    assert!(unconfirmed.prepare(c.clone(), SAVE).is_err());
+    let stale = repair();
+    assert!(pending.commit().is_none());
+    assert_eq!(stale.prepare(c, SAVE).err(), Some(store::CHANGED));
+}

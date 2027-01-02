@@ -375,6 +375,129 @@ fn interrupted_key_can_be_explicitly_removed_from_the_form() {
 }
 
 #[test]
+fn interrupted_remote_key_can_be_removed_before_switching_to_a_local_service() {
+    use aura_runtime::secrets;
+    let mut c = AppConfig::default();
+    let mut staged = AppConfig {
+        api_key: "pending-fixture".into(),
+        ..c.clone()
+    };
+    drop(secrets::stage_api_key(&mut staged, &c).unwrap().unwrap());
+    c.desktop.local_only = true;
+    let mut s = Session::new(&c);
+    s.ui.click("service");
+    for control in ["provider", "proxy", "discover", "try-sample"] {
+        assert!(s.ui.find(control).is_none());
+    }
+    s.ui.click("remove-key");
+    s.ui.click("connection-save");
+    s.ui.click("dismiss");
+    assert!(s.events.try_recv().is_err());
+    assert!(secrets::credential_pending(&c).unwrap());
+    s.ui.click("connection-save");
+    s.ui.click("confirm");
+    s.apply();
+    assert!(
+        !secrets::credential_pending(&c).unwrap(),
+        "{:?}",
+        s.ui.state.notice
+    );
+    let (mut saved, _, _) = Book::management().unwrap().values();
+    secrets::hydrate_api_key(&mut saved).unwrap();
+    assert_eq!(saved, c);
+
+    s.ui.click("service");
+    s.ui.click("provider");
+    s.ui.click("choice-2");
+    s.ui.click("connection-save");
+    s.ui.click("confirm");
+    s.apply();
+    assert_eq!(s.service.config.provider, Provider::Ollama);
+    assert!(s.service.config.desktop.local_only);
+}
+
+#[test]
+fn interrupted_inactive_key_repair_keeps_the_active_profile_and_global_policy() {
+    use aura_runtime::{
+        config::settings_dir,
+        profiles::{TranslationProfile, TranslationProfilesStore},
+        secrets,
+    };
+    let mut active = config();
+    active.desktop.local_only = true;
+    active.save().unwrap();
+    let other = AppConfig {
+        active_profile_id: "other".into(),
+        ..Default::default()
+    };
+    let mut profiles = TranslationProfilesStore::default();
+    profiles
+        .profiles
+        .push(TranslationProfile::from_config("other", "Other", &other));
+    profiles.sync_active_profile_from_config(&active).unwrap();
+    let mut staged = other.clone();
+    staged.api_key = "interrupted".into();
+    drop(
+        secrets::stage_api_key(&mut staged, &other)
+            .unwrap()
+            .unwrap(),
+    );
+    let file = settings_dir().join("config.json");
+    let before = std::fs::read(&file).unwrap();
+    let mut s = Session::restart();
+    s.ui.click("profiles");
+    s.ui.click("profile-0");
+    s.ui.click("profile-service");
+    s.apply();
+    s.ui.click("remove-key");
+    s.ui.click("connection-save");
+    s.ui.click("confirm");
+    s.apply();
+    assert!(!secrets::credential_pending(&other).unwrap());
+    assert_eq!(std::fs::read(file).unwrap(), before);
+    let (saved, loaded, _) = Book::management().unwrap().values();
+    assert_eq!(saved, active);
+    assert_eq!(loaded, profiles);
+}
+
+#[test]
+fn interrupted_stdio_key_replacement_does_not_approve_execution_or_complete_setup() {
+    use aura_runtime::{desktop::StdioApproval, secrets};
+    let mut c = AppConfig {
+        provider: Provider::Mcp,
+        api_base_url: "stdio:unused-fixture.exe".into(),
+        model: "translate".into(),
+        ..Default::default()
+    };
+    c.recipe.env_name = "TEST_KEY".into();
+    let mut staged = c.clone();
+    staged.api_key = "interrupted".into();
+    staged.recipe.approved = c.api_base_url.clone();
+    staged.recipe.stdio_approval = Some(StdioApproval::confirmed(&staged));
+    drop(secrets::stage_api_key(&mut staged, &c).unwrap().unwrap());
+    c.desktop.local_only = true;
+    let mut s = Session::new(&c);
+    s.ui.click("service");
+    s.ui.click("api-key");
+    s.ui.paste("new-fixture");
+    s.ui.frame(0.1);
+    s.ui.click("connection-save");
+    assert!(!s.ui.elements().iter().any(|e| {
+        e.text
+            .as_deref()
+            .is_some_and(|t| t.contains("确认后允许启动此程序"))
+    }));
+    s.ui.click("confirm");
+    s.apply();
+    let (mut saved, _, _) = Book::management().unwrap().values();
+    assert_eq!(saved, c);
+    secrets::hydrate_api_key(&mut saved).unwrap();
+    assert_eq!(saved.api_key, "new-fixture");
+    saved.desktop.local_only = false;
+    assert!(aura_runtime::desktop::validate_service(&saved).is_err());
+}
+
+#[test]
 fn interrupted_key_stays_blocked_when_repair_cannot_commit() {
     use aura_runtime::secrets;
     use std::os::windows::fs::OpenOptionsExt;

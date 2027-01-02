@@ -176,11 +176,15 @@ pub(super) struct Submission {
     remove: bool,
     confirmed: bool,
     pub(super) inactive: bool,
-    pub(super) migration_only: bool,
+    migration_only: bool,
 }
 impl Submission {
     pub(super) fn profile(&self) -> &str {
         &self.values.profile
+    }
+
+    pub(super) fn storage_only(&self) -> bool {
+        self.migration_only || self.values.repair_key
     }
 
     fn needs_confirmation(&self, base: &Config, action: Action) -> bool {
@@ -209,6 +213,33 @@ impl Submission {
             return Err("请确认服务地址和授权。");
         }
         let v = self.values;
+        let repair = secrets::credential_pending(&old).map_err(|_| CREDENTIAL)?;
+        if repair != v.repair_key {
+            return Err(store::CHANGED);
+        }
+        if self.key.chars().any(char::is_control) {
+            return Err("API Key 包含无效字符，无法发送。");
+        }
+        if repair {
+            // Repair only the original account. No probe, key hydration, setup
+            // completion, proxy edit or MCP approval is part of this consent.
+            if !matches!(action, Action::Save(_))
+                || !self.confirmed
+                || self.migration_only
+                || v != base
+                || v.address.is_empty()
+                || self.remove != self.key.trim().is_empty()
+            {
+                return Err(REPAIR);
+            }
+            if v.kind == 5 && !self.remove && v.env.is_empty() {
+                return Err("请检查环境变量名和凭据。");
+            }
+            old.api_key.clear();
+            let mut next = old.clone();
+            next.api_key = self.key.trim().to_owned();
+            return Ok((next, old));
+        }
         let same = base.same_target(&v);
         if self.inactive && v.proxy != old.desktop.proxy {
             return Err(store::CHANGED);
@@ -295,28 +326,7 @@ impl Submission {
             next.recipe.args = v.args;
             next.recipe.env_name = v.env;
         }
-        if self.key.chars().any(char::is_control) {
-            return Err("API Key 包含无效字符，无法发送。");
-        }
-        let repair = secrets::credential_pending(&old).map_err(|_| CREDENTIAL)?;
-        if repair != v.repair_key {
-            return Err(store::CHANGED);
-        }
-        if repair {
-            // Never hydrate a blocked account or allow a probe, trial, implicit
-            // reuse, or a change of destination to serve as a repair.
-            if !matches!(action, Action::Save(_))
-                || !self.confirmed
-                || !same
-                || next.api_base_url != old.api_base_url
-                || self.remove != self.key.trim().is_empty()
-            {
-                return Err(REPAIR);
-            }
-            old.api_key.clear();
-        } else {
-            secrets::hydrate_api_key(&mut old).map_err(|_| CREDENTIAL)?;
-        }
+        secrets::hydrate_api_key(&mut old).map_err(|_| CREDENTIAL)?;
         // Preserve the user's explicit fallback for an unrelated edit. New or
         // replaced keys always go through the system credential transaction.
         let retain_key = self.key.trim().is_empty() && same && !self.remove;
@@ -349,12 +359,7 @@ impl Submission {
             }
         }
         secrets::check_destination(&next, &old).map_err(|_| CHANGED_KEY)?;
-        if repair {
-            desktop::validate_service_binding(&next)
-        } else {
-            desktop::validate_service(&next)
-        }
-        .map_err(|_| "请确认服务地址和授权。")?;
+        desktop::validate_service(&next).map_err(|_| "请确认服务地址和授权。")?;
         Ok((next, old))
     }
 }
@@ -428,6 +433,9 @@ impl Form {
         }
     }
     fn values(&self) -> Config {
+        if self.base.repair_key {
+            return self.base.clone();
+        }
         Config {
             profile: self.base.profile.clone(),
             repair_key: self.base.repair_key,
@@ -444,6 +452,9 @@ impl Form {
         }
     }
     pub fn dirty(&self) -> bool {
+        if self.base.repair_key {
+            return self.remove || !self.key.text.is_empty();
+        }
         self.remove
             || !self.key.text.is_empty()
             || !self.same_target()
@@ -584,9 +595,14 @@ impl Center {
         }
     }
     fn show_service(&mut self, base: Config, inactive: bool, tx: &mut Tx) {
+        let focus = if base.repair_key {
+            "api-key"
+        } else {
+            "provider"
+        };
         self.connection = Some(Box::new(Form::new(base, inactive)));
         self.notice = None;
-        tx.focus("provider", tx.focus_visible());
+        tx.focus(focus, tx.focus_visible());
         tx.instant();
     }
     pub(super) fn connection_action(&mut self, action: Action, tx: &mut Tx) {

@@ -344,8 +344,20 @@ pub fn stage_api_key(
     if same_legacy && config.api_key_storage == ApiKeyStorage::LegacyPlaintext {
         return Ok(None);
     }
+    // A pending stdio account can be repaired while execution is disabled.
+    // Preserve the saved binding verbatim, including an absent or stale
+    // approval. Dispatch still verifies the actual credential source.
+    let repair_stdio_key = config.provider == Provider::Mcp
+        && config.api_base_url.starts_with("stdio:")
+        && credential_pending(old_config)?
+        && config
+            == &AppConfig {
+                api_key: config.api_key.clone(),
+                ..old_config.clone()
+            };
     if config.active_profile_id == old_config.active_profile_id
         && !(same_legacy && config.api_key_storage == ApiKeyStorage::System)
+        && !repair_stdio_key
     {
         check_destination(config, old_config)?;
     }
@@ -752,6 +764,38 @@ mod tests {
         assert!(load_provider_api_key(&config.provider, Some("default"))
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn pending_stdio_repair_cannot_change_the_command_or_grant_approval() {
+        let old = AppConfig {
+            provider: Provider::Mcp,
+            api_base_url: "stdio:fixture".into(),
+            ..Default::default()
+        };
+        let mut draft = old.clone();
+        draft.api_key = "replacement".into();
+        assert!(stage_api_key(&mut draft, &old).is_err());
+
+        let account = old
+            .provider
+            .profile_secret_account_name(&old.active_profile_id);
+        drop(
+            PendingKey::stage(account, Some("interrupted"))
+                .unwrap()
+                .unwrap(),
+        );
+        let mut changed = draft.clone();
+        changed.recipe.args.push("--other".into());
+        assert!(stage_api_key(&mut changed, &old).is_err());
+        let mut moved = draft.clone();
+        moved.api_base_url = "stdio:other".into();
+        assert!(stage_api_key(&mut moved, &old).is_err());
+        assert!(credential_pending(&old).unwrap());
+        persist_api_key(&mut draft, &old).unwrap();
+        assert!(!credential_pending(&old).unwrap());
+        assert_eq!(draft.recipe, old.recipe);
+        assert!(crate::desktop::validate_service(&draft).is_err());
     }
 
     #[test]

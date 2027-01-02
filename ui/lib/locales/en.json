@@ -32,6 +32,7 @@
   "Aura 启动失败。请退出其他实例后重试，并检查本机诊断日志。": "Aura could not start. Quit other instances, try again and check the local diagnostic logs.",
   "安全恢复": "Safe recovery",
   "仅迁移密钥，不会连接服务或改变现有授权。": "Only the key will move. This will not contact the service or change existing permissions.",
+  "仅修复原服务的密钥，不会连接服务、启动程序或改变现有授权。": "Only the key for the original service will be repaired. Aura will not connect, start a program or change existing permissions.",
   "翻译和桌面监听未启动。备份可能含有密钥或原文，请妥善保管。": "Translation and desktop monitoring are off. Backups may contain keys or source text. Keep them private.",
   "请关闭此窗口并重新启动 Aura。": "Close this window and restart Aura.",
   "请关闭此窗口，再停用并重新启用插件。": "Close this window, then disable and re-enable the plugin.",
