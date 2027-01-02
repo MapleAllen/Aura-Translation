@@ -258,10 +258,10 @@ pub fn validate_model(prefs: &Preferences, model: &str) -> Result<(), String> {
 
 pub fn validate_service(config: &AppConfig) -> Result<(), String> {
     validate_service_binding(config)?;
-    if config.api_key.is_empty() {
-        if let Some(warning) = crate::secrets::credential_warning(config) {
-            return Err(warning.into());
-        }
+    // An in-flight request may have loaded its key before a transaction
+    // started. Its cached value does not authorize use of a pending account.
+    if let Some(warning) = crate::secrets::credential_warning(config) {
+        return Err(warning.into());
     }
     Ok(())
 }

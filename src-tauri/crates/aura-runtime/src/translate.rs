@@ -15,7 +15,7 @@ use serde::Serialize;
 use std::time::Duration;
 use tokio::sync::oneshot;
 
-const ABANDONED_TRANSLATION: &str = "本次翻译已被取消或替换。";
+pub(crate) const ABANDONED_TRANSLATION: &str = "本次翻译已被取消或替换。";
 
 /// How long to wait for the TCP/TLS connection to a provider.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -51,8 +51,10 @@ impl Default for RetryConfig {
     }
 }
 
+pub(crate) type SendGuard<'a> = Option<&'a (dyn Fn() -> bool + Sync)>;
+
 struct TranslationRequest<'a> {
-    before_send: Option<&'a (dyn Fn() -> bool + Sync)>,
+    before_send: SendGuard<'a>,
     config: Option<&'a AppConfig>,
     text: &'a str,
     source_lang: &'a str,
@@ -285,8 +287,8 @@ async fn stream_translation<S: TranslationEventSink>(
     completion: &mut StreamCompletion,
 ) -> Result<(), StreamFailure> {
     crate::desktop::validate_language_pair(request.source_lang, request.target_lang)?;
-    // HTTP checks immediately before every attempt below. The two other
-    // transports do not go through send_translation_request.
+    // Check before handing off to the host or starting an MCP subprocess.
+    // MCP also checks each protocol message after asynchronous discovery.
     if (request.provider == &Provider::Mcp || crate::scope::host_managed())
         && request.before_send.is_some_and(|check| !check())
     {
@@ -316,16 +318,16 @@ async fn stream_translation<S: TranslationEventSink>(
     #[cfg(feature = "standalone")]
     if request.provider == &Provider::Mcp {
         let config = request.config.ok_or_else(|| String::from("缺少工具配置"))?;
-        let msg = crate::mcp::translate(
-            client,
-            config,
-            request.text,
-            request.source_lang,
-            request.target_lang,
-            &prompt(&request),
-            |part| sink.emit_chunk(request_id, part.to_owned()),
-        )
-        .await?;
+        let session = crate::mcp::Session::open(client, config, request.before_send).await?;
+        let msg = session
+            .translate(
+                request.text,
+                request.source_lang,
+                request.target_lang,
+                &prompt(&request),
+                |part| sink.emit_chunk(request_id, part.to_owned()),
+            )
+            .await?;
         completion.translated_text = msg;
         return Ok(());
     }

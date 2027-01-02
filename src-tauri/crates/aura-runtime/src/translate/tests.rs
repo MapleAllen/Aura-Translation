@@ -633,6 +633,66 @@ async fn tool_and_host_transports_honor_the_final_send_guard() {
 }
 
 #[tokio::test]
+#[cfg(feature = "standalone")]
+async fn mcp_rechecks_the_send_guard_after_tool_discovery() {
+    use serde_json::{json, Value};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let server = MockServer::start().await;
+    let allowed = Arc::new(AtomicBool::new(true));
+    let revoke = allowed.clone();
+    Mock::given(method("POST"))
+        .respond_with(move |request: &Request| {
+            let msg = request.body_json::<Value>().unwrap();
+            let result = match msg["method"].as_str().unwrap() {
+                "initialize" => json!({
+                    "protocolVersion": msg["params"]["protocolVersion"], "capabilities": {"tools": {}}
+                }),
+                "notifications/initialized" => return ResponseTemplate::new(202),
+                "tools/list" => {
+                    // Revoke synchronously before returning the list. There is no
+                    // race between a test timer and transmission of the source.
+                    revoke.store(false, Ordering::Release);
+                    json!({"tools":[{"name":"translate","inputSchema":{
+                        "type":"object","properties":{"text":{"type":"string"}}
+                    }}]})
+                }
+                _ => json!({"structuredContent":{"translation":"unexpected"}}),
+            };
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"jsonrpc":"2.0", "id":msg["id"], "result":result}))
+        })
+        .mount(&server)
+        .await;
+    let mut config = AppConfig {
+        provider: Provider::Mcp,
+        api_base_url: server.uri(),
+        model: "translate".into(),
+        ..Default::default()
+    };
+    config.recipe.approved = config.api_base_url.clone();
+    let check = || allowed.load(Ordering::Acquire);
+    let mut request = test_request(&config.api_base_url, &config.provider, "");
+    request.config = Some(&config);
+    request.before_send = Some(&check);
+    let mut sink = TestSink::default();
+    let (_cancel, rx) = oneshot::channel();
+    let result = translate_stream_with_sink(
+        &mut sink,
+        &Client::builder().no_proxy().build().unwrap(),
+        rx,
+        request,
+        42,
+        RetryConfig::default(),
+    )
+    .await;
+    assert!(!check());
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    assert_eq!(result.err().as_deref(), Some(ABANDONED_TRANSLATION));
+    assert!(matches!(sink.events.as_slice(), [CapturedEvent::Error(_)]));
+}
+
+#[tokio::test]
 async fn revoked_route_cannot_reach_a_second_attempt() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
