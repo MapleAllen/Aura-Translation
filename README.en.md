@@ -44,11 +44,6 @@
 
 Sign in to the DeepSeek Harness (DSH) desktop app. You don’t need a separate Aura installation or an API key. If standalone Aura is running, quit it from the system tray.
 
-> [!IMPORTANT]
-> **Unsigned preview for Windows x64 and ARM64.** Requires [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/). Skip this preview if your organization requires signed software.
->
-> Once you opt in, Aura sends source text, instructions, and relevant glossary terms to DeepSeek Flash. Each translation may incur a charge, including samples, automatic translations, and retries. Automatic triggers are off by default.
-
 New to [DSH Open](https://dshopen.org/plugins/dsh-aura-translation/)? Enable *Custom plugin indexes* under *Plugins → Experimental plugins*. Open *Discover → Add index source* and paste `https://dshopen.org/index.json`.
 
 1. Search for `dsh-aura-translation` in *Open Market* or *Discover*.
