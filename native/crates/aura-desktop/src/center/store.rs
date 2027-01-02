@@ -205,6 +205,13 @@ pub(super) fn service_label(provider: &Provider, model: &str) -> String {
     }
 }
 
+fn needs_approval(profile: &TranslationProfile) -> bool {
+    profile.provider == Provider::Mcp
+        && !profile
+            .recipe
+            .mcp_destination_approved(&profile.api_base_url)
+}
+
 // Editing or choosing a profile never starts translation. The companion has a
 // single fixed route, which can be configured before granting account access.
 fn prepare(profile: &TranslationProfile, config: &mut AppConfig) -> Result<(), &'static str> {
@@ -212,6 +219,9 @@ fn prepare(profile: &TranslationProfile, config: &mut AppConfig) -> Result<(), &
     if aura_runtime::scope::host_managed() {
         profile.apply_to_config(config);
         return aura_runtime::host::validate(config).map_err(|_| ROUTE);
+    }
+    if needs_approval(profile) {
+        return Err(ROUTE);
     }
     desktop::validate_model(&config.desktop, &profile.model).map_err(|_| ROUTE)?;
     aura_runtime::prepare_profile_activation(profile, config).map_err(|_| ROUTE)?;
@@ -359,7 +369,7 @@ impl Book {
                     && self.version.is_some())
                 .then(|| super::connection::Config::read(&config)),
                 #[cfg(feature = "standalone")]
-                needs_approval: p.provider == Provider::Mcp && p.recipe.approved != p.api_base_url,
+                needs_approval: needs_approval(p),
                 id: p.id.clone(),
                 fields: Fields::read(p),
                 service: if self.version.is_none() {

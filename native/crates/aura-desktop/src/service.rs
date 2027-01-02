@@ -351,20 +351,19 @@ impl Service {
             c.desktop.local_only = true
         }
         desktop::validate(&c.desktop, &c.provider, &c.api_base_url)?;
+        if c.provider == Provider::Mcp {
+            let approved = c.recipe.mcp_destination_approved(&c.api_base_url);
+            if c.api_base_url.starts_with("stdio:") && (!self.stdio || !approved) {
+                return Err("请重新确认 MCP 启动参数和凭据来源".into());
+            }
+            if !approved {
+                return Err("请在翻译服务中确认 MCP 服务器".into());
+            }
+        }
         if self.version.is_some() {
             aura_runtime::secrets::hydrate_api_key(c)?;
         }
-        if c.provider == Provider::Mcp
-            && c.api_base_url.starts_with("stdio:")
-            && (!self.stdio
-                || !c
-                    .recipe
-                    .stdio_approval
-                    .as_ref()
-                    .is_some_and(|a| a.matches(c)))
-        {
-            return Err("请重新确认 MCP 启动参数和凭据来源".into());
-        }
+        // Readiness checks the credential source against the hydrated key.
         if !aura_runtime::readiness::is_translation_ready(c) {
             return Err(aura_runtime::readiness::build_runtime_status(c).summary);
         }

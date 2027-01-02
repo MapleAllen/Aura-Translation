@@ -198,6 +198,68 @@ fn inactive_setup_from_overview_does_not_activate_an_unapproved_target() {
 }
 
 #[test]
+fn inactive_stdio_requires_the_saved_execution_binding_before_activation() {
+    use aura_runtime::{
+        desktop::StdioApproval,
+        profiles::{TranslationProfile, TranslationProfilesStore},
+    };
+    for stale in [false, true] {
+        let active = config();
+        active.save().unwrap();
+        let mut other = AppConfig {
+            provider: Provider::Mcp,
+            api_base_url: "stdio:fixture.exe".into(),
+            model: "translate".into(),
+            ..Default::default()
+        };
+        other.recipe.approved = other.api_base_url.clone();
+        if stale {
+            other.recipe.stdio_approval = Some(StdioApproval::confirmed(&other));
+            other.recipe.args.push("--changed".into());
+        }
+        let mut profiles = TranslationProfilesStore::default();
+        profiles.profiles.push(TranslationProfile::from_config(
+            "default", "Active", &active,
+        ));
+        profiles
+            .profiles
+            .push(TranslationProfile::from_config("old", "Other", &other));
+        profiles.sync_active_profile_from_config(&active).unwrap();
+
+        let mut s = Session::restart();
+        s.ui.click("profile");
+        s.ui.click("choice-1");
+        assert!(s.ui.find("confirm").is_none(), "expected service setup");
+        s.apply();
+        assert!(s.ui.find("service-form").is_some());
+        s.ui.click("connection-back");
+        assert!(s.ui.find("activate").is_none());
+        assert!(s.link.book.apply(Change::Activate("old".into())).is_err());
+        assert_eq!(Book::management().unwrap().values().0, active);
+
+        s.ui.click("profile-setup");
+        s.apply();
+        s.ui.click("connection-save");
+        s.ui.click("confirm");
+        s.apply();
+        assert_eq!(s.service.config, active);
+        s.ui.click("activate");
+        s.ui.click("confirm");
+        s.apply();
+        let (saved, _, _) = Book::management().unwrap().values();
+        assert_eq!(saved.active_profile_id, "old");
+        assert!(
+            saved
+                .recipe
+                .stdio_approval
+                .as_ref()
+                .unwrap()
+                .matches(&saved)
+        );
+    }
+}
+
+#[test]
 fn inactive_sample_uses_only_the_reviewed_key_and_response_mode() {
     use aura_runtime::config::ApiKeyStorage;
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();

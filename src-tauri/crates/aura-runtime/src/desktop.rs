@@ -145,6 +145,24 @@ pub struct Recipe {
     pub stdio_approval: Option<StdioApproval>,
 }
 
+impl Recipe {
+    /// Rune can check the saved destination before accessing any credential.
+    /// A legacy address-only approval cannot authorize a subprocess. Once a
+    /// key is loaded, `validate_service` also verifies its approved source.
+    pub fn mcp_destination_approved(&self, endpoint: &str) -> bool {
+        if endpoint.is_empty() || self.approved != endpoint {
+            return false;
+        }
+        if endpoint.starts_with("stdio:") {
+            self.stdio_approval
+                .as_ref()
+                .is_some_and(|a| a.matches_command(endpoint, self))
+        } else {
+            self.stdio_approval.is_none()
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct StdioApproval {
     command: String,
@@ -164,12 +182,13 @@ impl StdioApproval {
         }
     }
 
+    fn matches_command(&self, endpoint: &str, recipe: &Recipe) -> bool {
+        self.command == endpoint && self.args == recipe.args && self.env_name == recipe.env_name
+    }
+
     pub fn matches(&self, config: &AppConfig) -> bool {
         let has_key = !config.api_key.trim().is_empty();
-        self.command == config.api_base_url
-            && self.args == config.recipe.args
-            && self.env_name == config.recipe.env_name
-            && self.use_api_key == has_key
+        self.matches_command(&config.api_base_url, &config.recipe) && self.use_api_key == has_key
     }
 }
 
