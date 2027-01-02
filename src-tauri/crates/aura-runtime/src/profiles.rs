@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_PROFILE_ID: &str = "default";
+pub(crate) const FILE: &str = "profiles.json";
 const DEFAULT_PROFILE_NAME: &str = "Default";
 
 pub(crate) fn deserialize_profile_id<'de, D: serde::Deserializer<'de>>(
@@ -283,7 +284,7 @@ impl TranslationProfilesStore {
 }
 
 pub(crate) fn profiles_path() -> PathBuf {
-    crate::config::settings_dir().join("profiles.json")
+    crate::config::settings_dir().join(FILE)
 }
 
 pub fn next_profile_id() -> String {
@@ -297,6 +298,58 @@ pub fn next_profile_id() -> String {
 }
 
 impl TranslationProfilesStore {
+    /// Replace the reviewed service of one existing, inactive profile. Never
+    /// stage the active credential or write config.json (including setup and
+    /// global proxy settings). Roll the selected key back if publication fails.
+    #[cfg(feature = "standalone")]
+    pub fn persist_inactive_service(
+        &mut self,
+        old: &AppConfig,
+        draft: &mut AppConfig,
+        expected: crate::scope::SettingsVersion,
+    ) -> Result<Option<&'static str>, String> {
+        use crate::{config::write_json_checked, secrets};
+        const CHANGED: &str = "记录或配置已变更，请取消后重试。";
+        let id = &old.active_profile_id;
+        if crate::scope::host_managed()
+            || id == &self.active_profile_id
+            || id != &draft.active_profile_id
+            || old.desktop != draft.desktop
+            || !expected.initialized()
+            || !expected.current()
+        {
+            return Err(CHANGED.into());
+        }
+        let index = self
+            .profiles
+            .iter()
+            .position(|p| &p.id == id)
+            .ok_or(CHANGED)?;
+        let name = &self.profiles[index].name;
+        if self.profiles[index] != TranslationProfile::from_config(id, name, old) {
+            return Err(CHANGED.into());
+        }
+        let mut next = self.snapshot();
+        let changes = secrets::PendingKeys::stage(draft, Some(old), std::iter::empty())?;
+        next.profiles[index] = TranslationProfile::from_config(id, name, draft);
+        let saved = write_json_checked(&profiles_path(), &next, || {
+            // Recheck after each Windows sharing delay. Do not recreate a
+            // missing store or overwrite an edit with the same byte length.
+            let (current, issues) = Self::load_with_issues();
+            if !issues.is_empty() || current != *self || !expected.current() {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            Ok(())
+        });
+        if let Err(error) = saved {
+            changes.rollback(true)?;
+            return Err(error);
+        }
+        *self = next;
+        secrets::remove_replaced_system_key(draft, old);
+        Ok(changes.commit())
+    }
+
     fn save(&self) -> Result<(), String> {
         self.save_to_path(&profiles_path())
     }

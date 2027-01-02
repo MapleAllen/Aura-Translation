@@ -15,6 +15,8 @@ pub(super) enum Source {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Next {
     Stay,
+    #[cfg(feature = "standalone")]
+    InspectService(usize),
     Browse(usize),
     Page(Page),
     New,
@@ -209,7 +211,14 @@ impl Center {
         #[cfg(feature = "standalone")]
         if self.connection.take().is_some() && next == Next::Stay {
             self.notice = None;
-            tx.focus("service", tx.focus_visible());
+            tx.focus(
+                if self.page == Page::Profiles {
+                    "profile-service"
+                } else {
+                    "service"
+                },
+                tx.focus_visible(),
+            );
             tx.instant();
             return;
         }
@@ -261,6 +270,8 @@ impl Center {
             }
             Next::Close => tx.close_window(),
             Next::Quit => self.quit(),
+            #[cfg(feature = "standalone")]
+            Next::InspectService(_) => unreachable!("service inspection has its own reply"),
             Next::Apps(_) | Next::History(_) | Next::Setting(_) => {
                 unreachable!("management actions have no profile draft")
             }
@@ -289,6 +300,12 @@ impl Center {
         }
         if self.managed && index == self.state.active {
             return;
+        }
+        #[cfg(feature = "standalone")]
+        if self.managed && self.entries[index].needs_approval {
+            self.page = Page::Profiles;
+            self.load_entry(index);
+            return self.open_connection(tx);
         }
         if self.persistent() && (!self.managed || self.entries[index].changes_service) {
             self.load_entry(index);
@@ -327,8 +344,8 @@ impl Center {
             );
             return;
         }
-        if (self.draft.origin == Origin::New || fields.terms != self.draft_base().fields.terms)
-            && let Some((_, issue)) = store::term_issue(&fields.terms)
+        if let Some(issue) =
+            fields.glossary_issue(self.draft.origin, &self.draft_base().fields.terms)
         {
             self.glossary = true;
             self.notice = Some((issue, true));

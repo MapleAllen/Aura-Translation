@@ -34,6 +34,7 @@ fn tray_does_not_retain_the_persistent_history_after_startup_or_replay() {
         RuntimeScope::NativeDev,
         Runtime::isolated().unwrap(),
     )
+    .unwrap()
     .unwrap();
     assert!(service.history.is_none());
     let (send, rx) = std::sync::mpsc::channel();
@@ -63,6 +64,29 @@ fn tray_does_not_retain_the_persistent_history_after_startup_or_replay() {
         TranslationHistoryStore::load_with_issues().0.list().len(),
         1
     );
+}
+
+#[test]
+fn stdio_execution_requires_both_the_reviewed_command_and_credential_source() {
+    let mut c = AppConfig {
+        provider: Provider::Mcp,
+        api_base_url: "stdio:fixture.exe".into(),
+        model: "translate".into(),
+        ..Default::default()
+    };
+    c.recipe.approved = c.api_base_url.clone();
+    c.recipe.env_name = "TEST_KEY".into();
+    let mut service = isolated(c.clone());
+    service.remote = true;
+    service.stdio = true;
+    assert!(service.authorize(&mut c).is_err());
+    c.recipe.stdio_approval = Some(desktop::StdioApproval::confirmed(&c));
+    service.authorize(&mut c).unwrap();
+    c.api_key = "synthetic".into();
+    assert!(service.authorize(&mut c).is_err());
+    c.api_key.clear();
+    c.recipe.env_name = "OTHER_KEY".into();
+    assert!(service.authorize(&mut c).is_err());
 }
 
 #[test]

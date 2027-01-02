@@ -1,4 +1,5 @@
 //! Session-local locks are held until the desktop worker has stopped.
+use aura_runtime::diagnostics::Code;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use windows::{
     Win32::{
@@ -14,7 +15,7 @@ pub(super) struct Instance {
     _shared_profile: OwnedHandle,
 }
 
-fn try_lock(name: &str) -> Result<Option<OwnedHandle>, String> {
+fn try_lock(name: &str) -> Result<Option<OwnedHandle>, Code> {
     // Tests exercise the same kernel objects without touching a running app.
     #[cfg(test)]
     let name = format!("{name}.test-{}", std::process::id());
@@ -22,7 +23,7 @@ fn try_lock(name: &str) -> Result<Option<OwnedHandle>, String> {
     // SAFETY: the name lives through CreateMutexW. Each successful call returns
     // one owned handle, including when opening an existing mutex.
     unsafe {
-        let handle = CreateMutexW(None, false, &name).map_err(|_| "Cannot create instance lock")?;
+        let handle = CreateMutexW(None, false, &name).map_err(|_| Code::Instance)?;
         let exists = GetLastError() == ERROR_ALREADY_EXISTS;
         let lock = OwnedHandle::from_raw_handle(handle.0);
         Ok((!exists).then_some(lock))
@@ -30,7 +31,7 @@ fn try_lock(name: &str) -> Result<Option<OwnedHandle>, String> {
 }
 
 impl Instance {
-    pub(super) fn claim() -> Result<Option<Self>, String> {
+    pub(super) fn claim() -> Result<Option<Self>, Code> {
         let name = if cfg!(feature = "dsh-package") {
             r"Local\aura-translation-dsh-rune"
         } else if cfg!(feature = "standalone-package") {
@@ -49,8 +50,7 @@ impl Instance {
         Ok(Some(Self {
             _product: product,
             #[cfg(feature = "standalone-package")]
-            _shared_profile: try_lock("com.aura.translation-sim")?
-                .ok_or("Exit the previous version of Aura Translation before starting Rune.")?,
+            _shared_profile: try_lock("com.aura.translation-sim")?.ok_or(Code::Instance)?,
         }))
     }
 }

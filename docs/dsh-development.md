@@ -58,5 +58,5 @@ node scripts/dsh/market.mjs artifacts/dsh/split-local
 
 - `node --test scripts/dsh/*.test.mjs` 覆盖私有协议、并发、取消、脱敏、包完整性及本地模拟分发。`native/` 内执行 `cargo test --locked -p aura-desktop --no-default-features --features dsh-package --target x86_64-pc-windows-msvc` 可运行原生回归。
 - 在仓库根目录将 `ELECTRON_RUN_AS_NODE` 临时设为 `1`，使用已安装的 `DeepSeek Harness.exe` 运行 `--expose-internals scripts/dsh/check-runtime.mjs <local-... 目录> --install`。该检查使用宿主自带的市场校验器、Session、流组装器和模拟模型。可选的 `--install` 仅将市场目标安装到开发包旁新建的隔离 profile。完成后恢复原环境变量。
-- 在 `--install` 后追加 `--smoke` 可检查随包 Rune 组件的启停。要检查拆分包，请改用 `artifacts/dsh/split-local`，脚本还会报告三个归档的请求字节。仅限没有该预览版用户数据的 Windows 测试环境。测试在 Windows 已知的 Roaming 和 Local 目录独占创建 `aura-translation-dsh-rune`，任一路径已存在即停止。测试期间不要操作窗口。验证启动、首窗就绪、空闲时零模型请求、未加载 WebView2、停用后正常退出，再清理本次新建的默认配置和空目录。
+- 在 `--install` 后追加 `--smoke` 可检查随包 Rune 组件的启停。要检查拆分包，请改用 `artifacts/dsh/split-local`，脚本还会报告三个归档的请求字节。仅限没有该预览版用户数据的 Windows 测试环境。测试在 Windows 已知的 Roaming 和 Local 目录独占创建 `aura-translation-dsh-rune`，任一路径已存在即停止。测试期间不要操作窗口。验证启动、首窗就绪、空闲时零模型请求、未加载 WebView2、停用后正常退出，再清理本次新建的默认配置、仅含一次 `STARTED` 事件的日志和空目录。其他日志或文件会使清理停止。
 - 双架构程序由项目的 [DSH 工作流](https://github.com/MapleAllen/Aura-Translation/actions/workflows/dsh.yml) 从主分支构建。未签名预览包独立于 Windows 安装包和更新通道。参见[发布手册](dsh-distribution.md)。

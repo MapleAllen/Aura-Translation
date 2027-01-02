@@ -189,6 +189,14 @@ fn bypassed(url: &Url, pattern: &str) -> bool {
 }
 
 impl Route {
+    /// Only an external system-proxy route can change without a config
+    /// revision. Before each send we still resolve and compare the whole route.
+    pub(crate) fn watches_system(&self, config: &crate::AppConfig) -> bool {
+        cfg!(windows)
+            && matches!(config.desktop.proxy, ProxySettings::System)
+            && !matches!(self, Self::Direct)
+    }
+
     pub(crate) fn for_service(config: &crate::AppConfig) -> Result<Self, String> {
         let direct = config.desktop.local_only
             || crate::scope::host_managed()
@@ -289,24 +297,46 @@ impl Route {
 pub(crate) struct Clients(Mutex<Option<(Route, Duration, Client)>>);
 impl Clients {
     pub(crate) fn for_service(&self, config: &crate::AppConfig) -> Result<Client, String> {
+        self.routed(config).map(|(client, _)| client)
+    }
+
+    // Return the route used to construct this exact client. A second lookup
+    // could observe another system proxy between validation and dispatch.
+    pub(crate) fn routed(&self, config: &crate::AppConfig) -> Result<(Client, Route), String> {
         let route = Route::for_service(config)
             .inspect_err(|_| diagnostics::record(diagnostics::Code::NetworkProxy))?;
         let timeout = Duration::from_secs(desktop::timeout(&config.recipe));
         let mut pool = self.0.lock().unwrap();
         if let Some((previous, bound, client)) = pool.as_ref() {
             if *previous == route && *bound == timeout {
-                return Ok(client.clone());
+                return Ok((client.clone(), route));
             }
         }
         let client = route.client(timeout)?;
-        *pool = Some((route, timeout, client.clone()));
-        Ok(client)
+        *pool = Some((route.clone(), timeout, client.clone()));
+        Ok((client, route))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_an_external_system_route_needs_registry_refresh() {
+        let mut c = crate::AppConfig::default();
+        assert_eq!(Route::Automatic.watches_system(&c), cfg!(windows));
+        assert!(Route::for_service(&crate::AppConfig {
+            api_base_url: "http://127.0.0.1:9000".into(),
+            ..c.clone()
+        })
+        .is_ok_and(|route| !route.watches_system(&c)));
+        c.desktop.proxy = ProxySettings::Custom {
+            url: "http://127.0.0.1:9001".into(),
+        };
+        assert!(!Route::for_service(&c).unwrap().watches_system(&c));
+        c.desktop.proxy = ProxySettings::Direct;
+        assert!(!Route::for_service(&c).unwrap().watches_system(&c));
+    }
 
     #[cfg(windows)]
     #[test]
@@ -445,7 +475,10 @@ mod tests {
         let pool = Clients::default();
         let mut config = crate::AppConfig::default();
         config.desktop.proxy = ProxySettings::Custom { url: proxy.uri() };
-        let client = pool.for_service(&config).unwrap();
+        let (_, initial) = pool.routed(&config).unwrap();
+        let (client, reused) = pool.routed(&config).unwrap();
+        assert!(initial == reused);
+        assert!(reused.uses_proxy(&"http://aura.invalid/test".parse().unwrap()));
         assert_eq!(
             client
                 .get("http://aura.invalid/test")
@@ -457,7 +490,8 @@ mod tests {
         );
         config.desktop.local_only = true;
         config.api_base_url = local.uri();
-        let direct = pool.for_service(&config).unwrap();
+        let (direct, route) = pool.routed(&config).unwrap();
+        assert!(matches!(route, Route::Direct));
         assert_eq!(
             direct
                 .get(&config.api_base_url)

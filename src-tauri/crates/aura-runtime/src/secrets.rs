@@ -156,13 +156,21 @@ fn pending_path(account: &str) -> PathBuf {
 }
 
 pub fn credential_warning(config: &AppConfig) -> Option<&'static str> {
+    credential_pending(config)
+        .unwrap_or(true)
+        .then_some(BLOCKED)
+}
+
+/// Only a known interrupted transaction can be repaired by resubmitting the
+/// credential. An inaccessible marker is an error, not permission to replace.
+pub fn credential_pending(config: &AppConfig) -> Result<bool, &'static str> {
     if !config.provider.supports_key() || config.api_key_storage != ApiKeyStorage::System {
-        return None;
+        return Ok(false);
     }
     let account = config
         .provider
         .profile_secret_account_name(&config.active_profile_id);
-    pending(&account).unwrap_or(true).then_some(BLOCKED)
+    pending(&account)
 }
 
 fn pending(account: &str) -> Result<bool, &'static str> {
@@ -323,7 +331,34 @@ pub fn stage_api_key(
         config.api_key.clear();
         return Ok(None);
     }
-    if config.active_profile_id == old_config.active_profile_id {
+    // Unrelated writes (including deleting another profile) must not change
+    // an existing legacy key or turn it into an explicit plaintext fallback.
+    // A storage-only migration may also preserve a disabled stdio route; it
+    // cannot change its destination, approval, arguments or credential source.
+    let same_legacy = old_config.api_key_storage == ApiKeyStorage::LegacyPlaintext
+        && config
+            == &AppConfig {
+                api_key_storage: config.api_key_storage.clone(),
+                ..old_config.clone()
+            };
+    if same_legacy && config.api_key_storage == ApiKeyStorage::LegacyPlaintext {
+        return Ok(None);
+    }
+    // A pending stdio account can be repaired while execution is disabled.
+    // Preserve the saved binding verbatim, including an absent or stale
+    // approval. Dispatch still verifies the actual credential source.
+    let repair_stdio_key = config.provider == Provider::Mcp
+        && config.api_base_url.starts_with("stdio:")
+        && credential_pending(old_config)?
+        && config
+            == &AppConfig {
+                api_key: config.api_key.clone(),
+                ..old_config.clone()
+            };
+    if config.active_profile_id == old_config.active_profile_id
+        && !(same_legacy && config.api_key_storage == ApiKeyStorage::System)
+        && !repair_stdio_key
+    {
         check_destination(config, old_config)?;
     }
     config.api_key = config.api_key.trim().to_string();
@@ -729,6 +764,38 @@ mod tests {
         assert!(load_provider_api_key(&config.provider, Some("default"))
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn pending_stdio_repair_cannot_change_the_command_or_grant_approval() {
+        let old = AppConfig {
+            provider: Provider::Mcp,
+            api_base_url: "stdio:fixture".into(),
+            ..Default::default()
+        };
+        let mut draft = old.clone();
+        draft.api_key = "replacement".into();
+        assert!(stage_api_key(&mut draft, &old).is_err());
+
+        let account = old
+            .provider
+            .profile_secret_account_name(&old.active_profile_id);
+        drop(
+            PendingKey::stage(account, Some("interrupted"))
+                .unwrap()
+                .unwrap(),
+        );
+        let mut changed = draft.clone();
+        changed.recipe.args.push("--other".into());
+        assert!(stage_api_key(&mut changed, &old).is_err());
+        let mut moved = draft.clone();
+        moved.api_base_url = "stdio:other".into();
+        assert!(stage_api_key(&mut moved, &old).is_err());
+        assert!(credential_pending(&old).unwrap());
+        persist_api_key(&mut draft, &old).unwrap();
+        assert!(!credential_pending(&old).unwrap());
+        assert_eq!(draft.recipe, old.recipe);
+        assert!(crate::desktop::validate_service(&draft).is_err());
     }
 
     #[test]

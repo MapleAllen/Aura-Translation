@@ -53,6 +53,20 @@ pub enum Binding {
     Input,
 }
 
+impl Binding {
+    // Presets populate the menu only. Restored chords use the same parser and
+    // OS conflict checks as an edit via Shortcut::change.
+    pub fn saved(self, config: &AppConfig, permitted: bool) -> &str {
+        if !permitted {
+            return "";
+        }
+        match self {
+            Self::Selection => &config.hotkey,
+            Self::Input => &config.desktop.manual_hotkey,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Shortcut {
     binding: Binding,

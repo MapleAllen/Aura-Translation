@@ -149,6 +149,13 @@ fn title(s: &Center, p: &Style, trailing: f32) -> El {
 
 fn footer(s: &Center, p: &Style) -> El {
     if s.persistent() {
+        #[cfg(feature = "standalone")]
+        let legacy = s.entries[s.state.active]
+            .connection
+            .as_ref()
+            .is_some_and(connection::Config::legacy);
+        #[cfg(not(feature = "standalone"))]
+        let legacy = false;
         let note = if s.page == Page::Overview
             && let Some((msg, true)) = s.notice
         {
@@ -159,6 +166,8 @@ fn footer(s: &Center, p: &Style) -> El {
             ("快捷键冲突，请选择其他组合。", true)
         } else if s.host_error {
             ("请在 DeepSeek Harness 登录账号，并确认账号服务可用。", true)
+        } else if legacy {
+            ("检测到旧版明文密钥。请在概览 → 翻译服务中确认迁移。", true)
         } else if !s.managed {
             ("开发版 · 本机保存，未启动翻译或桌面监听。", false)
         } else if !s.listening {
@@ -247,6 +256,10 @@ pub(super) fn render(s: &Center, cx: &mut Cx<Center>) -> El {
     let p = Style::new(dark, cx.window_size());
     cx.caption_color(p.ink);
     let body = match s.page {
+        #[cfg(feature = "standalone")]
+        Page::Overview | Page::Profiles if let Some(form) = &s.connection => {
+            connection::body(s, form, &p)
+        }
         Page::Overview => overview::body(s, &p),
         Page::Profiles => pages::profiles(s, &p),
         Page::Apps => apps::body(s, &p),

@@ -15,7 +15,7 @@ use serde::Serialize;
 use std::time::Duration;
 use tokio::sync::oneshot;
 
-const ABANDONED_TRANSLATION: &str = "本次翻译已被取消或替换。";
+pub(crate) const ABANDONED_TRANSLATION: &str = "本次翻译已被取消或替换。";
 
 /// How long to wait for the TCP/TLS connection to a provider.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -51,8 +51,10 @@ impl Default for RetryConfig {
     }
 }
 
+pub(crate) type SendGuard<'a> = Option<&'a (dyn Fn() -> bool + Sync)>;
+
 struct TranslationRequest<'a> {
-    before_send: Option<&'a (dyn Fn() -> bool + Sync)>,
+    before_send: SendGuard<'a>,
     config: Option<&'a AppConfig>,
     text: &'a str,
     source_lang: &'a str,
@@ -103,8 +105,7 @@ impl crate::Runtime {
                 if let Some(message) = validate_trial_inputs(&c.provider, &c.api_key, &c.model) {
                     return Err(message.to_owned());
                 }
-                let route = crate::network::Route::for_service(c)?;
-                let client = pool.for_service(c)?;
+                let (client, route) = pool.routed(c)?;
                 let before_send = || {
                     allowed()
                         && (!intent.automatic || automatic_allowed(c, &intent.text))
@@ -131,20 +132,30 @@ impl crate::Runtime {
                     RetryConfig::default(),
                 );
                 tokio::pin!(stream);
-                let mut tick = tokio::time::interval(Duration::from_millis(50));
-                std::future::poll_fn(|cx| {
-                    let inspect = tick.poll_tick(cx).is_ready();
-                    if inspect {
-                        cx.waker().wake_by_ref()
-                    }
-                    if !allowed()
-                        || (inspect && crate::network::Route::for_service(c).as_ref() != Ok(&route))
-                    {
+                let mut guarded = std::future::poll_fn(|cx| {
+                    if !allowed() {
                         return std::task::Poll::Ready(Err(ABANDONED_TRANSLATION.into()));
                     }
                     std::future::Future::poll(stream.as_mut(), cx)
-                })
-                .await
+                });
+                // A silent provider still gets a 50 ms revocation check. The
+                // next select re-arms the timer without an extra self-wake or
+                // a burst of catch-up polls after suspension.
+                let period = Duration::from_millis(50);
+                let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let watch = route.watches_system(c);
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = tick.tick() => {
+                            if watch && crate::network::Route::for_service(c).as_ref() != Ok(&route) {
+                                return Err(ABANDONED_TRANSLATION.into());
+                            }
+                        }
+                        result = &mut guarded => return result,
+                    }
+                }
             };
             finish(work.await);
         })
@@ -276,6 +287,13 @@ async fn stream_translation<S: TranslationEventSink>(
     completion: &mut StreamCompletion,
 ) -> Result<(), StreamFailure> {
     crate::desktop::validate_language_pair(request.source_lang, request.target_lang)?;
+    // Check before handing off to the host or starting an MCP subprocess.
+    // MCP also checks each protocol message after asynchronous discovery.
+    if (request.provider == &Provider::Mcp || crate::scope::host_managed())
+        && request.before_send.is_some_and(|check| !check())
+    {
+        return Err(ABANDONED_TRANSLATION.to_owned().into());
+    }
     #[cfg(feature = "dsh")]
     if request.provider == &Provider::Host {
         let config = request.config.ok_or_else(|| String::from("缺少翻译方案"))?;
@@ -300,16 +318,16 @@ async fn stream_translation<S: TranslationEventSink>(
     #[cfg(feature = "standalone")]
     if request.provider == &Provider::Mcp {
         let config = request.config.ok_or_else(|| String::from("缺少工具配置"))?;
-        let msg = crate::mcp::translate(
-            client,
-            config,
-            request.text,
-            request.source_lang,
-            request.target_lang,
-            &prompt(&request),
-            |part| sink.emit_chunk(request_id, part.to_owned()),
-        )
-        .await?;
+        let session = crate::mcp::Session::open(client, config, request.before_send).await?;
+        let msg = session
+            .translate(
+                request.text,
+                request.source_lang,
+                request.target_lang,
+                &prompt(&request),
+                |part| sink.emit_chunk(request_id, part.to_owned()),
+            )
+            .await?;
         completion.translated_text = msg;
         return Ok(());
     }

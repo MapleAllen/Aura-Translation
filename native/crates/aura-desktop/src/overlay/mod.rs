@@ -137,7 +137,8 @@ impl Windows {
             }
             // Observation only. A paint acknowledgment never advances a stream.
             if reveal || crate::workload::active() {
-                bubble.after_presented(move |_, outcome, _| {
+                bubble.after_presented(move |_, outcome, tx| {
+                    tx.live_only();
                     if reveal && !outcome.is_presented() {
                         let _ = events.send(Event::DisplayFailed(id));
                     }

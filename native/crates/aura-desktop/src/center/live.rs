@@ -22,11 +22,15 @@ enum Operation {
         bool,
     ),
     #[cfg(feature = "standalone")]
+    InspectService(String),
+    #[cfg(feature = "standalone")]
     Check(Box<connection::Submission>, bool, CancelSignal, u64),
     Apply(Change),
     Replay(usize, bool, RegisteredTranslation, CancelSignal),
     Copy(String),
-    Closed,
+    Closed {
+        failed: bool,
+    },
     Quit,
 }
 impl Message {
@@ -38,6 +42,10 @@ impl Message {
         automatic: bool,
     ) -> Event {
         Self::event(Operation::Update(offer, signal, id, automatic))
+    }
+    #[cfg(feature = "standalone")]
+    pub(super) fn inspect_service(id: String) -> Event {
+        Self::event(Operation::InspectService(id))
     }
     #[cfg(feature = "standalone")]
     pub(super) fn check(
@@ -76,7 +84,7 @@ pub(crate) enum Effect {
     Copied,
     Settings,
     Appearance,
-    Closed,
+    Closed { failed: bool },
     Quit,
 }
 pub(crate) struct Link {
@@ -108,6 +116,7 @@ impl Link {
         state.local_session = !opts.remote && !state.settings.host;
         let center = build(state)
             .windowless()
+            .release_gpu_when_closed()
             .on_close(|s, _| {
                 #[cfg(feature = "standalone-package")]
                 s.update.cancel();
@@ -123,12 +132,12 @@ impl Link {
                 s.notice = None;
                 s.search = Default::default();
                 if let Source::Live(send) = &s.source {
-                    let _ = send.send(Message::event(Operation::Closed));
+                    let _ = send.send(Message::event(Operation::Closed { failed: false }));
                 }
             })
             .on_open_failed(|s, _, _| {
                 if let Source::Live(send) = &s.source {
-                    let _ = send.send(Message::event(Operation::Closed));
+                    let _ = send.send(Message::event(Operation::Closed { failed: true }));
                 }
             });
         let (window, _) = app.window(rune::WindowSpec::from_app("management", center));
@@ -230,10 +239,11 @@ impl Link {
     }
     fn apply(&mut self, service: &mut Service, change: Change) -> (store::Outcome, Effect) {
         #[cfg(feature = "standalone-package")]
-        let reset_updates = matches!(
-            change,
-            Change::Connection(_) | Change::Setting(Field::AutoUpdate, 0)
-        );
+        let reset_updates = matches!(change, Change::Setting(Field::AutoUpdate, 0))
+            || matches!(
+                &change,
+                Change::Connection(submission) if !submission.inactive && !submission.storage_only()
+            );
         let (result, effect) = match change {
             #[cfg(feature = "standalone-package")]
             Change::Setting(Field::Login, _) => (self.book.apply(change), Effect::None),
@@ -291,23 +301,34 @@ impl Link {
                 return Effect::None;
             }
             #[cfg(feature = "standalone")]
+            Operation::InspectService(id) => {
+                let result = self.book.inspect_service(&id);
+                self.window
+                    .update(move |s, tx| s.inspected_service(result, tx));
+                return Effect::None;
+            }
+            #[cfg(feature = "standalone")]
             Operation::Check(submission, sample, signal, id) => {
                 let window = self.window.clone();
-                let result = self
-                    .book
-                    .check_revision()
-                    .and_then(|_| submission.prepare(service.config.clone(), !sample))
-                    .and_then(|(draft, saved)| {
-                        service.check_connection(draft, saved, sample, signal, move |result| {
-                            window.update(move |s, _| s.checked(id, result));
-                        })
-                    });
+                let action = if sample {
+                    connection::Action::Sample
+                } else {
+                    connection::Action::Discover
+                };
+                let result =
+                    self.book
+                        .prepare_connection(*submission, action)
+                        .and_then(|(draft, saved)| {
+                            service.check_connection(draft, saved, sample, signal, move |result| {
+                                window.update(move |s, _| s.checked(id, result));
+                            })
+                        });
                 if let Err(msg) = result {
                     self.window.update(move |s, _| s.checked(id, Err(msg)));
                 }
                 return Effect::None;
             }
-            Operation::Closed => return Effect::Closed,
+            Operation::Closed { failed } => return Effect::Closed { failed },
             Operation::Quit => return Effect::Quit,
             Operation::Apply(Change::History(archive::Action::Leave)) => {
                 self.book.forget_history();
@@ -358,6 +379,7 @@ impl Link {
         if let Some((binding, key)) = shortcut
             && register(binding, key).is_err()
         {
+            aura_runtime::diagnostics::record(aura_runtime::diagnostics::Code::Hotkey);
             self.window
                 .update(|s, tx| s.saved(Err("快捷键冲突，请选择其他组合。"), tx));
             return Effect::None;

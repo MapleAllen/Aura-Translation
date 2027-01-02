@@ -123,10 +123,21 @@ impl Pending {
         profiles: &mut TranslationProfilesStore,
         history: &mut TranslationHistoryStore,
     ) -> Result<String, String> {
+        self.repair_checked(target, config, profiles, history, || true)
+    }
+
+    fn repair_checked(
+        &self,
+        target: Target,
+        config: &mut AppConfig,
+        profiles: &mut TranslationProfilesStore,
+        history: &mut TranslationHistoryStore,
+        unchanged: impl Fn() -> bool,
+    ) -> Result<String, String> {
         let mut pending = self.0.lock().unwrap();
         let expected = pending.get(&target).ok_or(CHANGED)?;
         let bytes = target.damaged_bytes().ok_or(CHANGED)?;
-        if &<[u8; 32]>::from(Sha256::digest(&bytes)) != expected {
+        if &<[u8; 32]>::from(Sha256::digest(&bytes)) != expected || !unchanged() {
             return Err(CHANGED.into());
         }
         let path = target.path();
@@ -140,6 +151,17 @@ impl Pending {
                     .or_else(|| profiles.profiles.first().cloned())
                 {
                     p.apply_to_config(&mut reset);
+                } else if !crate::scope::host_managed() {
+                    // Credential accounts omit the endpoint. Without a surviving
+                    // profile we cannot safely reuse any old ID, including the
+                    // pre-profile fallback for "default". Leave those keys intact.
+                    let mut id = [0; 16];
+                    getrandom::fill(&mut id).map_err(|_| FAILED)?;
+                    reset.active_profile_id = format!("profile-{:032x}", u128::from_le_bytes(id));
+                }
+                #[cfg(feature = "dsh")]
+                if crate::scope::host_managed() {
+                    crate::host::validate(&reset).map_err(|_| CHANGED)?;
                 }
                 let value = reset.stored_value().map_err(|_| FAILED)?;
                 next_config = Some(reset);
@@ -160,7 +182,7 @@ impl Pending {
         let name = backup(&path, &bytes).map_err(|_| FAILED)?;
         let mut changed = false;
         config::write_json_checked(&path, &replacement, || {
-            if target.damaged_bytes().as_deref() != Some(bytes.as_slice()) {
+            if !unchanged() || target.damaged_bytes().as_deref() != Some(bytes.as_slice()) {
                 changed = true;
                 return Err(io::ErrorKind::InvalidData.into());
             }
@@ -181,6 +203,110 @@ impl Pending {
     }
 }
 
+/// Startup-only recovery. Keep the healthy peer and the damaged bytes bound
+/// to the user's choice. Neither the UI nor the caller supplies a path or data.
+pub struct SettingsRepair {
+    pending: Pending,
+    config: AppConfig,
+    profiles: TranslationProfilesStore,
+    snapshot: SettingsSnapshot,
+}
+
+#[derive(PartialEq, Eq)]
+struct SettingsSnapshot {
+    config: [u8; 32],
+    profiles: Option<[u8; 32]>,
+}
+
+impl SettingsSnapshot {
+    fn capture() -> Option<Self> {
+        fn fingerprint(target: Target) -> io::Result<Option<[u8; 32]>> {
+            let path = target.path();
+            crate::scope::check(&path).map_err(io::Error::other)?;
+            match fs::read(path) {
+                Ok(bytes) => Ok(Some(Sha256::digest(bytes).into())),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        }
+        Some(Self {
+            config: fingerprint(Target::Config).ok()??,
+            profiles: fingerprint(Target::Profiles).ok()?,
+        })
+    }
+}
+
+impl SettingsRepair {
+    pub fn inspect() -> Option<Self> {
+        let snapshot = SettingsSnapshot::capture()?;
+        // Never create config.json, seed profiles, load credentials or touch
+        // history while deciding whether recovery is available.
+        let mut issues = crate::StartupLoadIssues::default();
+        let config = match config::read_json::<AppConfig>(&Target::Config.path()) {
+            Ok(c) => c?,
+            Err(e) => {
+                issues.config.push(e);
+                AppConfig::recovery_defaults()
+            }
+        };
+        let (profiles, errors) = TranslationProfilesStore::load_with_issues();
+        issues.profiles = errors;
+        if !profiles.profiles.is_empty() {
+            // Guessing the first profile would silently select a destination
+            // and leave the store's active ID inconsistent on the next launch.
+            let _active = profiles.find(&profiles.active_profile_id)?;
+            #[cfg(feature = "dsh")]
+            if crate::scope::host_managed() {
+                let mut candidate = AppConfig::recovery_defaults();
+                _active.apply_to_config(&mut candidate);
+                crate::host::validate(&candidate).ok()?;
+            }
+        }
+        let pending = Pending::startup(&issues);
+        let damaged =
+            usize::from(!issues.config.is_empty()) + usize::from(!issues.profiles.is_empty());
+        if damaged == 0
+            || pending.files().len() != damaged
+            || SettingsSnapshot::capture()? != snapshot
+        {
+            return None;
+        }
+        Some(Self {
+            pending,
+            config,
+            profiles,
+            snapshot,
+        })
+    }
+
+    pub fn next_file(&self) -> Option<Target> {
+        self.pending.files().first().copied()
+    }
+
+    pub fn repair(&mut self, target: Target) -> Result<String, String> {
+        if self.next_file() != Some(target) {
+            return Err(CHANGED.into());
+        }
+        // Bind both files by content on every replacement retry, even if an
+        // external editor preserves timestamps and length.
+        let name = self.pending.repair_checked(
+            target,
+            &mut self.config,
+            &mut self.profiles,
+            &mut TranslationHistoryStore::in_memory(),
+            || SettingsSnapshot::capture().as_ref() == Some(&self.snapshot),
+        )?;
+        if self.next_file().is_some() {
+            // If both were damaged, only our just-written config may be used
+            // to reseed profiles after the second, independent confirmation.
+            let bytes =
+                serde_json::to_vec_pretty(&self.config.stored_value()?).map_err(|_| FAILED)?;
+            self.snapshot.config = Sha256::digest(bytes).into();
+        }
+        Ok(name)
+    }
+}
+
 fn backup(path: &Path, bytes: &[u8]) -> io::Result<String> {
     let timestamp = crate::desktop::now();
     for sequence in 0..100 {
@@ -189,6 +315,7 @@ fn backup(path: &Path, bytes: &[u8]) -> io::Result<String> {
             path.file_name().unwrap().to_string_lossy()
         );
         let dst = path.with_file_name(&name);
+        crate::scope::check(&dst).map_err(io::Error::other)?;
         let mut options = fs::OpenOptions::new();
         options.create_new(true).read(true).write(true);
         #[cfg(unix)]
@@ -233,6 +360,106 @@ mod tests {
     use crate::profiles::TranslationProfile;
     use std::fs;
     const BROKEN: &[u8] = b"{\"api_key\":\"sensitive-test-only\",\xff";
+
+    #[test]
+    fn startup_repair_is_read_only_until_each_file_is_approved() {
+        let config = Target::Config.path();
+        let profiles = Target::Profiles.path();
+        assert!(SettingsRepair::inspect().is_none());
+        assert!(!config.exists());
+        fs::write(&config, BROKEN).unwrap();
+        fs::write(&profiles, b"[").unwrap();
+        let mut repair = SettingsRepair::inspect().unwrap();
+        assert_eq!(repair.next_file(), Some(Target::Config));
+        assert!(repair.repair(Target::Profiles).is_err());
+        assert_eq!(fs::read(&config).unwrap(), BROKEN);
+        let backup = repair.repair(Target::Config).unwrap();
+        assert_eq!(fs::read(config.with_file_name(backup)).unwrap(), BROKEN);
+        assert_eq!(fs::read(&profiles).unwrap(), b"[");
+        assert!(repair.repair(Target::Config).is_err());
+        assert_eq!(repair.next_file(), Some(Target::Profiles));
+        let backup = repair.repair(Target::Profiles).unwrap();
+        assert_eq!(fs::read(profiles.with_file_name(backup)).unwrap(), b"[");
+        assert_eq!(repair.next_file(), None);
+        assert!(SettingsRepair::inspect().is_none());
+        let (c, errors) = AppConfig::load_with_issues();
+        assert!(errors.is_empty());
+        assert!(c.desktop.local_only && !c.desktop.records(false));
+        assert!(!c.aura_mode_enabled && c.desktop.selection == "off" && !c.setup_completed);
+        assert!(!Target::History.path().exists());
+    }
+
+    #[test]
+    fn startup_repair_without_a_route_never_reuses_the_previous_default_key() {
+        use crate::secrets;
+
+        let mut previous = AppConfig {
+            api_base_url: "https://previous.invalid/v1".into(),
+            ..Default::default()
+        };
+        let mut keyed = previous.clone();
+        keyed.api_key = "synthetic-previous".into();
+        let change = secrets::stage_api_key(&mut keyed, &previous)
+            .unwrap()
+            .unwrap();
+        assert!(change.commit().is_none());
+
+        for broken_profiles in [false, true] {
+            fs::write(Target::Config.path(), BROKEN).unwrap();
+            if broken_profiles {
+                fs::write(Target::Profiles.path(), BROKEN).unwrap();
+            }
+            let mut repair = SettingsRepair::inspect().unwrap();
+            repair.repair(Target::Config).unwrap();
+            if broken_profiles {
+                repair.repair(Target::Profiles).unwrap();
+            }
+            let (mut reset, issues) = AppConfig::load_with_issues();
+            assert!(issues.is_empty() && reset.desktop.local_only);
+            assert_eq!(reset.api_base_url, previous.provider.default_base_url());
+            reset.desktop.local_only = false;
+            secrets::hydrate_api_key(&mut reset).unwrap();
+            assert!(reset.api_key.is_empty());
+            assert_ne!(reset.active_profile_id, previous.active_profile_id);
+            if broken_profiles {
+                let (profiles, issues) = TranslationProfilesStore::load_with_issues();
+                assert!(issues.is_empty());
+                assert_eq!(profiles, TranslationProfilesStore::seeded(&reset));
+            }
+        }
+        secrets::hydrate_api_key(&mut previous).unwrap();
+        assert_eq!(previous.api_key, keyed.api_key);
+    }
+
+    #[test]
+    fn startup_repair_cannot_guess_an_active_profile_from_an_inconsistent_peer() {
+        fs::write(Target::Config.path(), BROKEN).unwrap();
+        let mut profiles = TranslationProfilesStore::seeded(&AppConfig::default());
+        profiles.active_profile_id = "missing".into();
+        fs::write(
+            Target::Profiles.path(),
+            serde_json::to_vec(&profiles).unwrap(),
+        )
+        .unwrap();
+        assert!(SettingsRepair::inspect().is_none());
+        assert_eq!(fs::read(Target::Config.path()).unwrap(), BROKEN);
+    }
+
+    #[test]
+    fn startup_repair_refuses_a_changed_peer_or_newer_format() {
+        let config = Target::Config.path();
+        let profiles = Target::Profiles.path();
+        fs::write(&profiles, b"{").unwrap();
+        fs::write(&config, br#"{"desktop":{"version":99}}"#).unwrap();
+        assert!(SettingsRepair::inspect().is_none());
+        fs::write(&config, br#"{"model":"A"}"#).unwrap();
+        let mut pending = SettingsRepair::inspect().unwrap();
+        assert_eq!(pending.next_file(), Some(Target::Profiles));
+        fs::write(&config, br#"{"model":"B"}"#).unwrap();
+        assert_eq!(pending.repair(Target::Profiles).unwrap_err(), CHANGED);
+        assert_eq!(fs::read(&profiles).unwrap(), b"{");
+        assert_eq!(fs::read_dir(config.parent().unwrap()).unwrap().count(), 2);
+    }
 
     #[derive(Default)]
     struct Session {

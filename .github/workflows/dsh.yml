@@ -10,6 +10,7 @@ on:
       - 'packages/**'
       - 'plugins/dsh-aura-translation/**'
       - 'scripts/dsh/**'
+      - 'scripts/test-shortcuts.ps1'
       - 'scripts/assert-windows-binary.ps1'
       - 'scripts/check-trial-bundle.mjs'
       - 'scripts/version.mjs'
@@ -50,7 +51,7 @@ jobs:
       - run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
       - name: Check Rune companion development and release features
         run: ./native/scripts/check.ps1 -Product DSH
-      - name: Exercise a first launch and SDK shutdown before merge
+      - name: Check first launch, recovery, restored shortcuts and SDK shutdown
         if: github.event_name == 'pull_request'
         env:
           AURA_DISPOSABLE_RUNNER: ${{ runner.environment }}

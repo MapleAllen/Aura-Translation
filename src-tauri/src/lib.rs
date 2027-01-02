@@ -30,6 +30,7 @@ mod i18n;
 pub use aura_runtime::interaction;
 #[cfg(target_os = "linux")]
 mod linux_desktop;
+#[cfg(any(windows, feature = "guest-trial", test))]
 mod network;
 use aura_runtime::profiles;
 mod readiness;
@@ -55,7 +56,7 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tauri::{
     menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    tray::TrayIconBuilder,
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, State,
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
@@ -3213,7 +3214,7 @@ fn build_tray(app: &AppHandle) -> Result<(), String> {
         .ok_or_else(|| "Default window icon is missing.".to_string())?;
     let tooltip = readiness::build_runtime_status(&current_config(app)).summary;
 
-    let _tray = TrayIconBuilder::with_id(TRAY_ID)
+    let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .menu(&menu)
         .tooltip(tooltip)
@@ -3313,23 +3314,23 @@ fn build_tray(app: &AppHandle) -> Result<(), String> {
                 });
             }
             _ => {}
-        })
-        .on_tray_icon_event(move |tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                #[cfg(target_os = "windows")]
-                {
-                    let app = tray.app_handle().clone();
-                    tauri::async_runtime::spawn(async move {
-                        show_settings_window(app).await;
-                    });
-                }
-            }
-        })
+        });
+    #[cfg(windows)]
+    let tray = tray.on_tray_icon_event(move |tray, event| {
+        use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+        if let TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } = event
+        {
+            let app = tray.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                show_settings_window(app).await;
+            });
+        }
+    });
+    let _tray = tray
         .build(app)
         .map_err(|e| format!("Failed to build tray icon: {}", e))?;
 

@@ -64,10 +64,25 @@ pub(super) struct Item {
     pub file: String,
     pub rule: Rule,
     pub enabled: bool,
+    inherited: Option<Box<Rule>>,
 }
 impl Item {
     pub fn custom(&self) -> bool {
         customized(&self.rule)
+    }
+    // Only removal of the entire entry exposes a different Windows rule.
+    // Clearing one field on a surviving entry still follows global defaults.
+    pub fn inherited_after(&self, edit: Edit) -> Option<&Rule> {
+        let inherited = self.inherited.as_deref()?;
+        let mut rule = self.rule.clone();
+        match edit {
+            Edit::Permission(_, None) => rule.enabled = None,
+            Edit::Trigger(_, 0) => rule.trigger.clear(),
+            Edit::Profile(_, None) => rule.profile.clear(),
+            Edit::Reset(_) => return Some(inherited),
+            _ => return None,
+        }
+        (!customized(&rule)).then_some(inherited)
     }
 }
 fn customized(rule: &Rule) -> bool {
@@ -202,22 +217,26 @@ impl Catalog {
         }
     }
     pub fn summary(&self, prefs: &Preferences, clipboard: bool) -> Summary {
+        let inherited = windows_apps::inherited_rules(&prefs.rules);
+        let redacted = |r: &Rule| Rule {
+            name: String::new(),
+            enabled: r.enabled,
+            trigger: r.trigger.clone(),
+            profile: r.profile.clone(),
+        };
         let items = self
             .targets
             .iter()
-            .map(|target| {
-                let mut rule = prefs.rule(&target.id).cloned().unwrap_or_default();
-                rule.name.clear();
-                Item {
-                    name: target.display.clone(),
-                    file: Path::new(&target.id)
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                    enabled: prefs.app_enabled(&target.id),
-                    rule,
-                }
+            .map(|target| Item {
+                name: target.display.clone(),
+                file: Path::new(&target.id)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                enabled: prefs.app_enabled(&target.id),
+                rule: prefs.rule(&target.id).map(redacted).unwrap_or_default(),
+                inherited: inherited.get(&target.id).map(|r| Box::new(redacted(r))),
             })
             .collect();
         Summary {

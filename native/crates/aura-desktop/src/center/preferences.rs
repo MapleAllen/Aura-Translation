@@ -59,6 +59,10 @@ pub(super) struct Settings {
     paused_until: u64,
 }
 impl Settings {
+    pub fn trigger<'a>(&'a self, rule: &'a str) -> &'a str {
+        aura_runtime::desktop::resolve_trigger(&self.selection, rule)
+    }
+
     pub fn records(&self) -> bool {
         matches!(self.scope.as_str(), "manual" | "all")
     }

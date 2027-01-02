@@ -108,20 +108,25 @@ impl Preferences {
                 .unwrap_or(self.default_on)
     }
     pub fn trigger(&self, id: &str) -> &str {
-        // An application may refine an explicitly enabled selection trigger. A missing,
-        // disabled or unrecognised global setting never grants permission to read.
-        let enabled = |trigger: &str| matches!(trigger, "instant" | "icon" | "modifier");
-        if !enabled(&self.selection) || !self.allows(id) {
+        if !self.allows(id) {
             return "off";
         }
-        match self.rule(id).map(|r| r.trigger.as_str()) {
-            None | Some("") => &self.selection,
-            Some(trigger) if enabled(trigger) => trigger,
-            _ => "off",
-        }
+        resolve_trigger(&self.selection, self.rule(id).map_or("", |r| &r.trigger))
     }
     pub fn records(&self, automatic: bool) -> bool {
         self.history == "all" || (!automatic && self.history == "manual")
+    }
+}
+
+/// Resolve persisted selection rules for dispatch and for consent previews.
+/// A per-application rule cannot enable a globally disabled selection trigger.
+pub fn resolve_trigger<'a>(global: &'a str, rule: &'a str) -> &'a str {
+    let enabled = |trigger: &str| matches!(trigger, "instant" | "icon" | "modifier");
+    match rule {
+        _ if !enabled(global) => "off",
+        "" => global,
+        trigger if enabled(trigger) => trigger,
+        _ => "off",
     }
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -138,6 +143,24 @@ pub struct Recipe {
     pub approved: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stdio_approval: Option<StdioApproval>,
+}
+
+impl Recipe {
+    /// Rune can check the saved destination before accessing any credential.
+    /// A legacy address-only approval cannot authorize a subprocess. Once a
+    /// key is loaded, `validate_service` also verifies its approved source.
+    pub fn mcp_destination_approved(&self, endpoint: &str) -> bool {
+        if endpoint.is_empty() || self.approved != endpoint {
+            return false;
+        }
+        if endpoint.starts_with("stdio:") {
+            self.stdio_approval
+                .as_ref()
+                .is_some_and(|a| a.matches_command(endpoint, self))
+        } else {
+            self.stdio_approval.is_none()
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -159,12 +182,13 @@ impl StdioApproval {
         }
     }
 
+    fn matches_command(&self, endpoint: &str, recipe: &Recipe) -> bool {
+        self.command == endpoint && self.args == recipe.args && self.env_name == recipe.env_name
+    }
+
     pub fn matches(&self, config: &AppConfig) -> bool {
         let has_key = !config.api_key.trim().is_empty();
-        self.command == config.api_base_url
-            && self.args == config.recipe.args
-            && self.env_name == config.recipe.env_name
-            && self.use_api_key == has_key
+        self.matches_command(&config.api_base_url, &config.recipe) && self.use_api_key == has_key
     }
 }
 
@@ -252,6 +276,18 @@ pub fn validate_model(prefs: &Preferences, model: &str) -> Result<(), String> {
 }
 
 pub fn validate_service(config: &AppConfig) -> Result<(), String> {
+    validate_service_binding(config)?;
+    // An in-flight request may have loaded its key before a transaction
+    // started. Its cached value does not authorize use of a pending account.
+    if let Some(warning) = crate::secrets::credential_warning(config) {
+        return Err(warning.into());
+    }
+    Ok(())
+}
+
+/// Check policy and approval independently of credential availability.
+/// Dispatch must use `validate_service` to check pending accounts as well.
+pub fn validate_service_binding(config: &AppConfig) -> Result<(), String> {
     validate(&config.desktop, &config.provider, &config.api_base_url)?;
     #[cfg(feature = "dsh")]
     if config.provider == Provider::Host {
@@ -266,11 +302,6 @@ pub fn validate_service(config: &AppConfig) -> Result<(), String> {
                 .is_some_and(|approval| !approval.matches(config)))
     {
         return Err("请在翻译服务中确认 MCP 服务器".into());
-    }
-    if config.api_key.is_empty() {
-        if let Some(warning) = crate::secrets::credential_warning(config) {
-            return Err(warning.into());
-        }
     }
     Ok(())
 }

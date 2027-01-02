@@ -10,7 +10,7 @@ compile_error!("Native selection currently supports Windows only.");
 ))]
 compile_error!("Choose exactly one product");
 
-use aura_runtime::{aura_guard as guard, selection as shared};
+use aura_runtime::{aura_guard as guard, diagnostics::Code, selection as shared};
 
 #[cfg(feature = "standalone-package")]
 mod activation;
@@ -24,6 +24,7 @@ mod overlay;
 mod selection;
 mod service;
 mod session;
+mod startup;
 mod triggers;
 mod workload;
 
@@ -274,15 +275,13 @@ fn main() -> Result<(), String> {
         return Err("Invalid host handshake".into());
     }
     #[cfg(feature = "standalone-package")]
-    let mut opts = Options::installed(std::env::args().skip(1)).ok_or("Invalid launch option")?;
+    let opts = Options::installed(std::env::args().skip(1)).ok_or("Invalid launch option")?;
     #[cfg(not(feature = "standalone-package"))]
-    let Some(mut opts) =
-        Options::parse(std::env::args().skip(if cfg!(feature = "dsh-companion") {
-            2
-        } else {
-            1
-        }))
-    else {
+    let Some(opts) = Options::parse(std::env::args().skip(if cfg!(feature = "dsh-companion") {
+        2
+    } else {
+        1
+    })) else {
         if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--manage")) {
             return Err("Invalid management preview option".into());
         }
@@ -291,23 +290,30 @@ fn main() -> Result<(), String> {
     if !PACKAGED && (opts.fixture.is_some() || opts.editor_check) {
         workload::init();
     }
+    launch(opts).map_err(|code| startup::report(code, opts.launch == Some("login")))
+}
+
+fn launch(mut opts: Options) -> Result<(), Code> {
     #[cfg(feature = "standalone-package")]
-    let activation = activation::Signals::new()?;
+    let activation = activation::Signals::new().map_err(|_| Code::Instance)?;
     let Some(_lock) = Instance::claim()? else {
         #[cfg(feature = "standalone-package")]
-        return activation.notify(opts.launch);
+        return activation.notify(opts.launch).map_err(|_| Code::Instance);
         #[cfg(not(feature = "standalone-package"))]
-        return Err("Aura is already running.".into());
+        return Err(Code::Instance);
     };
-    let (service, book) = service::Service::open(&mut opts)?;
+    let Some((service, book)) = service::Service::open(&mut opts)? else {
+        return Ok(()); // The dedicated recovery window has closed.
+    };
     let (tx, rx) = mpsc::channel();
     #[cfg(feature = "standalone-package")]
-    let _activation = activation.listen(tx.clone())?;
+    let _activation = activation.listen(tx.clone()).map_err(|_| Code::Instance)?;
     rune::orderly_exit();
-    rune::set_app_icon(center::MARK)?;
+    rune::set_app_icon(center::MARK).map_err(|_| Code::Window)?;
     let mut app = editor::application(service.editor_seed(!opts.manage), opts, tx.clone());
     let center = book.map(|book| center::Link::attach(&mut app, book, opts, tx.clone()));
-    let (windows, logo) = overlay::Windows::attach(&mut app, opts.prefs, tx.clone())?;
+    let (windows, logo) =
+        overlay::Windows::attach(&mut app, opts.prefs, tx.clone()).map_err(|_| Code::Window)?;
     let menu_tx = tx.clone();
     let tray = Tray::new(
         TraySpec::new(service.scope.folder(), "Aura Translation", logo)
@@ -326,14 +332,14 @@ fn main() -> Result<(), String> {
             }
         },
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|_| Code::Tray)?;
     #[cfg(feature = "dsh-companion")]
     {
         let quit = tx.clone();
         aura_runtime::host::attach(move || {
             let _ = quit.send(Event::Shutdown);
         })
-        .map_err(|_| "Host startup failed")?;
+        .map_err(|_| Code::Startup)?;
     }
     let started = tx.clone();
     app.handle().update_if(move |_, _| {
@@ -344,11 +350,9 @@ fn main() -> Result<(), String> {
     let worker = thread::Builder::new()
         .name("aura-selection".into())
         .spawn(move || desktop::run(windows, tray, opts, worker_tx, rx, service, center))
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| Code::Daemon)?;
     let result = app.try_run();
     let _ = tx.send(Event::Shutdown);
-    worker
-        .join()
-        .map_err(|_| "Selection task failed".to_owned())?;
-    result.map_err(|_| "Rune event loop or rendering failed".to_owned())
+    worker.join().map_err(|_| Code::Daemon)?;
+    result.map_err(|_| Code::Window)
 }

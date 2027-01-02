@@ -162,16 +162,21 @@ fn validate(path: &Path) -> Result<(), String> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => break,
             Err(_) => return Err("Cannot inspect private data directory".into()),
         };
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if meta.file_attributes() & 0x400 != 0 {
-                return Err("Private data path contains a reparse point".into());
-            }
+        reject_link(&meta)?;
+    }
+    Ok(())
+}
+
+fn reject_link(meta: &fs::Metadata) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err("Private data path contains a reparse point".into());
         }
-        if meta.is_symlink() {
-            return Err("Private data path contains a symbolic link".into());
-        }
+    }
+    if meta.is_symlink() {
+        return Err("Private data path contains a symbolic link".into());
     }
     Ok(())
 }
@@ -197,20 +202,29 @@ impl SettingsVersion {
         self.0[0].is_some()
     }
     pub fn capture() -> Result<Self, String> {
-        let stamp = |path: PathBuf| -> Result<_, String> {
-            check(&path)?;
-            match fs::metadata(path) {
-                Ok(m) if m.is_file() => Ok(Some((
-                    m.modified().map_err(|_| "Unknown settings revision")?,
-                    m.len(),
-                ))),
+        // The two fixed leaves share one ancestry. Recheck that ancestry on
+        // every capture, and take each stamp from the non-following lookup
+        // itself so checking the leaf never requires reopening its target.
+        let ctx = context();
+        if ctx.scope.native() {
+            validate(&ctx.settings)?;
+        }
+        let stamp = |name: &str| -> Result<_, String> {
+            match fs::symlink_metadata(ctx.settings.join(name)) {
+                Ok(m) if m.is_file() => {
+                    reject_link(&m)?;
+                    Ok(Some((
+                        m.modified().map_err(|_| "Unknown settings revision")?,
+                        m.len(),
+                    )))
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
                 _ => Err("Cannot inspect settings revision".into()),
             }
         };
         Ok(Self([
-            stamp(crate::AppConfig::config_path())?,
-            stamp(crate::profiles::profiles_path())?,
+            stamp(crate::config::FILE)?,
+            stamp(crate::profiles::FILE)?,
         ]))
     }
     pub fn current(self) -> bool {
@@ -258,6 +272,17 @@ pub(crate) fn inherit(ctx: Arc<Context>) {
     FIXTURE.with(|slot| *slot.borrow_mut() = ctx);
 }
 
+/// Select the actual host-only defaults for an isolated shell test. Must run
+/// before creating workers; never binds either installed product directory.
+#[cfg(all(feature = "dsh", any(test, feature = "test-support")))]
+pub fn isolated_host() {
+    FIXTURE.with(|s| {
+        Arc::get_mut(&mut s.borrow_mut())
+            .expect("fixture already shared")
+            .scope = RuntimeScope::NativeDshDev;
+    });
+}
+
 pub(crate) fn allow_legacy_keys() -> bool {
     cfg!(test) || !context().scope.isolated_credentials()
 }
@@ -283,10 +308,35 @@ mod tests {
     }
     #[cfg(feature = "dsh")]
     #[test]
-    fn dsh_requires_positive_consent_even_for_partial_config() {
+    fn recovered_host_configuration_requires_fresh_consent_and_a_host_route() {
+        use crate::{profiles::TranslationProfilesStore, recovery::SettingsRepair, AppConfig};
+        let invalid = TranslationProfilesStore::seeded(&AppConfig::default());
         FIXTURE.with(|s| {
-            Arc::get_mut(&mut s.borrow_mut()).unwrap().scope = RuntimeScope::NativeDshDev
+            Arc::get_mut(&mut s.borrow_mut()).unwrap().scope = RuntimeScope::NativeDshPreview
         });
+        let path = AppConfig::config_path();
+        fs::write(&path, b"{").unwrap();
+        let profiles = crate::profiles::profiles_path();
+        fs::write(&profiles, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert!(SettingsRepair::inspect().is_none());
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+        let mut host = AppConfig::default();
+        host.desktop.local_only = false;
+        host.setup_completed = true;
+        let store = TranslationProfilesStore::seeded(&host);
+        fs::write(&profiles, serde_json::to_vec(&store).unwrap()).unwrap();
+        let mut repair = SettingsRepair::inspect().unwrap();
+        repair.repair(crate::recovery::Target::Config).unwrap();
+        let (c, issues) = AppConfig::load_with_issues();
+        assert!(issues.is_empty());
+        crate::host::validate(&c).unwrap();
+        assert!(!c.setup_completed && c.desktop.local_only);
+        assert!(crate::desktop::validate_service(&c).is_err());
+    }
+    #[cfg(feature = "dsh")]
+    #[test]
+    fn dsh_requires_positive_consent_even_for_partial_config() {
+        isolated_host();
         for json in [
             r#"{"provider":"dsh"}"#,
             r#"{"provider":"dsh","desktop":{"selection":"instant"}}"#,
@@ -302,6 +352,25 @@ mod tests {
         assert!(version.current());
         crate::config::write_json(&crate::profiles::profiles_path(), &"fixture").unwrap();
         assert!(!version.current());
+    }
+    #[test]
+    fn stamps_follow_both_files_through_creation_changes_and_removal() {
+        let before = SettingsVersion::capture().unwrap();
+        crate::AppConfig::default().save().unwrap();
+        assert!(!before.current());
+        let saved = SettingsVersion::capture().unwrap();
+        assert!(saved.initialized() && saved.current());
+        let path = crate::profiles::profiles_path();
+        fs::write(&path, b"{}").unwrap();
+        assert!(!saved.current());
+        let paired = SettingsVersion::capture().unwrap();
+        fs::write(crate::AppConfig::config_path(), b"{}").unwrap();
+        assert!(!paired.current());
+        let changed = SettingsVersion::capture().unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(!changed.current());
+        fs::create_dir(path).unwrap();
+        assert!(SettingsVersion::capture().is_err());
     }
     #[test]
     fn installed_dsh_has_a_fresh_host_only_storage_scope() {
@@ -343,6 +412,12 @@ mod tests {
             .unwrap();
         assert!(status.success());
         assert!(crate::config::write_json(&link.join("data.json"), &1).is_err());
+        // A shared-directory check in the request path must still reject an
+        // ancestor junction even when neither leaf has been created yet.
+        FIXTURE.with(|slot| {
+            Arc::get_mut(&mut slot.borrow_mut()).unwrap().settings = link.join("settings");
+        });
+        assert!(SettingsVersion::capture().is_err());
         assert!(fs::read_dir(&other.0).unwrap().next().is_none());
         fs::remove_dir(link).unwrap();
     }

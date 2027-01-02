@@ -1,14 +1,16 @@
-pub(crate) use aura_runtime::host::{attach, ready, PROFILE};
+#[cfg(windows)]
+pub(crate) use aura_runtime::host::PROFILE;
+pub(crate) use aura_runtime::host::{attach, ready};
 pub fn handshake() -> bool {
     if !aura_runtime::host::handshake() {
         return false;
     }
-    use std::io::{self, Write};
-    const PROTOCOL: u8 = 2;
     // A missing runtime can open a blocking native dialog in production.
     // Tell the parent before it receives ready or the app opens any data.
     #[cfg(windows)]
     if tauri::webview_version().is_err() {
+        use std::io::{self, Write};
+        const PROTOCOL: u8 = 2;
         let failure = serde_json::json!({
             "type": "unavailable", "protocol": PROTOCOL, "host": PROFILE.id, "code": "webview"
         });

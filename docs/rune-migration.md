@@ -1,6 +1,6 @@
 # Aura 桌面端迁移到 Rust + Rune
 
-**当前：Windows 独立版和 DSH 组件已切换到 Rune。** 参见[独立版使用指南](windows-guide.md)、[插件试用](#4f-dsh-宿主与组包)和[隔离升级演练](windows-ga-verification.md#rune-独立版升级演练)。公开索引仍指向旧版，未发布新包。正式签名、原始发布客户端升级、ARM64 真机、无 WebView2 的干净系统、混合 DPI、双显卡、输入法和读屏体验仍需独立验收。
+**当前：Windows 独立版和 DSH 组件已切换到 Rune。** 参见[独立版使用指南](windows-guide.md)、[插件试用](#4f-dsh-宿主与组包)和[隔离升级演练](windows-ga-verification.md#rune-独立版升级演练)。[公开索引](../distribution/dsh/index.json)中的 `0.1.0-preview.5` 已使用 Rune，Stage 8–11 的改动尚未发布。正式签名、原始发布客户端升级、ARM64 真机、无 WebView2 的干净系统、混合 DPI、双显卡、输入法和读屏体验仍需独立验收。
 
 在仓库根目录用 PowerShell 7.2 或更高版本运行 `./native/scripts/stage4.ps1 -Step Manage`，打开[本机开发版管理窗口](#4d-精简管理中心)。只用方案和应用两页且不读取历史时使用 `-Step Profiles`。只想查看五页示例、不保存更改时使用 `-Step Manual`。四种开发与发行配置的检查入口见[贡献指南](../CONTRIBUTING.md#验证改动)。
 
@@ -99,7 +99,7 @@
 
 | `-Step` | 检查内容 |
 | --- | --- |
-| `2A` | 两个工作区的回归与 x64 链接、作用域、签名暂存元数据、ACL、词库。存在旧基线时逐名生成 `coverage.json`。 |
+| `2A` | 两个工作区各自的锁定依赖元数据、回归与 x64 链接、作用域、ACL、词库。存在旧基线时逐名生成 `coverage.json`。 |
 | `2B` | 相同隐藏 Edit 控件选区和回环响应、流式解析、撤权与重试、MCP HTTP/stdio、进程树、宿主管道。 |
 | `2C` | Windows 事件窗口、应用规则、无系统剪贴板读写的阻断测试、真实快捷键冲突和 Rune 布局。 |
 | `2D` | 分别链接两个 x64 Release，记录直接导入、单文件 ZIP、受限 SDK 启动、断流与实际 CPU 气泡。持续约六分钟，另计构建时间。 |
@@ -301,6 +301,53 @@ Windows 发行构建直接编译 Rune，移除原 Tauri 打包回调、主程序
 
 macOS、Linux 仍需旧界面和 Tauri 工作区。共享库、跨平台回归测试和更新签名工具继续保留，待这些用户均有替代路径后再删除。Windows 独立版 ARM64 为交叉构建；实际运行与升级演练均在 x64 上执行。
 
+## Stage 8 · 快捷键、应用授权和中断恢复
+
+启动与 DSH 重新授权共用快捷键恢复路径。注册失败保留已保存的组合，提示用户解决冲突。应用规则按继承后的实际触发方式判断是否需要确认即时翻译。上次密钥事务留下待处理标记时，禁止探测、试译和复用；在原服务重新输入或移除密钥并确认保存，提交成功后才恢复使用。
+
+## Stage 9 · 诊断与安全恢复
+
+绑定产品目录后，Rune 和 Tauri 共用 [本机日志](../src-tauri/crates/aura-runtime/src/diagnostics/log.rs) 和 panic 处理程序。仅记录时间及固定事件码，三份文件各限 256 KiB。独立安装版在手动启动失败时提供提示；登录启动不弹窗。DSH 的标准输出仍只传递协议帧。
+
+配置或方案损坏时，交互启动进入[独立恢复窗口](../native/crates/aura-desktop/src/center/recovery.rs)，不启动翻译、历史清理或桌面监听。逐项确认后，在原目录创建并校验原始字节备份，复核两份文件的内容，再替换损坏文件。检测到版本不兼容、无法安全读取、配置与有效方案冲突时保留文件，要求人工核对。修复完成后重新启动；DSH 通过停用再启用插件重新加载。
+
+从旧版明文密钥迁移时，保持服务表单不变并确认保存，仅更新密钥存储，保留已有授权和本机策略。用户主动选择的明文备用模式会保留到重新输入或移除密钥。静默卸载保留数据，明确确认清理时一并删除编辑器草稿和窗口状态的临时文件。参见[操作说明](windows-guide.md)。
+
+## Stage 10 · 方案服务和高级设置
+
+独立版「方案 → 配置服务」可在启用前配置新建或复制的方案。打开时由桌面线程按 ID 取回该方案的表单；测试和保存前复核文件版本、目标及授权。非当前方案只替换 `profiles.json` 中对应的记录和本方案凭据，不修改 `config.json`、当前方案、全局代理或首次设置状态。替换失败时回滚密钥，保留表单供重试。
+
+输出方式沿用 `recipe.stream` 的 `""`、`"sse"`、`"json"`。超时沿用 `recipe.timeout` 的 0、45、90、180 秒；不新增配置版本。MCP 仅设置超时。旧入口的功能去向和仍缺少的交互见 [Windows 功能对照](windows-feature-parity.md)。
+
+## Stage 11 · 资源、模块与回归
+
+### 11A 运行开销
+
+- [设置版本](../src-tauri/crates/aura-runtime/src/scope.rs)每次取样只检查一次共同父目录链，分别读取配置和方案文件自身的修改时间及长度。仍拒绝链接、重解析点和异常文件类型。外部工具同时保留长度和修改时间时，进行中的请求无法仅凭这两项识别变化。提交管理操作时会[另核对两份文件的内容](../native/crates/aura-desktop/src/center/tests.rs)，发现冲突即拒绝改写。
+- [翻译请求](../src-tauri/crates/aura-runtime/src/translate.rs)使用创建 HTTP 客户端时实际解析的代理策略。每次轮询都检查授权，发送和重试前重新核对服务与路由；服务无响应时，50 毫秒定时器仍会触发复核。MCP 翻译在每次 HTTP 发送或 stdio 写入前复核，包括工具发现后的 `tools/call`。只有使用 Windows 系统代理的外部请求需要定期查询注册表。
+- 首次取词才创建工作线程，取消时清空队列中的待取任务。确认图标和刷新选区前也复核设置版本。托盘暂停期间可由命令唤醒；手动恢复前的无限期暂停无需每秒轮询。
+- 关闭管理中心和输入窗后释放绘制资源，草稿保留在编辑器状态中。浮窗高度按经过时间缓动，几何更新以约 60 Hz 为上限，新的译文增量可以随时显示。管理中心、输入窗或译文浮窗打开失败时记录 `WINDOW`，并在托盘提供可清除的提示。
+
+### 11B 模块职责
+
+桌面线程保留事件顺序和请求生命周期。[监听](../native/crates/aura-desktop/src/desktop/monitor.rs)管理 Windows 事件、采样与等待，[托盘](../native/crates/aura-desktop/src/desktop/tray.rs)管理菜单和快捷键。管理中心的[菜单](../native/crates/aura-desktop/src/center/menus.rs)分发操作；[全局偏好](../native/crates/aura-desktop/src/center/store/settings.rs)、[方案事务](../native/crates/aura-desktop/src/center/store/profiles.rs)与[服务配置](../native/crates/aura-desktop/src/center/store/services.rs)共用同一个 `Book`。编辑器分别管理[草稿](../native/crates/aura-desktop/src/editor/draft.rs)与[窗口生命周期](../native/crates/aura-desktop/src/editor/window.rs)。两个工作区继续共用[文件读写与原子替换](../src-tauri/crates/aura-runtime/src/config/storage.rs)。
+
+### 11C 跨启动与跨平台回归
+
+- [Windows 四组检查](../native/scripts/check.ps1)包括[旧版数据首次读取、服务编辑及重启](../native/crates/aura-desktop/src/center/live/tests/upgrade.rs)、DSH 快捷键撤权及重新授权、过期探测结果、流式重译中断和外观切换。测试凭据只进入隔离存储。
+- 桌面线程可能早于 Rune 主循环开始运行。恢复选区与手动输入快捷键时，先等待 Rune 发出的 `Started`，再向宿主发送 `ready`。[升级检查](../scripts/test-published-upgrade.ps1)通过 Win32 确认两个自定义组合在启动前可用、启动与回托盘后被占用、进程退出后可再次注册，不注入按键。
+- 在一次性 Windows x64 运行器上，[升级测试](../scripts/test-published-upgrade.ps1)检查安装后的主程序、第二实例唤起、关闭回托盘、卸载与数据保留。[DSH 启动测试](../scripts/dsh/smoke-child.mjs)分别检查首次打开、配置损坏、已有授权和已撤权时的协议帧、窗口、模块、模型访问与退出。两个产品共用[系统快捷键检查](../scripts/test-shortcuts.ps1)。不能在已有用户数据的机器上运行这些安装测试。
+- [macOS 和 Linux 工作流](../.github/workflows/desktop-platforms.yml)在各自系统安装依赖，构建前端、检查 Tauri 工作区及真实平台适配器，并运行 `aura-core` 测试。实际覆盖范围见[验收记录](windows-ga-verification.md)。
+
 ## 性能判定
 
 按[既有采样口径](dsh-footprint.md)在同机、同架构、同构建模式和固定输入下对照。独立版与 DSH 分报，排除宿主，区分原始 EXE、压缩包、安装包、额外下载、私有内存及 GPU 占用。Stage 0 记录探针开销，Stage 2 建立业务基线。历史约 140 MB 仅作参考，安装包 5 MB、托盘 25 MB 均为探索目标。
+
+在 Windows x64 上单独运行[共享运行库基准](../src-tauri/crates/aura-runtime/src/translate/tests/active_bench.rs)和[浮窗工作负载](#stage-2-开发版验证)。避免同时编译其他程序。前者每次运行三轮，每轮核对 240 个回环 SSE 帧的完整译文。后者的[汇总脚本](../native/scripts/stage2-summary.mjs)要求首轮收到 72 次增量和 73 次呈现确认，每次确认前必须有对应的新视图。合并增量、跳过呈现或采样跨入下一次请求时，不能将该轮成本纳入对照。
+
+`summary.json` 在 `firstStream` 中列出增量、CPU 视图调用、呈现确认、进程周期数和包围首个请求的实际采样时长。`deltaSpanMs` 为应用收到第一个至最后一个增量的时间跨度，包含模拟服务等待时间。`firstDeltaToPresentMs` 单独记录首次开窗的响应时间，`subsequentDeltaToPresentMs` 统计其余 71 次增量到对应绘制确认的延迟，不计最后的完成状态。
+
+```powershell
+cargo test --release --locked --manifest-path src-tauri/Cargo.toml -p aura-runtime --features native-updates --lib -- active_request_cost --ignored --nocapture --test-threads=1
+./native/scripts/stage2.ps1 -Step 2D
+```

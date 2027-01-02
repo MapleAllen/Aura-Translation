@@ -10,6 +10,7 @@ pub(super) const PAD: f32 = 12.;
 const LINE: f32 = 28.;
 const MAX_LINES: usize = 7;
 const EASE: Duration = Duration::from_millis(200);
+const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
 const FEEDBACK: Duration = Duration::from_millis(1600);
 
 // Stroke paths shared visually with ui/lib/TranslationIcon.svelte.
@@ -37,6 +38,7 @@ struct Growth {
     from: f32,
     to: f32,
     began: Instant,
+    next_frame: Instant,
 }
 impl Growth {
     fn new(now: Instant) -> Self {
@@ -44,11 +46,15 @@ impl Growth {
             from: LINE,
             to: LINE,
             began: now,
+            next_frame: now + FRAME,
         }
     }
     fn height(self, now: Instant) -> f32 {
-        let x =
-            (now.saturating_duration_since(self.began).as_secs_f32() / EASE.as_secs_f32()).min(1.);
+        let elapsed = now.saturating_duration_since(self.began);
+        if elapsed >= EASE {
+            return self.to;
+        }
+        let x = elapsed.as_secs_f32() / EASE.as_secs_f32();
         self.from + (self.to - self.from) * x * x * (3. - 2. * x)
     }
     #[cfg(test)]
@@ -63,6 +69,7 @@ impl Growth {
                 from: self.height(now),
                 to,
                 began: now,
+                next_frame: now + FRAME,
             };
         }
     }
@@ -93,6 +100,7 @@ impl Bubble {
         if self.panel.as_ref().map(|p| p.token) != Some(panel.token) {
             self.feedback = None;
             self.growth = Growth::new(now);
+            self.height = LINE;
         }
         self.panel = Some(panel);
         self.advance(now, tx);
@@ -115,11 +123,17 @@ impl Bubble {
         }
     }
     fn advance(&mut self, now: Instant, tx: &mut Tx) -> bool {
-        let next = self.growth.height(now);
-        let mut changed = self.height != next;
-        self.height = next;
-        if next != self.growth.to {
-            tx.wake_after(Duration::from_millis(10));
+        // Rune may poll for scrolling and other windows before our wake.
+        // Bound geometry changes independently of those polls and of new text.
+        let mut changed = false;
+        if self.height != self.growth.to && now >= self.growth.next_frame {
+            let next = self.growth.height(now);
+            changed = self.height != next;
+            self.height = next;
+            self.growth.next_frame = (now + FRAME).min(self.growth.began + EASE);
+        }
+        if self.height != self.growth.to {
+            tx.wake_after(self.growth.next_frame.saturating_duration_since(now));
         }
         if let Some((_, end)) = self.feedback {
             if now >= end {
@@ -134,11 +148,11 @@ impl Bubble {
 }
 
 pub(super) fn poll(s: &mut Bubble, _: f64, tx: &mut Tx) -> bool {
-    if s.panel.is_none() {
+    if s.panel.is_none() || !s.advance(Instant::now(), tx) {
         return false;
     }
     tx.instant();
-    s.advance(Instant::now(), tx)
+    true
 }
 
 fn control(s: &Bubble, panel: &Panel, action: Action, x: f32, p: &Palette) -> El {
@@ -270,11 +284,14 @@ pub(super) fn view(s: &Bubble, cx: &mut Cx<Bubble>) -> El {
                 .wrap()
                 .font(TextStyle::new(17., 400.).lh(LINE))
                 .on_layout_tx(move |s: &mut Bubble, rect, tx| {
+                    // Layout measures a future target. Only advance() changes
+                    // the displayed height; a second layout now is redundant.
+                    tx.live_only();
                     if s.panel.as_ref().is_some_and(|p| p.token == id) {
                         let now = Instant::now();
                         s.growth.measure(now, rect[3]);
                         if s.growth.to != s.height {
-                            tx.wake_after(Duration::from_millis(10));
+                            tx.wake_after(s.growth.next_frame.saturating_duration_since(now));
                         }
                     }
                 })
@@ -438,6 +455,26 @@ mod tests {
             });
             assert!(rt.state.feedback.is_none());
         }
+    }
+
+    #[test]
+    fn unrelated_wakes_do_not_force_extra_growth_layouts() {
+        let (mut rt, _) = setup();
+        rt.update(|s, tx| {
+            let now = Instant::now();
+            s.height = LINE;
+            s.growth = Growth::new(now);
+            s.growth.measure(now, 5. * LINE);
+            let mut changes = 0;
+            for ms in 1..=200 {
+                if s.advance(now + Duration::from_millis(ms), tx) {
+                    changes += 1;
+                }
+            }
+            assert!((11..=13).contains(&changes), "{changes} layouts in 200 ms");
+            assert_eq!(s.height, 5. * LINE);
+            assert!(!s.advance(now + EASE + FRAME, tx));
+        });
     }
 
     #[test]

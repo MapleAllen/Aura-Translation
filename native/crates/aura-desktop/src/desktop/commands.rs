@@ -73,8 +73,11 @@ impl Desktop {
             Management::Tray(id) => link.tray(id, *prefs, &mut self.service),
         };
         match effect {
-            Effect::Closed => {
+            Effect::Closed { failed } => {
                 self.center_open = false;
+                if failed {
+                    self.display_failed();
+                }
                 return !self.options.manage;
             }
             Effect::Quit => return self.exit(),
@@ -114,13 +117,7 @@ impl Desktop {
                     #[cfg(feature = "dsh-companion")]
                     if permitted != self.service.permitted() {
                         link.authorization(&self.service);
-                        let key = if permitted {
-                            String::new()
-                        } else {
-                            self.service.config.hotkey.clone()
-                        };
-                        self.shortcut(&key);
-                        self.sync_input_key();
+                        self.sync_shortcuts();
                     }
                     self.dismiss(true);
                     self.clipboard.reset();
@@ -253,8 +250,7 @@ impl Desktop {
             }
             Command::OpenFailed => {
                 self.editor_open = false;
-                self.options.prefs.display_failed = true;
-                self.tray.set_menu(menu(self.options));
+                self.display_failed();
                 if self.options.editor && self.options.port.is_some() {
                     return false;
                 }

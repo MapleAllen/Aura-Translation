@@ -146,8 +146,11 @@ try {
   }
   if(editorCheck){
     const log=readFileSync(join(root,'telemetry.log'),'utf8')
-    assert.doesNotMatch(log,/ error /)
-    assert.match(log,/ restored 2/)
+    // A covered window can defer all 120 acknowledgements until teardown.
+    // Keep the full trace in the run directory instead of printing it twice.
+    assert.ok(log.includes(' ack '),'No editor presentation. Keep the test window visible on an active desktop; see telemetry.log.')
+    assert.ok(!log.includes(' error '),'Editor workload reported errors; see telemetry.log.')
+    assert.ok(log.includes(' restored 2'),'Editor did not restore the saved draft and window; see telemetry.log.')
     assert.deepEqual(calls,[1,2])
     assert.deepEqual(aborts,[])
   }else if(!manual){

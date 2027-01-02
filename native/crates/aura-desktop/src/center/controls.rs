@@ -151,8 +151,8 @@ pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
             };
             options.iter().map(String::as_str).collect()
         }
-        Menu::Trigger(_) => {
-            trigger_names = s.trigger_names();
+        Menu::Trigger(i) => {
+            trigger_names = s.app_trigger_names(i);
             trigger_names.iter().map(String::as_str).collect()
         }
         Menu::Binding(_) => std::iter::once(s.tr("跟随当前方案"))
@@ -195,8 +195,9 @@ pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
     if names.len() > 5 {
         list = list.max_h(196.).scroll(ScrollSpec::default());
     }
+    let selected = s.selected(menu);
     for (index, key) in names.into_iter().enumerate() {
-        let current = s.selected(menu) == Some(index);
+        let current = selected == Some(index);
         let mut item = hit(p, format!("choice-{index}"), key, move |s, tx| {
             s.choose(menu, index, tx)
         })
@@ -355,7 +356,7 @@ pub(super) fn dialog(s: &Center, p: &Style, dialog: Dialog) -> El {
                 rules::Edit::Permission(..) => {
                     "此权限控制来自该应用的翻译。不会开启全局划词或复制监听。"
                 }
-                rules::Edit::Trigger(..) => "只有全局划词已开启且允许此应用时，划词方式才会生效。",
+                rules::Edit::Trigger(..) => Field::Selection.explanation(0),
             },
             Some("保存"),
         ),

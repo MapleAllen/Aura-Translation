@@ -44,11 +44,6 @@
 
 登录 DeepSeek Harness（DSH）桌面版即可授权翻译，无需另装 Aura 或填写 API Key。如正在运行独立版，请先从托盘退出。
 
-> [!IMPORTANT]
-> **Windows x64 / ARM64 未签名预览版**，需要 [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)。组织要求代码签名时请勿安装。
->
-> 授权后，原文、提示词和相关术语会发送至 DeepSeek Flash。每次翻译都可能计费，包括试译、自动翻译和重试。自动读取默认关闭。
-
 首次使用 [DSH Open](https://dshopen.org/zh/plugins/dsh-aura-translation/) 时，在「插件 → 实验性插件」开启「自定义插件索引」，再到「发现 → 添加索引源」粘贴 `https://dshopen.org/index.json`。
 
 1. 在「开放市场」或「发现」搜索 `dsh-aura-translation`。

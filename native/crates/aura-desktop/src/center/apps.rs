@@ -27,6 +27,16 @@ impl Center {
             self.tr("不划词").into(),
         ]
     }
+    pub(super) fn app_trigger_names(&self, i: usize) -> [String; 5] {
+        let mut names = self.trigger_names();
+        if self.state.rules.items[i]
+            .inherited_after(Edit::Trigger(i, 0))
+            .is_some()
+        {
+            names[0] = self.tr("跟随应用组").into();
+        }
+        names
+    }
     pub(super) fn edit_rule(&mut self, edit: Edit, tx: &mut Tx) {
         if self.page != Page::Apps
             || self.layer.is_some()
@@ -58,13 +68,34 @@ impl Center {
         if !self.managed {
             return self.persistent();
         }
+        // Dropping an exact path can restore the group's permission, service
+        // and trigger together. Confirm this like a full rule reset.
+        if edit
+            .index()
+            .is_some_and(|i| self.state.rules.items[i].inherited_after(edit).is_some())
+        {
+            return true;
+        }
         match edit {
             Edit::Default(on) => on,
             Edit::Permission(i, enabled) => {
                 !self.state.rules.items[i].enabled && enabled.unwrap_or(self.state.rules.default_on)
             }
             Edit::Reset(_) => true,
-            Edit::Trigger(_, n) => n == 3,
+            Edit::Trigger(i, n) => {
+                // Compare the actual persisted modes, even during a temporary
+                // pause. "Follow global" may remove a no-read override.
+                if !self.state.rules.selection_on {
+                    // Explicit approval also covers a dormant instant override
+                    // that will take effect when icon mode is turned on.
+                    return rules::TRIGGERS[n] == "instant";
+                }
+                let old = self
+                    .settings
+                    .trigger(&self.state.rules.items[i].rule.trigger);
+                let new = self.settings.trigger(rules::TRIGGERS[n]);
+                old != new && old != "instant" && new != "off"
+            }
             Edit::Profile(i, next) => {
                 let current = &self.state.rules.items[i].rule.profile;
                 let previous = self
@@ -154,35 +185,78 @@ pub(super) fn confirmation(s: &Center, p: &Style, edit: Edit) -> El {
             .child(label(&item.file, 13., 400., p.dim).w_full().truncate());
     }
     let permission = |on| s.tr(if on { "已允许" } else { "已禁止" });
-    let description = match edit {
-        Edit::Default(on) => s.tr(if on { "默认开启" } else { "默认关闭" }).to_string(),
-        Edit::Reset(_) => format!(
-            "{} · {}",
-            s.tr("还原应用规则"),
-            permission(rules.default_on)
-        ),
-        Edit::Permission(_, on) => format!(
-            "{} · {}",
-            s.tr("自动翻译权限"),
-            permission(on.unwrap_or(rules.default_on))
-        ),
-        Edit::Trigger(_, n) => format!("{} · {}", s.tr("划词方式"), s.trigger_names()[n]),
-        Edit::Profile(_, index) => {
-            let profile = &s.entries[index.unwrap_or(s.state.active)];
-            content = content.child(
-                label(
-                    index.map_or_else(
-                        || s.tr("跟随当前方案").to_string(),
-                        |_| profile.fields.name.clone(),
-                    ),
-                    14.,
-                    550.,
-                    p.ink,
-                )
+    let inherited = edit
+        .index()
+        .and_then(|i| rules.items[i].inherited_after(edit));
+    let description = if let Some(rule) = inherited {
+        let destination = if rule.profile.is_empty() {
+            Some(&s.entries[s.state.active])
+        } else {
+            s.entries.iter().find(|p| p.id == rule.profile)
+        };
+        let route = destination.map_or_else(
+            || s.tr("方案已移除").to_owned(),
+            |p| format!("{} · {} · {}", p.fields.name, s.pair(&p.fields), p.service),
+        );
+        let allowed = permission(rule.enabled.unwrap_or(rules.default_on));
+        content = content.child(
+            label(format!("{allowed} · {route}"), 14., 450., p.ink)
                 .w_full()
-                .truncate(),
-            );
-            format!("{} · {}", s.pair(&profile.fields), profile.service)
+                .wrap(),
+        );
+        let trigger = s.settings.trigger(&rule.trigger);
+        let index = rules::TRIGGERS
+            .iter()
+            .position(|&t| t == trigger)
+            .unwrap_or(4);
+        format!(
+            "{} · {} · {}",
+            s.tr("划词方式"),
+            s.tr("跟随应用组"),
+            s.trigger_names()[index]
+        )
+    } else {
+        match edit {
+            Edit::Default(on) => s.tr(if on { "默认开启" } else { "默认关闭" }).to_string(),
+            Edit::Reset(_) => format!(
+                "{} · {}",
+                s.tr("还原应用规则"),
+                permission(rules.default_on)
+            ),
+            Edit::Permission(_, on) => format!(
+                "{} · {}",
+                s.tr("自动翻译权限"),
+                permission(on.unwrap_or(rules.default_on))
+            ),
+            Edit::Trigger(_, n) => {
+                let names = s.trigger_names();
+                let mut mode = names[n].clone();
+                if rules::TRIGGERS[n].is_empty()
+                    && let Some(index) = rules::TRIGGERS
+                        .iter()
+                        .position(|&t| t == s.settings.trigger(""))
+                {
+                    mode.push_str(&format!(" · {}", names[index]));
+                }
+                format!("{} · {mode}", s.tr("划词方式"))
+            }
+            Edit::Profile(_, index) => {
+                let profile = &s.entries[index.unwrap_or(s.state.active)];
+                content = content.child(
+                    label(
+                        index.map_or_else(
+                            || s.tr("跟随当前方案").to_string(),
+                            |_| profile.fields.name.clone(),
+                        ),
+                        14.,
+                        550.,
+                        p.ink,
+                    )
+                    .w_full()
+                    .truncate(),
+                );
+                format!("{} · {}", s.pair(&profile.fields), profile.service)
+            }
         }
     };
     content = content.child(

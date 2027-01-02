@@ -1,14 +1,19 @@
 //! MCP 2025-06-18. Each translation owns its session so cancellation drops its process and stream.
 use crate::config::AppConfig;
+use crate::translate::{SendGuard, ABANDONED_TRANSLATION};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdout};
 const VERSION: &str = "2025-06-18";
 const MAX: usize = 2 * 1024 * 1024;
-enum Session<'a> {
+pub(crate) struct Session<'a> {
+    transport: Transport<'a>,
+    config: &'a AppConfig,
+    before_send: SendGuard<'a>,
+}
+enum Transport<'a> {
     Http {
         client: &'a reqwest::Client,
-        config: &'a AppConfig,
         session: Option<String>,
     },
     Pipe {
@@ -19,6 +24,14 @@ enum Session<'a> {
     },
 }
 const CALL_ID: u32 = 100;
+
+fn failure(stage: &str, error: String) -> String {
+    if error == ABANDONED_TRANSLATION {
+        error
+    } else {
+        format!("MCP {stage} · {error}")
+    }
+}
 
 fn response(v: Value, id: &Value, delta: &mut impl FnMut(&str)) -> Result<Option<Value>, String> {
     if v["jsonrpc"] != "2.0" {
@@ -50,12 +63,16 @@ fn response(v: Value, id: &Value, delta: &mut impl FnMut(&str)) -> Result<Option
         .ok_or_else(|| "MCP 响应缺少结果".into())
 }
 impl<'a> Session<'a> {
-    async fn open(client: &'a reqwest::Client, c: &'a AppConfig) -> Result<Self, String> {
+    pub(crate) async fn open(
+        client: &'a reqwest::Client,
+        c: &'a AppConfig,
+        before_send: SendGuard<'a>,
+    ) -> Result<Self, String> {
         crate::desktop::validate_service(c)?;
         if c.provider != crate::config::Provider::Mcp {
             return Err("请选择 MCP 服务".into());
         }
-        let mut session = if let Some(exe) = c.api_base_url.strip_prefix("stdio:") {
+        let transport = if let Some(exe) = c.api_base_url.strip_prefix("stdio:") {
             let mut command = tokio::process::Command::new(exe);
             command.env_clear();
             for name in [
@@ -106,18 +123,22 @@ impl<'a> Session<'a> {
             #[cfg(not(windows))]
             let mut child = command.spawn().map_err(|_| "无法启动已确认的 MCP 程序")?;
             let out = BufReader::new(child.stdout.take().ok_or("MCP 输出不可用")?);
-            Self::Pipe {
+            Transport::Pipe {
                 child: Box::new(child),
                 out,
                 #[cfg(windows)]
                 _job,
             }
         } else {
-            Self::Http {
+            Transport::Http {
                 client,
-                config: c,
                 session: None,
             }
+        };
+        let mut session = Self {
+            transport,
+            config: c,
+            before_send,
         };
         let init = json!({
             "protocolVersion":VERSION,
@@ -127,7 +148,7 @@ impl<'a> Session<'a> {
         let hello = session
             .call(1, "initialize", init)
             .await
-            .map_err(|e| format!("MCP 握手失败 · {e}"))?;
+            .map_err(|e| failure("握手失败", e))?;
         if hello["protocolVersion"] != VERSION || !hello["capabilities"]["tools"].is_object() {
             return Err("MCP 协议版本或工具能力不兼容".into());
         }
@@ -151,10 +172,24 @@ impl<'a> Session<'a> {
         if id != 0 {
             msg["id"] = key.clone()
         }
-        match self {
-            Self::Pipe { child, out, .. } => {
+        // Discovery and pagination can take several round trips. The caller's
+        // authorization and effective proxy must still hold at each write.
+        let check = || {
+            let allowed = match self.before_send {
+                Some(check) => check(),
+                None => crate::desktop::validate_service(self.config).is_ok(),
+            };
+            if allowed {
+                Ok(())
+            } else {
+                Err(ABANDONED_TRANSLATION.to_owned())
+            }
+        };
+        match &mut self.transport {
+            Transport::Pipe { child, out, .. } => {
                 let mut line = msg.to_string();
                 line.push('\n');
+                check()?;
                 child
                     .stdin
                     .as_mut()
@@ -186,11 +221,8 @@ impl<'a> Session<'a> {
                     }
                 }
             }
-            Self::Http {
-                client,
-                config,
-                session,
-            } => {
+            Transport::Http { client, session } => {
+                let config = self.config;
                 let mut req = client
                     .post(&config.api_base_url)
                     .json(&msg)
@@ -202,6 +234,7 @@ impl<'a> Session<'a> {
                 if !config.api_key.is_empty() {
                     req = req.bearer_auth(&config.api_key)
                 }
+                check()?;
                 let mut res = req
                     .send()
                     .await
@@ -295,7 +328,7 @@ impl<'a> Session<'a> {
             let list = self
                 .call(id, "tools/list", params)
                 .await
-                .map_err(|e| format!("MCP 工具发现失败 · {e}"))?;
+                .map_err(|e| failure("工具发现失败", e))?;
             for t in list["tools"].as_array().ok_or("MCP 工具发现失败")? {
                 let Some(name) = t["name"].as_str().filter(|n| !n.trim().is_empty()) else {
                     continue;
@@ -401,7 +434,7 @@ pub(crate) async fn discover(
     tokio::time::timeout(
         std::time::Duration::from_secs(crate::desktop::timeout(&c.recipe)),
         async {
-            let tools: Vec<_> = Session::open(client, c)
+            let tools: Vec<_> = Session::open(client, c, None)
                 .await?
                 .tools()
                 .await?
@@ -418,63 +451,64 @@ pub(crate) async fn discover(
     .await
     .map_err(|_| "MCP 初始化或工具发现超时")?
 }
-pub(crate) async fn translate(
-    client: &reqwest::Client,
-    c: &AppConfig,
-    text: &str,
-    source: &str,
-    target: &str,
-    instructions: &str,
-    mut emit: impl FnMut(&str),
-) -> Result<String, String> {
-    let mut session = Session::open(client, c).await?;
-    let tools = session.tools().await?;
-    let t = tools
-        .iter()
-        .find(|t| t["name"] == c.model)
-        .ok_or("找不到绑定工具，请重新选择")?;
-    let args = arguments(t, text, source, target, instructions)?;
-    let mut partial = String::new();
-    let result = session
-        .exchange(
-            CALL_ID,
-            "tools/call",
-            json!({"name":c.model,"arguments":args,"_meta":{"progressToken":CALL_ID}}),
-            &mut |part| {
-                partial.push_str(part);
-                emit(part);
-            },
-        )
-        .await
-        .map_err(|e| format!("MCP 工具调用失败 · {e}"))?;
-    if result["isError"] == true {
-        return Err("MCP 翻译工具调用失败".into());
+impl Session<'_> {
+    pub(crate) async fn translate(
+        mut self,
+        text: &str,
+        source: &str,
+        target: &str,
+        instructions: &str,
+        mut emit: impl FnMut(&str),
+    ) -> Result<String, String> {
+        let tools = self.tools().await?;
+        let c = self.config;
+        let t = tools
+            .iter()
+            .find(|t| t["name"] == c.model)
+            .ok_or("找不到绑定工具，请重新选择")?;
+        let args = arguments(t, text, source, target, instructions)?;
+        let mut partial = String::new();
+        let result = self
+            .exchange(
+                CALL_ID,
+                "tools/call",
+                json!({"name":c.model,"arguments":args,"_meta":{"progressToken":CALL_ID}}),
+                &mut |part| {
+                    partial.push_str(part);
+                    emit(part);
+                },
+            )
+            .await
+            .map_err(|e| failure("工具调用失败", e))?;
+        if result["isError"] == true {
+            return Err("MCP 翻译工具调用失败".into());
+        }
+        let structured = &result["structuredContent"];
+        let full = structured["translation"]
+            .as_str()
+            .or_else(|| structured["text"].as_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                result["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|v| v["type"] == "text")
+                    .filter_map(|v| v["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        if full.trim().is_empty() {
+            return Err("MCP 未返回译文".into());
+        }
+        let suffix = full
+            .strip_prefix(&partial)
+            .ok_or("MCP 增量与最终结果不一致")?;
+        if !suffix.is_empty() {
+            emit(suffix);
+        }
+        Ok(full)
     }
-    let structured = &result["structuredContent"];
-    let full = structured["translation"]
-        .as_str()
-        .or_else(|| structured["text"].as_str())
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            result["content"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|v| v["type"] == "text")
-                .filter_map(|v| v["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        });
-    if full.trim().is_empty() {
-        return Err("MCP 未返回译文".into());
-    }
-    let suffix = full
-        .strip_prefix(&partial)
-        .ok_or("MCP 增量与最终结果不一致")?;
-    if !suffix.is_empty() {
-        emit(suffix);
-    }
-    Ok(full)
 }
 
 #[cfg(test)]
@@ -504,6 +538,21 @@ mod tests {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap()
+    }
+
+    async fn translate(
+        client: &reqwest::Client,
+        config: &AppConfig,
+        text: &str,
+        source: &str,
+        target: &str,
+        instructions: &str,
+        emit: impl FnMut(&str),
+    ) -> Result<String, String> {
+        Session::open(client, config, None)
+            .await?
+            .translate(text, source, target, instructions, emit)
+            .await
     }
 
     async fn mock(server: &MockServer, name: &str, id: Option<u32>, response: ResponseTemplate) {
@@ -688,6 +737,26 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
             reqs[4].body_json::<Value>().unwrap()["params"]["arguments"],
             json!({"text":"hello","target_lang":"Chinese"})
         );
+    }
+
+    #[tokio::test]
+    async fn pending_credential_stops_an_open_session_even_with_a_loaded_key() {
+        let server = MockServer::start().await;
+        initialize(&server).await;
+        let http = client();
+        let c = config(server.uri());
+        let session = Session::open(&http, &c, None).await.unwrap();
+        let mut draft = c.clone();
+        draft.api_key = "pending-test-key".into();
+        let pending = crate::secrets::stage_api_key(&mut draft, &c)
+            .unwrap()
+            .unwrap();
+        let result = session
+            .translate("hello", "auto", "Chinese", "", |_| {})
+            .await;
+        pending.rollback(true).unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        assert_eq!(result.unwrap_err(), ABANDONED_TRANSLATION);
     }
 
     #[tokio::test]
@@ -931,11 +1000,13 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
             });
         "#.into(), marker.to_string_lossy().into()];
         let http = client();
-        let session =
-            tokio::time::timeout(std::time::Duration::from_secs(8), Session::open(&http, &c))
-                .await
-                .unwrap()
-                .unwrap();
+        let session = tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            Session::open(&http, &c, None),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         let pid = std::fs::read_to_string(marker).unwrap().parse().unwrap();
         unsafe {
             let process = OpenProcess(PROCESS_SYNCHRONIZE, false, pid).unwrap();
