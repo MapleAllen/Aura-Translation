@@ -8,6 +8,8 @@
 
 `dsh-aura-translation` 已按固定 Git 提交收录。更新时在原 Issue 回复新版本和完整的包提交，即使 Issue 已关闭也可以回复。用户继续使用 `https://dshopen.org/index.json`。
 
+若重构同时改变了系统要求和界面，另用[插件收录申请](https://github.com/polang233/dsh-plugin-index/issues/new?template=plugin-add.yml)更正已有条目，关联原 Issue 的换源回复。注明新简介和截图适用的版本，请维护者在切换安装来源时一并更新，保留架构、签名、数据去向和计费提示。
+
 ### 从 WebView2 切换到 Rune
 
 1. 核对当前来源。2027-01-01，[DSH Open 索引](https://dshopen.org/index.json)和[项目索引](../distribution/dsh/index.json)均指向 `0.1.0-preview.4`，包提交为 `f10c9ac7983effd5849d8bbffe1a00758d732d5c`。保留此版本和标签。
@@ -53,8 +55,11 @@ icon: https://raw.githubusercontent.com/MapleAllen/Aura-Translation/main/static/
 
 ## 页面截图
 
-以下截图来自 Windows x64 的隔离 Rune 开发包，使用 DSH `0.4.0-rc.1` 桌面运行时、模拟账号和示例文本。图片仅用于市场说明，未打入插件归档。提交时将图片链接固定到 `provenance.json` 中的源码提交。
+以下为 Windows x64 上的 Rune 插件实窗，使用 DSH `0.4.0-rc.1` 桌面运行时、隔离配置和示例数据。浮窗、输入和授权图取自开发包；概览、应用和方案图取自已发布的 `0.1.0-preview.5`。图片仅供市场展示，未打入插件归档。图片链接固定到包含相应截图的提交，安装来源仍使用包提交。
 
-- [账号授权](../plugins/dsh-aura-translation/screenshots/rune-consent.png)：确认前展示数据去向和计费提示，划词与复制监听默认关闭。
-- [手动输入](../plugins/dsh-aura-translation/screenshots/rune-input.png)：输入示例原文，按 Ctrl+Enter 提交翻译。
-- [译文浮窗](../plugins/dsh-aura-translation/screenshots/rune-result.png)：浮窗只显示译文，可复制、固定或返回编辑。
+1. [译文浮窗](../plugins/dsh-aura-translation/screenshots/rune-result.png)：浮窗只显示译文，可复制、固定或返回编辑。
+2. [管理中心](../plugins/dsh-aura-translation/screenshots/rune-overview.png)：查看当前方案、语言方向、翻译服务与触发范围。
+3. [手动输入](../plugins/dsh-aura-translation/screenshots/rune-input.png)：从托盘或快捷键打开，按 Ctrl+Enter 提交翻译。
+4. [应用管理](../plugins/dsh-aura-translation/screenshots/rune-apps.png)：为浏览器和文档分别指定方案，在代码编辑器和终端禁用自动翻译。
+5. [翻译方案与术语库](../plugins/dsh-aura-translation/screenshots/rune-glossary.png)：为软件开发等场景保存专用术语和译法。
+6. [账号授权](../plugins/dsh-aura-translation/screenshots/rune-consent.png)：确认前展示数据去向和计费提示，划词与复制监听默认关闭。
