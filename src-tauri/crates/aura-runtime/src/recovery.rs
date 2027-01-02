@@ -151,6 +151,13 @@ impl Pending {
                     .or_else(|| profiles.profiles.first().cloned())
                 {
                     p.apply_to_config(&mut reset);
+                } else if !crate::scope::host_managed() {
+                    // Credential accounts omit the endpoint. Without a surviving
+                    // profile we cannot safely reuse any old ID, including the
+                    // pre-profile fallback for "default". Leave those keys intact.
+                    let mut id = [0; 16];
+                    getrandom::fill(&mut id).map_err(|_| FAILED)?;
+                    reset.active_profile_id = format!("profile-{:032x}", u128::from_le_bytes(id));
                 }
                 #[cfg(feature = "dsh")]
                 if crate::scope::host_managed() {
@@ -380,6 +387,48 @@ mod tests {
         assert!(c.desktop.local_only && !c.desktop.records(false));
         assert!(!c.aura_mode_enabled && c.desktop.selection == "off" && !c.setup_completed);
         assert!(!Target::History.path().exists());
+    }
+
+    #[test]
+    fn startup_repair_without_a_route_never_reuses_the_previous_default_key() {
+        use crate::secrets;
+
+        let mut previous = AppConfig {
+            api_base_url: "https://previous.invalid/v1".into(),
+            ..Default::default()
+        };
+        let mut keyed = previous.clone();
+        keyed.api_key = "synthetic-previous".into();
+        let change = secrets::stage_api_key(&mut keyed, &previous)
+            .unwrap()
+            .unwrap();
+        assert!(change.commit().is_none());
+
+        for broken_profiles in [false, true] {
+            fs::write(Target::Config.path(), BROKEN).unwrap();
+            if broken_profiles {
+                fs::write(Target::Profiles.path(), BROKEN).unwrap();
+            }
+            let mut repair = SettingsRepair::inspect().unwrap();
+            repair.repair(Target::Config).unwrap();
+            if broken_profiles {
+                repair.repair(Target::Profiles).unwrap();
+            }
+            let (mut reset, issues) = AppConfig::load_with_issues();
+            assert!(issues.is_empty() && reset.desktop.local_only);
+            assert_eq!(reset.api_base_url, previous.provider.default_base_url());
+            reset.desktop.local_only = false;
+            secrets::hydrate_api_key(&mut reset).unwrap();
+            assert!(reset.api_key.is_empty());
+            assert_ne!(reset.active_profile_id, previous.active_profile_id);
+            if broken_profiles {
+                let (profiles, issues) = TranslationProfilesStore::load_with_issues();
+                assert!(issues.is_empty());
+                assert_eq!(profiles, TranslationProfilesStore::seeded(&reset));
+            }
+        }
+        secrets::hydrate_api_key(&mut previous).unwrap();
+        assert_eq!(previous.api_key, keyed.api_key);
     }
 
     #[test]
