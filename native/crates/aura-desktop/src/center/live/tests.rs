@@ -466,6 +466,59 @@ fn record_custom_shortcuts_without_enabling_automatic_triggers() {
 }
 
 #[test]
+fn clearing_a_version_override_previews_the_rule_used_after_regrouping() {
+    let version = r"c:\apps\reader\app-1.2.3\reader.exe";
+    let group = r"c:\apps\reader\reader.exe";
+    let other = r"c:\apps\reader\app-2.0\reader.exe";
+    for (original, peer) in [("icon", group), ("off", group), ("icon", other)] {
+        let mut config = AppConfig::default();
+        config.desktop.selection = "icon".into();
+        for (id, trigger) in [(version, original), (peer, "instant")] {
+            config.desktop.rules.insert(
+                id.into(),
+                aura_runtime::desktop::Rule {
+                    trigger: trigger.into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let mut s = Session::new(&config);
+        s.ui.click("apps");
+        let row =
+            s.ui.state
+                .state
+                .rules
+                .items
+                .iter()
+                .position(|item| item.rule.trigger == original)
+                .unwrap();
+        for decision in ["dismiss", "confirm"] {
+            s.ui.click(&format!("trigger-{row}"));
+            s.ui.click("choice-0");
+            assert!(s.events.try_recv().is_err(), "edit sent before consent");
+            assert!(s.ui.elements().iter().any(|e| {
+                e.text.as_deref().is_some_and(|text| {
+                    text.starts_with("划词方式 · ") && text.ends_with("选中即译")
+                })
+            }));
+            s.ui.click(decision);
+            if decision == "dismiss" {
+                assert!(s.events.try_recv().is_err());
+                assert_eq!(
+                    AppConfig::load_with_issues().0.desktop.trigger(version),
+                    original
+                );
+            }
+        }
+        s.apply();
+        let saved = AppConfig::load_with_issues().0;
+        assert_eq!(saved.desktop.trigger(version), "instant");
+        assert_eq!(saved.desktop.trigger(peer), "instant");
+        assert_eq!(saved.desktop.selection, "icon");
+    }
+}
+
+#[test]
 fn inherited_instant_translation_requires_consent_before_saving() {
     let mut config = AppConfig::default();
     config.desktop.selection = "instant".into();

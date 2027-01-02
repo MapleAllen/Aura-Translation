@@ -151,8 +151,8 @@ pub(super) fn choices(s: &Center, p: &Style, menu: Menu) -> El {
             };
             options.iter().map(String::as_str).collect()
         }
-        Menu::Trigger(_) => {
-            trigger_names = s.trigger_names();
+        Menu::Trigger(i) => {
+            trigger_names = s.app_trigger_names(i);
             trigger_names.iter().map(String::as_str).collect()
         }
         Menu::Binding(_) => std::iter::once(s.tr("跟随当前方案"))

@@ -100,19 +100,62 @@ pub(super) fn rule_id<'a>(rules: &BTreeMap<String, Rule>, id: &'a str) -> Cow<'a
     group(id).map_or(Cow::Borrowed(id), Cow::Owned)
 }
 
-pub fn normalize(rules: &mut BTreeMap<String, Rule>) {
+fn aliases(rules: &BTreeMap<String, Rule>) -> BTreeMap<String, Vec<String>> {
     let mut aliases: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for id in rules.keys() {
         if let Some(key) = group(id) {
             aliases.entry(key).or_default().push(id.clone());
         }
     }
-    for (key, ids) in aliases {
-        let first = rules.get(&key).unwrap_or(&rules[&ids[0]]);
-        if ids.iter().any(|id| {
-            let r = &rules[id];
-            (r.enabled, &r.trigger, &r.profile) != (first.enabled, &first.trigger, &first.profile)
-        }) {
+    aliases
+}
+
+fn same_policy(a: &Rule, b: &Rule) -> bool {
+    (a.enabled, &a.trigger, &a.profile) == (b.enabled, &b.trigger, &b.profile)
+}
+
+fn common_rule<'a>(mut rules: impl Iterator<Item = &'a Rule>) -> Option<&'a Rule> {
+    let first = rules.next()?;
+    rules.all(|r| same_policy(r, first)).then_some(first)
+}
+
+/// Preview removal of the last override on each saved path. A surviving
+/// group takes precedence; otherwise normalization can promote the remaining
+/// versions only if they agree. Unrelated applications need no preview.
+pub fn inherited_rules(rules: &BTreeMap<String, Rule>) -> BTreeMap<String, &Rule> {
+    let mut inherited = BTreeMap::new();
+    for (key, ids) in aliases(rules) {
+        if let Some(group) = rules.get(&key) {
+            if let Some(rule) = common_rule(ids.iter().map(|id| &rules[id])) {
+                inherited.insert(key, rule);
+            }
+            inherited.extend(ids.into_iter().map(|id| (id, group)));
+        } else if let Some(other) = ids
+            .iter()
+            .find(|id| !same_policy(&rules[*id], &rules[&ids[0]]))
+        {
+            // A removal can resolve a conflict only if it removes one of
+            // this disagreeing pair. Scan even large groups at most twice.
+            for id in [&ids[0], other] {
+                let others = ids.iter().filter(|other| *other != id);
+                if let Some(rule) = common_rule(others.map(|other| &rules[other])) {
+                    inherited.insert(id.clone(), rule);
+                }
+            }
+        } else if ids.len() > 1 {
+            // A caller may still be inspecting unnormalized legacy rules.
+            let first = &rules[&ids[0]];
+            inherited.insert(ids[0].clone(), &rules[&ids[1]]);
+            inherited.extend(ids.into_iter().skip(1).map(|id| (id, first)));
+        }
+    }
+    inherited
+}
+
+pub fn normalize(rules: &mut BTreeMap<String, Rule>) {
+    for (key, ids) in aliases(rules) {
+        let group = rules.get(&key).into_iter();
+        if common_rule(group.chain(ids.iter().map(|id| &rules[id]))).is_none() {
             continue;
         }
         for id in ids {
@@ -231,6 +274,40 @@ mod tests {
         assert_eq!(p.trigger(OLD), "icon");
         p.rules.remove(&key);
         assert_eq!(p.trigger(NEW), "instant");
+    }
+
+    #[test]
+    fn inheritance_preview_matches_removal_and_normalization() {
+        let third = r"c:\apps\reader\app-3.0\reader.exe";
+        for modes in [
+            ["instant", "off", "icon", ""],
+            ["icon", "instant", "instant", ""],
+            ["", "instant", "icon", ""],
+            ["", "instant", "icon", "icon"],
+            ["", "instant", "icon", "off"],
+            ["", "instant", "instant", "instant"],
+        ] {
+            let mut p = Preferences::default();
+            for (id, trigger) in [ROOT, OLD, NEW, third].into_iter().zip(modes) {
+                if !trigger.is_empty() {
+                    p.rules.insert(
+                        id.into(),
+                        Rule {
+                            trigger: trigger.into(),
+                            name: id.into(),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            let inherited = inherited_rules(&p.rules);
+            for id in p.rules.keys() {
+                let mut edited = p.clone();
+                edited.rules.remove(id);
+                normalize(&mut edited.rules);
+                assert_eq!(inherited.get(id).copied(), edited.rule(id));
+            }
+        }
     }
 
     #[test]
